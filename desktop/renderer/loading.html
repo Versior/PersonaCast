@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PersonaCast · 正在启动</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #f3f6ff;
+        --muted: #8d97ad;
+        --dim: #5f6a80;
+        --panel: rgba(16, 21, 33, 0.82);
+        --stroke: rgba(135, 157, 201, 0.16);
+        --cyan: #50e8ff;
+        --violet: #9b73ff;
+        --danger: #ff6b8b;
+        --success: #65f0bb;
+        --shadow: 0 30px 90px rgba(0, 0, 0, 0.48);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+
+      body {
+        color: var(--ink);
+        background:
+          radial-gradient(circle at 18% 14%, rgba(74, 71, 170, 0.28), transparent 32%),
+          radial-gradient(circle at 84% 78%, rgba(18, 158, 190, 0.16), transparent 34%),
+          linear-gradient(145deg, #080b12 0%, #0b1020 46%, #080b12 100%);
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      }
+
+      body::before {
+        position: fixed;
+        inset: 0;
+        content: "";
+        pointer-events: none;
+        background-image:
+          linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+        background-size: 56px 56px;
+        mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), transparent 82%);
+      }
+
+      .drag-strip {
+        position: fixed;
+        top: 0;
+        right: 0;
+        left: 0;
+        z-index: 20;
+        height: 38px;
+        -webkit-app-region: drag;
+      }
+
+      .shell {
+        position: relative;
+        z-index: 1;
+        display: grid;
+        grid-template-columns: minmax(280px, 0.8fr) minmax(430px, 1.2fr);
+        gap: clamp(32px, 6vw, 92px);
+        align-items: center;
+        width: min(1180px, calc(100vw - 96px));
+        min-height: 100vh;
+        margin: 0 auto;
+        padding: 64px 0 54px;
+      }
+
+      .brand {
+        position: relative;
+        display: grid;
+        place-items: center;
+        min-height: 440px;
+      }
+
+      .halo {
+        position: absolute;
+        width: min(38vw, 440px);
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background:
+          radial-gradient(circle, transparent 52%, rgba(80, 232, 255, 0.08) 53%, transparent 66%),
+          conic-gradient(
+            from 210deg,
+            rgba(80, 232, 255, 0),
+            rgba(80, 232, 255, 0.22),
+            rgba(155, 115, 255, 0.18),
+            rgba(155, 115, 255, 0)
+          );
+        filter: blur(8px);
+        animation: halo-spin 14s linear infinite;
+      }
+
+      .emblem {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: clamp(214px, 25vw, 302px);
+        aspect-ratio: 1;
+        border: 1px solid rgba(152, 184, 242, 0.14);
+        border-radius: 34%;
+        background:
+          linear-gradient(145deg, rgba(27, 35, 57, 0.96), rgba(11, 15, 28, 0.98));
+        box-shadow:
+          var(--shadow),
+          inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      }
+
+      .emblem::before {
+        position: absolute;
+        inset: 13%;
+        content: "";
+        border: 2px solid transparent;
+        border-radius: 50%;
+        background:
+          linear-gradient(145deg, #121a2e, #0d1322) padding-box,
+          linear-gradient(135deg, var(--cyan), var(--violet)) border-box;
+        box-shadow:
+          0 0 28px rgba(80, 232, 255, 0.16),
+          0 0 54px rgba(155, 115, 255, 0.12);
+      }
+
+      .emblem::after {
+        position: absolute;
+        width: 27%;
+        height: 22%;
+        content: "";
+        border-radius: 50% 50% 42% 42%;
+        background: linear-gradient(150deg, #ffffff, #a7c6ff 72%);
+        box-shadow:
+          0 -32px 0 -7px #e6efff,
+          0 42px 0 -2px #b3cfff;
+        transform: translateY(-8%);
+        opacity: 0.96;
+      }
+
+      .live-dot {
+        position: absolute;
+        top: 14%;
+        right: 14%;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--cyan);
+        box-shadow: 0 0 18px var(--cyan);
+        animation: pulse-dot 1.8s ease-in-out infinite;
+      }
+
+      .wordmark {
+        margin-top: 28px;
+        text-align: center;
+      }
+
+      .wordmark h1 {
+        margin: 0;
+        font-size: clamp(28px, 3vw, 42px);
+        font-weight: 650;
+        letter-spacing: -0.05em;
+      }
+
+      .wordmark p {
+        margin: 9px 0 0;
+        color: var(--muted);
+        font-size: 12px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+      }
+
+      .content {
+        width: 100%;
+        max-width: 620px;
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        gap: 9px;
+        align-items: center;
+        margin-bottom: 18px;
+        color: var(--cyan);
+        font-size: 11px;
+        font-weight: 650;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+      }
+
+      .eyebrow::before {
+        width: 24px;
+        height: 1px;
+        content: "";
+        background: linear-gradient(90deg, var(--cyan), transparent);
+      }
+
+      h2 {
+        max-width: 560px;
+        margin: 0;
+        font-size: clamp(32px, 4.2vw, 56px);
+        font-weight: 620;
+        line-height: 1.08;
+        letter-spacing: -0.055em;
+      }
+
+      .status-line {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        margin: 25px 0 0;
+        color: #ced7ea;
+        font-size: 15px;
+      }
+
+      .status-pulse {
+        position: relative;
+        flex: 0 0 auto;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--cyan);
+        box-shadow: 0 0 18px rgba(80, 232, 255, 0.8);
+        animation: pulse-dot 1.5s ease-in-out infinite;
+      }
+
+      .status-pulse.is-error {
+        background: var(--danger);
+        box-shadow: 0 0 18px rgba(255, 107, 139, 0.7);
+        animation: none;
+      }
+
+      .status-pulse.is-ready {
+        background: var(--success);
+        box-shadow: 0 0 18px rgba(101, 240, 187, 0.7);
+      }
+
+      .progress {
+        position: relative;
+        height: 2px;
+        margin: 22px 0 0;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.07);
+      }
+
+      .progress::after {
+        position: absolute;
+        inset: 0;
+        width: 34%;
+        content: "";
+        border-radius: inherit;
+        background: linear-gradient(90deg, transparent, var(--cyan), var(--violet), transparent);
+        animation: progress-scan 1.8s ease-in-out infinite;
+      }
+
+      .diagnostics {
+        min-height: 116px;
+        margin-top: 26px;
+        padding: 18px 20px;
+        border: 1px solid var(--stroke);
+        border-radius: 18px;
+        background: var(--panel);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
+        backdrop-filter: blur(20px);
+      }
+
+      .diagnostics-head {
+        display: flex;
+        justify-content: space-between;
+        gap: 20px;
+        align-items: center;
+        color: var(--dim);
+        font-size: 10px;
+        font-weight: 650;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+
+      .port-chip {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .detail {
+        max-height: 90px;
+        margin: 12px 0 0;
+        overflow: auto;
+        color: #aab5cb;
+        font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        font-size: 11px;
+        line-height: 1.65;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
+
+      .detail:empty::before {
+        color: var(--dim);
+        content: "正在建立本机安全通道…";
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 20px;
+        -webkit-app-region: no-drag;
+      }
+
+      button {
+        min-height: 42px;
+        padding: 0 18px;
+        border: 1px solid var(--stroke);
+        border-radius: 12px;
+        color: #dbe4f7;
+        background: rgba(255, 255, 255, 0.045);
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+        transition:
+          border-color 160ms ease,
+          background 160ms ease,
+          transform 160ms ease;
+      }
+
+      button:hover:not(:disabled) {
+        border-color: rgba(80, 232, 255, 0.38);
+        background: rgba(80, 232, 255, 0.08);
+        transform: translateY(-1px);
+      }
+
+      button:focus-visible {
+        outline: 2px solid rgba(80, 232, 255, 0.6);
+        outline-offset: 2px;
+      }
+
+      button.primary {
+        border-color: transparent;
+        color: #071019;
+        background: linear-gradient(120deg, var(--cyan), #aaa2ff);
+        font-weight: 680;
+      }
+
+      button.ghost {
+        margin-left: auto;
+        color: var(--muted);
+      }
+
+      button:disabled {
+        cursor: wait;
+        opacity: 0.52;
+      }
+
+      .footer-note {
+        margin-top: 19px;
+        color: var(--dim);
+        font-size: 11px;
+        line-height: 1.6;
+      }
+
+      @keyframes pulse-dot {
+        0%,
+        100% {
+          opacity: 0.48;
+          transform: scale(0.86);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+
+      @keyframes halo-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @keyframes progress-scan {
+        from {
+          transform: translateX(-120%);
+        }
+        to {
+          transform: translateX(400%);
+        }
+      }
+
+      @media (max-width: 880px) {
+        body {
+          overflow: auto;
+        }
+
+        .shell {
+          grid-template-columns: 1fr;
+          width: min(620px, calc(100vw - 48px));
+          gap: 22px;
+          padding: 72px 0 42px;
+        }
+
+        .brand {
+          grid-template-columns: auto 1fr;
+          gap: 24px;
+          min-height: auto;
+        }
+
+        .halo {
+          width: 190px;
+        }
+
+        .emblem {
+          width: 148px;
+        }
+
+        .wordmark {
+          margin: 0;
+          text-align: left;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          scroll-behavior: auto !important;
+          animation-duration: 0.001ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.001ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="drag-strip" aria-hidden="true"></div>
+    <main class="shell">
+      <section class="brand" aria-label="PersonaCast">
+        <div class="halo" aria-hidden="true"></div>
+        <div class="emblem" aria-hidden="true">
+          <span class="live-dot"></span>
+        </div>
+        <div class="wordmark">
+          <h1>PersonaCast</h1>
+          <p>Local Broadcast Engine</p>
+        </div>
+      </section>
+
+      <section class="content">
+        <div class="eyebrow">Desktop Studio</div>
+        <h2>把直播间，<br />装进这台电脑。</h2>
+
+        <div class="status-line" role="status" aria-live="polite">
+          <span id="statusPulse" class="status-pulse"></span>
+          <span id="statusMessage">正在准备本地引擎</span>
+        </div>
+
+        <div class="progress" aria-hidden="true"></div>
+
+        <section class="diagnostics" aria-label="启动诊断">
+          <div class="diagnostics-head">
+            <span>Boot Diagnostics</span>
+            <span id="portChip" class="port-chip">PORT 8765</span>
+          </div>
+          <pre id="statusDetail" class="detail"></pre>
+        </section>
+
+        <div class="actions">
+          <button id="retryButton" class="primary" type="button">重试启动</button>
+          <button id="logsButton" type="button">打开日志</button>
+          <button id="quitButton" class="ghost" type="button">退出</button>
+        </div>
+
+        <p class="footer-note">仅监听 127.0.0.1。启动完成后将自动进入运营控制台。</p>
+      </section>
+    </main>
+
+    <script>
+      (() => {
+        "use strict";
+
+        const phaseLabels = {
+          idle: "等待本地引擎",
+          preflight: "检查本机端口",
+          starting: "启动本地引擎",
+          waiting: "等待服务就绪",
+          ready: "本地引擎已就绪",
+          stopping: "正在关闭本地引擎",
+          stopped: "本地引擎已停止",
+          error: "启动遇到问题",
+        };
+
+        const messageElement = document.getElementById("statusMessage");
+        const detailElement = document.getElementById("statusDetail");
+        const pulseElement = document.getElementById("statusPulse");
+        const portElement = document.getElementById("portChip");
+        const retryButton = document.getElementById("retryButton");
+        const logsButton = document.getElementById("logsButton");
+        const quitButton = document.getElementById("quitButton");
+        const bridge = window.personacast;
+
+        function setText(element, value) {
+          if (element) {
+            element.textContent = value == null ? "" : String(value);
+          }
+        }
+
+        function render(status) {
+          if (!status) {
+            return;
+          }
+          const phaseLabel = phaseLabels[status.phase] || "本地引擎状态更新";
+          setText(messageElement, status.message || phaseLabel);
+          pulseElement.classList.toggle("is-error", status.phase === "error");
+          pulseElement.classList.toggle("is-ready", status.phase === "ready");
+          portElement.textContent = `PORT ${status.port || 8765} · v${status.app_version || "1.0.0"}`;
+
+          const detailParts = [];
+          if (status.detail) {
+            detailParts.push(status.detail);
+          }
+          if (status.log_path) {
+            detailParts.push(`日志：${status.log_path}`);
+          }
+          setText(detailElement, detailParts.join("\n"));
+
+          if (status.phase === "error") {
+            retryButton.disabled = false;
+            if (status.detail) {
+              detailElement.textContent = status.detail;
+            }
+          }
+          if (status.phase === "ready") {
+            retryButton.disabled = true;
+            setText(messageElement, "本地引擎已就绪，正在进入控制台…");
+          }
+        }
+
+        if (!bridge) {
+          pulseElement.classList.add("is-error");
+          setText(messageElement, "桌面安全桥接未加载");
+          setText(detailElement, "请通过 PersonaCast 桌面应用启动，不要直接用浏览器打开此页面。");
+          retryButton.disabled = true;
+          logsButton.disabled = true;
+          quitButton.disabled = true;
+          return;
+        }
+
+        bridge.getLoadingState().then(render).catch((error) => {
+          pulseElement.classList.add("is-error");
+          setText(messageElement, "无法读取启动状态");
+          setText(detailElement, error && error.message ? error.message : String(error));
+        });
+
+        bridge.onLoadingStatus(render);
+
+        retryButton.addEventListener("click", async () => {
+          retryButton.disabled = true;
+          retryButton.textContent = "正在重试…";
+          setText(messageElement, "正在重新启动本地引擎");
+          try {
+            await bridge.restartSidecar();
+          } catch (error) {
+            pulseElement.classList.add("is-error");
+            setText(messageElement, "重试失败");
+            setText(detailElement, error && error.message ? error.message : String(error));
+            retryButton.disabled = false;
+          } finally {
+            retryButton.textContent = "重试启动";
+          }
+        });
+
+        logsButton.addEventListener("click", async () => {
+          try {
+            await bridge.openLogsFolder();
+          } catch (error) {
+            setText(detailElement, error && error.message ? error.message : String(error));
+          }
+        });
+
+        quitButton.addEventListener("click", () => {
+          bridge.quit();
+        });
+      })();
+    </script>
+  </body>
+</html>

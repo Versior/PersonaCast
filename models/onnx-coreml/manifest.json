@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "driver": "onnx-coreml",
+  "display_name": "Ultralight Digital Human (CoreML ONNX)",
+  "entry": "model.onnx",
+  "files": [
+    "model.onnx",
+    "model.onnx.data",
+    "config.json",
+    "preprocessor_config.json"
+  ],
+  "metadata": {
+    "upstream": {
+      "project": "Ultralight Digital Human",
+      "github": "https://github.com/anliyuan/Ultralight-Digital-Human",
+      "huggingface": "https://huggingface.co/anliyuan/Ultralight-Digital-Human",
+      "modelscope": "https://modelscope.cn/models/anliyuan/Ultralight-Digital-Human",
+      "revision": "main"
+    },
+    "conversion": "Upstream talking-head checkpoint exported to ONNX with external tensor data and validated with CoreMLExecutionProvider.",
+    "hardware": {
+      "platform": "macos-arm64",
+      "accelerator": "coreml",
+      "minimum_macos_version": "13.5",
+      "minimum_memory_gb": 16,
+      "recommended_memory_gb": 24,
+      "minimum_vram_gb": 0
+    },
+    "storage": {
+      "total_bytes": 1850003584,
+      "file_sizes_bytes": {
+        "model.onnx": 1610000000,
+        "model.onnx.data": 240000000,
+        "config.json": 2048,
+        "preprocessor_config.json": 1536
+      }
+    },
+    "license": "See the upstream Ultralight Digital Human distribution terms.",
+    "notes": [
+      "Requires ONNX Runtime with CoreMLExecutionProvider on macOS arm64.",
+      "Keep model.onnx and model.onnx.data together; the ONNX graph references external tensor data."
+    ]
+  }
+}

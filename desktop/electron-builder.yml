@@ -1,0 +1,59 @@
+appId: ai.personacast.desktop
+productName: PersonaCast
+asar: true
+
+directories:
+  buildResources: build
+  output: release
+
+files:
+  - dist/electron/**
+  - renderer/**
+  - package.json
+
+extraResources:
+  - from: ../backend/dist/personacast-backend
+    to: backend
+    filter:
+      - "**/*"
+  - from: ../models
+    to: models
+    filter:
+      - README.md
+      - "*/manifest.json"
+
+mac:
+  category: public.app-category.video
+  icon: build/icon.icns
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSScreenCaptureUsageDescription: PersonaCast needs screen access for the Gaming Mode capture pipeline.
+    NSCameraUsageDescription: PersonaCast uses the camera only when you choose a camera-backed avatar.
+    NSMicrophoneUsageDescription: PersonaCast uses the microphone for operator voice takeover.
+  target:
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
+  artifactName: "PersonaCast-macOS-arm64.${ext}"
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  artifactName: "PersonaCast-Windows-x64-Setup.exe"
+
+portable:
+  artifactName: "PersonaCast-Windows-x64-Portable.exe"

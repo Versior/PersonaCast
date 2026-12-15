@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "driver": "musetalk-mlx",
+  "display_name": "MuseTalk 1.5 (MLX)",
+  "entry": "model.safetensors",
+  "files": [
+    "model.safetensors",
+    "config.json",
+    "preprocessor_config.json"
+  ],
+  "metadata": {
+    "upstream": {
+      "project": "MuseTalk 1.5",
+      "github": "https://github.com/TMElyralab/MuseTalk",
+      "huggingface": "https://huggingface.co/TMElyralab/MuseTalk",
+      "modelscope": "https://modelscope.cn/models/TMElyralab/MuseTalk",
+      "revision": "main"
+    },
+    "conversion": "Official MuseTalk 1.5 checkpoint converted to SafeTensors for the MLX runtime. Artifacts are produced outside PersonaCast and are not distributed in this repository.",
+    "hardware": {
+      "platform": "macos-arm64",
+      "accelerator": "mlx",
+      "minimum_macos_version": "13.5",
+      "minimum_memory_gb": 16,
+      "recommended_memory_gb": 32,
+      "minimum_vram_gb": 0
+    },
+    "storage": {
+      "total_bytes": 4320003584,
+      "file_sizes_bytes": {
+        "model.safetensors": 4320000000,
+        "config.json": 2048,
+        "preprocessor_config.json": 1536
+      }
+    },
+    "license": "See the upstream MuseTalk distribution terms.",
+    "notes": [
+      "Requires macOS arm64 with a working MLX installation.",
+      "Pin an upstream revision and publish SHA-256 values for each mirrored file."
+    ]
+  }
+}

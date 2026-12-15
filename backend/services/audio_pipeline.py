@@ -1,0 +1,503 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import secrets
+import threading
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
+from typing import Any
+
+from backend.protocol.ctrl_parser import CtrlEvent, CtrlParser, ParserOutput
+from backend.protocol.messages import (
+    build_audio_chunk,
+    build_ctrl_event,
+    build_interrupt,
+    build_subtitle_delta,
+)
+from backend.protocol.sentence_splitter import SentenceSplitter, split_sentences
+from backend.schemas import Emotion, Motion, Speaker, UI
+from backend.services.compliance_filter import ComplianceFilter
+from backend.services.llm_client import LLMClient
+from backend.services.volcengine_tts import AudioChunk, VolcengineTTS
+
+Broadcast = Callable[[Mapping[str, Any]], Awaitable[None]]
+ClearAudioQueue = Callable[[str | None], Awaitable[None]]
+RealAvatarHook = Callable[[bytes, str, int, int, bool], Awaitable[None]]
+UIDataResolver = Callable[
+    [UI], Mapping[str, Any] | Awaitable[Mapping[str, Any]]
+]
+_CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+_ULID_LOCK = threading.Lock()
+_LAST_ULID_MS = 0
+_LAST_ULID_RANDOM = 0
+
+
+class _TTSFailure(RuntimeError):
+    """Marks downstream synthesis errors so they aren't reported as LLM errors."""
+_FILLER_MOTION = {
+    "user_barge_in": "listen",
+    "operator_takeover": "listen",
+    "operator_manual": "listen",
+    "mode_switch": "shocked",
+    "avatar_switch": "shocked",
+    "session_stop": "listen",
+    "danmaku_p0": "shocked",
+    "driver_fallback": "nod",
+    "llm_error": "listen",
+    "tts_error": "listen",
+}
+
+
+def _timestamp_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def _new_utterance_id() -> str:
+    global _LAST_ULID_MS, _LAST_ULID_RANDOM
+    now_ms = _timestamp_ms()
+    with _ULID_LOCK:
+        if now_ms > _LAST_ULID_MS:
+            _LAST_ULID_MS = now_ms
+            _LAST_ULID_RANDOM = secrets.randbits(80)
+        else:
+            now_ms = _LAST_ULID_MS
+            _LAST_ULID_RANDOM = (_LAST_ULID_RANDOM + 1) & ((1 << 80) - 1)
+        value = (now_ms << 80) | _LAST_ULID_RANDOM
+    encoded = "".join(_CROCKFORD[(value >> (5 * index)) & 31] for index in range(25, -1, -1))
+    return f"utt_{encoded}"
+
+
+class AudioPipeline:
+    """Connect streamed LLM text to compliance, speech, and stage messages."""
+
+    def __init__(
+        self,
+        *,
+        llm: LLMClient,
+        tts: VolcengineTTS,
+        compliance: ComplianceFilter,
+        broadcast: Broadcast,
+        clear_audio_queue: ClearAudioQueue,
+        ui_data_resolver: UIDataResolver | None = None,
+        real_avatar_hook: RealAvatarHook | None = None,
+    ) -> None:
+        self._llm = llm
+        self._tts = tts
+        self._compliance = compliance
+        self._broadcast = broadcast
+        self._clear_audio_queue = clear_audio_queue
+        self._ui_data_resolver = ui_data_resolver
+        self._real_avatar_hook = real_avatar_hook
+        self._active_id: str | None = None
+        self._active_cancel: asyncio.Event | None = None
+        self._emit_lock = asyncio.Lock()
+        self.last_ttft_ms: int | None = None
+
+    @property
+    def active_utterance_id(self) -> str | None:
+        return self._active_id
+
+    async def speak_direct(
+        self,
+        text: str,
+        *,
+        utterance_id: str | None = None,
+        emotion: Emotion = "neutral",
+        motion: Motion = "talk",
+        ui: UI = "none",
+        ui_data: Mapping[str, Any] | None = None,
+        speaker: Speaker = "avatar",
+    ) -> None:
+        utterance_id = utterance_id or _new_utterance_id()
+        cancel_event = self._begin(utterance_id)
+        try:
+            if speaker == "avatar":
+                await self._send_ctrl(utterance_id, emotion, motion, ui, ui_data, cancel_event=cancel_event)
+            subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms = await self._speak_segments(
+                utterance_id,
+                split_sentences(text),
+                cancel_event=cancel_event,
+                emotion=emotion,
+                speaker=speaker,
+                audio_offset_ms=0,
+            )
+            if pending_audio is not None and not cancel_event.is_set():
+                await self._send_audio(
+                    utterance_id, audio_seq, pending_audio, final=True, cancel_event=cancel_event
+                )
+            if spoken_text and not cancel_event.is_set():
+                await self._send_message(
+                    "subtitle_delta",
+                    {
+                        "utterance_id": utterance_id,
+                        "seq": subtitle_seq + 1,
+                        "text_delta": "",
+                        "full_text": spoken_text,
+                        "is_final": True,
+                        "speaker": speaker,
+                    },
+                    cancel_event=cancel_event,
+                )
+        finally:
+            self._end(utterance_id)
+
+    async def speak_llm(
+        self,
+        *,
+        utterance_id: str | None = None,
+        system_prompt: str,
+        user_text: str,
+        images: list[Mapping[str, str]] | None = None,
+        audio: Mapping[str, str] | None = None,
+    ) -> None:
+        utterance_id = utterance_id or _new_utterance_id()
+        cancel_event = self._begin(utterance_id)
+        self.last_ttft_ms = None
+        parser = CtrlParser()
+        splitter = SentenceSplitter()
+        spoken_text = ""
+        current_emotion = "neutral"
+        subtitle_seq = 0
+        audio_seq = 0
+        audio_offset_ms = 0.0
+        pending_audio: AudioChunk | None = None
+        try:
+            async for chunk in self._llm.stream(
+                system_prompt=system_prompt,
+                user_text=user_text,
+                images=images,
+                audio=audio,
+                cancel_event=cancel_event,
+            ):
+                if cancel_event.is_set():
+                    break
+                if chunk.ttft_ms is not None:
+                    self.last_ttft_ms = chunk.ttft_ms
+                output = parser.feed(chunk.text)
+                subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms, current_emotion = await self._consume_output(
+                    utterance_id,
+                    output,
+                    splitter=splitter,
+                    cancel_event=cancel_event,
+                    emotion=current_emotion,
+                    subtitle_seq=subtitle_seq,
+                    audio_seq=audio_seq,
+                    spoken_text=spoken_text,
+                    pending_audio=pending_audio,
+                    audio_offset_ms=audio_offset_ms,
+                )
+
+            if not cancel_event.is_set():
+                output = parser.finish()
+                subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms, current_emotion = await self._consume_output(
+                    utterance_id,
+                    output,
+                    splitter=splitter,
+                    cancel_event=cancel_event,
+                    emotion=current_emotion,
+                    subtitle_seq=subtitle_seq,
+                    audio_seq=audio_seq,
+                    spoken_text=spoken_text,
+                    pending_audio=pending_audio,
+                    audio_offset_ms=audio_offset_ms,
+                    final=True,
+                )
+                if pending_audio is not None:
+                    await self._send_audio(
+                        utterance_id, audio_seq, pending_audio, final=True, cancel_event=cancel_event
+                    )
+                if spoken_text:
+                    await self._send_message(
+                        "subtitle_delta",
+                        {
+                            "utterance_id": utterance_id,
+                            "seq": subtitle_seq + 1,
+                            "text_delta": "",
+                            "full_text": spoken_text,
+                            "is_final": True,
+                            "speaker": "avatar",
+                        },
+                        cancel_event=cancel_event,
+                    )
+        except _TTSFailure:
+            raise
+        except Exception:
+            if not cancel_event.is_set():
+                await self.interrupt(reason="llm_error", utterance_id=utterance_id)
+            raise
+        finally:
+            self._end(utterance_id)
+
+    async def _consume_output(
+        self,
+        utterance_id: str,
+        output: ParserOutput,
+        *,
+        splitter: SentenceSplitter,
+        cancel_event: asyncio.Event,
+        emotion: Emotion,
+        subtitle_seq: int,
+        audio_seq: int,
+        spoken_text: str,
+        pending_audio: AudioChunk | None,
+        audio_offset_ms: float,
+        final: bool = False,
+    ) -> tuple[int, int, str, AudioChunk | None, float, Emotion]:
+        for part in output.parts:
+            if cancel_event.is_set():
+                break
+            if isinstance(part, CtrlEvent):
+                buffered_segments = splitter.flush()
+                subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms = await self._speak_segments(
+                    utterance_id,
+                    buffered_segments,
+                    cancel_event=cancel_event,
+                    emotion=emotion,
+                    subtitle_seq=subtitle_seq,
+                    audio_seq=audio_seq,
+                    spoken_text=spoken_text,
+                    pending_audio=pending_audio,
+                    audio_offset_ms=audio_offset_ms,
+                )
+                splitter.reset()
+                if cancel_event.is_set():
+                    break
+                await self._send_ctrl(
+                    utterance_id, part.emotion, part.motion, part.ui, cancel_event=cancel_event
+                )
+                emotion = part.emotion
+                continue
+            segments = splitter.feed(part, final=final)
+            subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms = await self._speak_segments(
+                utterance_id,
+                segments,
+                cancel_event=cancel_event,
+                emotion=emotion,
+                subtitle_seq=subtitle_seq,
+                audio_seq=audio_seq,
+                spoken_text=spoken_text,
+                pending_audio=pending_audio,
+                audio_offset_ms=audio_offset_ms,
+            )
+        if final and not cancel_event.is_set():
+            segments = splitter.feed("", final=True)
+            subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms = await self._speak_segments(
+                utterance_id,
+                segments,
+                cancel_event=cancel_event,
+                emotion=emotion,
+                subtitle_seq=subtitle_seq,
+                audio_seq=audio_seq,
+                spoken_text=spoken_text,
+                pending_audio=pending_audio,
+                audio_offset_ms=audio_offset_ms,
+            )
+        return subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms, emotion
+
+    def _begin(self, utterance_id: str) -> asyncio.Event:
+        if self._active_id is not None:
+            raise RuntimeError("An utterance is already active")
+        cancel_event = asyncio.Event()
+        self._active_id = utterance_id
+        self._active_cancel = cancel_event
+        return cancel_event
+
+    def _end(self, utterance_id: str) -> None:
+        if self._active_id == utterance_id:
+            self._active_id = None
+            self._active_cancel = None
+
+    async def interrupt(self, *, reason: str, utterance_id: str | None = None) -> None:
+        active_id = self._active_id
+        if self._active_cancel is not None:
+            self._active_cancel.set()
+        interrupted_id = utterance_id or active_id
+        async with self._emit_lock:
+            await self._clear_audio_queue(interrupted_id)
+            filler_motion = _FILLER_MOTION.get(reason, "listen")
+            message = build_interrupt(
+                {
+                    "utterance_id": interrupted_id,
+                    "reason": reason,
+                    "clear_audio_queue": True,
+                    "filler_motion": filler_motion,
+                },
+                ts=_timestamp_ms(),
+            )
+            await self._broadcast(message)
+
+    async def _speak_segments(
+        self,
+        utterance_id: str,
+        segments: list[str],
+        *,
+        cancel_event: asyncio.Event,
+        emotion: Emotion,
+        speaker: Speaker = "avatar",
+        subtitle_seq: int = 0,
+        audio_seq: int = 0,
+        spoken_text: str = "",
+        pending_audio: AudioChunk | None = None,
+        audio_offset_ms: float = 0,
+    ) -> tuple[int, int, str, AudioChunk | None, float]:
+        for segment in segments:
+            if cancel_event.is_set():
+                break
+            filtered = self._compliance.filter_text(segment, utterance_id=utterance_id)
+            if not filtered:
+                continue
+            subtitle_seq += 1
+            spoken_text += filtered
+            await self._send_message(
+                "subtitle_delta",
+                {
+                    "utterance_id": utterance_id,
+                    "seq": subtitle_seq,
+                    "text_delta": filtered,
+                    "full_text": spoken_text,
+                    "is_final": False,
+                    "speaker": speaker,
+                },
+                cancel_event=cancel_event,
+            )
+            try:
+                async for chunk in self._tts.synthesize(filtered, emotion=emotion, cancel_event=cancel_event):
+                    if cancel_event.is_set():
+                        break
+                    if not chunk.pcm:
+                        continue
+                    chunk = replace(
+                        chunk,
+                        timestamps=tuple(
+                            replace(
+                                timestamp,
+                                start_ms=round(timestamp.start_ms + audio_offset_ms),
+                                end_ms=round(timestamp.end_ms + audio_offset_ms),
+                            )
+                            for timestamp in chunk.timestamps
+                        ),
+                    )
+                    if pending_audio is not None:
+                        await self._send_audio(utterance_id, audio_seq, pending_audio, final=False, cancel_event=cancel_event)
+                        audio_seq += 1
+                    pending_audio = chunk
+                    audio_offset_ms += len(chunk.pcm) / 48
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if not cancel_event.is_set():
+                    await self.interrupt(reason="tts_error", utterance_id=utterance_id)
+                raise _TTSFailure("Text-to-speech failed") from error
+        return subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms
+
+    async def _invoke_real_avatar_hook(
+        self,
+        pcm_bytes: bytes,
+        utterance_id: str,
+        seq: int,
+        is_final: bool,
+        cancel_event: asyncio.Event,
+    ) -> None:
+        if self._real_avatar_hook is None:
+            return
+        hook_task = asyncio.create_task(
+            self._real_avatar_hook(pcm_bytes, utterance_id, seq, 24000, is_final)
+        )
+        cancel_task = asyncio.create_task(cancel_event.wait())
+        done, pending = await asyncio.wait((hook_task, cancel_task), return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        if cancel_task in done and cancel_task.result():
+            hook_task.cancel()
+            await asyncio.gather(hook_task, return_exceptions=True)
+            return
+        await hook_task
+        await asyncio.gather(cancel_task, return_exceptions=True)
+
+    async def _send_ctrl(
+        self,
+        utterance_id: str,
+        emotion: Emotion,
+        motion: Motion,
+        ui: UI,
+        ui_data: Mapping[str, Any] | None = None,
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "utterance_id": utterance_id,
+            "emotion": emotion,
+            "motion": motion,
+            "ui": ui,
+        }
+        if ui != "none":
+            resolved_ui_data = ui_data
+            if resolved_ui_data is None:
+                if self._ui_data_resolver is None:
+                    raise ValueError(f"ui_data_resolver required for ui={ui!r}")
+                resolved_ui_data = self._ui_data_resolver(ui)
+                if asyncio.isawaitable(resolved_ui_data):
+                    resolved_ui_data = await resolved_ui_data
+                if resolved_ui_data is None:
+                    raise ValueError(f"ui_data_resolver returned no data for ui={ui!r}")
+            payload["ui_data"] = dict(resolved_ui_data)
+        await self._send_message("ctrl_event", payload, cancel_event=cancel_event)
+
+    async def _send_audio(
+        self,
+        utterance_id: str,
+        seq: int,
+        chunk: AudioChunk,
+        *,
+        final: bool,
+        cancel_event: asyncio.Event | None = None,
+    ) -> None:
+        if cancel_event is not None and self._real_avatar_hook is not None:
+            await self._invoke_real_avatar_hook(
+                chunk.pcm, utterance_id, seq, final, cancel_event
+            )
+        await self._send_message(
+            "audio_chunk",
+            self._audio_payload(utterance_id, seq, chunk, final=final),
+            cancel_event=cancel_event,
+        )
+
+    @staticmethod
+    def _audio_payload(
+        utterance_id: str, seq: int, chunk: AudioChunk, *, final: bool
+    ) -> dict[str, Any]:
+        return {
+            "utterance_id": utterance_id,
+            "seq": seq,
+            "pcm_b64": base64.b64encode(chunk.pcm).decode("ascii"),
+            "sample_rate": 24000,
+            "channels": 1,
+            "timestamps": [
+                {"word": item.word, "start_ms": item.start_ms, "end_ms": item.end_ms}
+                for item in chunk.timestamps
+            ],
+            "rms": chunk.rms,
+            "viseme": chunk.viseme,
+            "is_final": final,
+        }
+
+    async def _send_message(
+        self,
+        message_type: str,
+        payload: dict[str, Any],
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> None:
+        async with self._emit_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            builders = {
+                "ctrl_event": build_ctrl_event,
+                "subtitle_delta": build_subtitle_delta,
+                "audio_chunk": build_audio_chunk,
+                "interrupt": build_interrupt,
+            }
+            message = builders[message_type](payload, ts=_timestamp_ms())
+            await self._broadcast(message)

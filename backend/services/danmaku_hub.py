@@ -1,0 +1,448 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import heapq
+import json
+import logging
+import random
+import struct
+import time
+import zlib
+from collections import deque
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+try:
+    import brotli  # type: ignore
+except ImportError:  # pragma: no cover
+    brotli = None
+try:
+    import httpx
+except ImportError:  # pragma: no cover
+    httpx = None
+try:
+    import websockets
+except ImportError:  # pragma: no cover
+    websockets = None
+
+LOGGER = logging.getLogger(__name__)
+BILI_ROOM_INIT = "https://api.live.bilibili.com/room/v1/Room/room_init"
+BILI_DANMU_INFO = "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo"
+
+
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def _ulid(prefix: str) -> str:
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    value = (int(time.time() * 1000) << 80) | random.getrandbits(80)
+    chars = []
+    for _ in range(26):
+        chars.append(alphabet[value & 31])
+        value >>= 5
+    return prefix + "".join(reversed(chars))
+
+
+@dataclass(order=True)
+class _QueueItem:
+    order: tuple[int, int] = field(init=False)
+    priority: int
+    sequence: int
+    event: dict[str, Any] = field(compare=False)
+    enqueued_at: float = field(compare=False, default_factory=time.monotonic)
+
+    def __post_init__(self) -> None:
+        self.order = (self.priority, self.sequence)
+
+
+class DanmakuHub:
+    """Unified Bilibili, Douyin and mock event hub with priority scheduling."""
+
+    def __init__(
+        self,
+        stage_hub: Any | None = None,
+        event_callback: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
+        interrupt_callback: Callable[..., Awaitable[None] | None] | None = None,
+    ) -> None:
+        self.stage_hub = stage_hub
+        self.event_callback = event_callback
+        self.interrupt_callback = interrupt_callback
+        self._queue: list[_QueueItem] = []
+        self._sequence = 0
+        self._condition = asyncio.Condition()
+        self._history: deque[dict[str, Any]] = deque(maxlen=200)
+        self._connections: dict[str, dict[str, Any]] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._dedup: dict[tuple[str, str, str, str], float] = {}
+        self._p2_windows: dict[tuple[str, str], tuple[float, _QueueItem, int]] = {}
+        self._stopping = False
+
+    @property
+    def history(self) -> list[dict[str, Any]]:
+        return list(self._history)
+
+    @property
+    def connections(self) -> dict[str, dict[str, Any]]:
+        return {k: dict(v) for k, v in self._connections.items()}
+
+    @property
+    def connected(self) -> bool:
+        return bool(self._connections)
+
+    def _priority(self, event_type: str, priority: str | None) -> tuple[str, int]:
+        if priority in {"P0", "P1", "P2"}:
+            value = priority
+        elif event_type in {"gift", "superchat"}:
+            value = "P0"
+        elif event_type == "chat":
+            value = "P1"
+        else:
+            value = "P1"
+        return value, int(value[1])
+
+    async def _broadcast(self, event: dict[str, Any]) -> None:
+        self._history.append(dict(event))
+        if self.stage_hub is not None:
+            try:
+                result = self.stage_hub.broadcast_danmaku_event(event)
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:
+                LOGGER.exception("failed to broadcast danmaku event")
+
+    async def ingest_event(
+        self,
+        *,
+        platform: str,
+        user: str,
+        text: str,
+        event_type: str = "chat",
+        priority: str | None = None,
+        gift_name: str | None = None,
+        gift_value: float | None = None,
+        room_id: str | None = None,
+        created_at_ms: int | None = None,
+    ) -> dict[str, Any]:
+        if platform not in {"bilibili", "douyin", "mock"}:
+            raise ValueError("invalid platform")
+        if event_type not in {"chat", "gift", "superchat", "join"}:
+            raise ValueError("invalid event_type")
+        if not user or not text:
+            raise ValueError("user and text are required")
+        priority_name, priority_num = self._priority(event_type, priority)
+        timestamp = _now_ms() if created_at_ms is None else int(created_at_ms)
+        event = {
+            "id": _ulid("dm_"),
+            "platform": platform,
+            "user": user[:64],
+            "text": text[:500],
+            "event_type": event_type,
+            "priority": priority_name,
+            "dropped": False,
+            "drop_reason": None,
+            "created_at_ms": timestamp,
+        }
+        now = time.monotonic()
+        dedup_key = (platform, room_id or self._connections.get(platform, {}).get("room_id", ""), user, text)
+        old = self._dedup.get(dedup_key)
+        if old is not None and now - old <= 1.0:
+            event["dropped"] = True
+            event["drop_reason"] = "duplicate"
+            await self._broadcast(event)
+            return {"event": event, "queued": False, "dropped": True, "drop_reason": "duplicate"}
+        self._dedup[dedup_key] = now
+        self._prune_dedup(now)
+
+        queued = True
+        drop_reason: str | None = None
+        async with self._condition:
+            if priority_name == "P2":
+                window_key = (platform, (text.strip().lower()[:80]))
+                existing = self._p2_windows.get(window_key)
+                if existing and now - existing[0] <= 2.0:
+                    self._p2_windows[window_key] = (existing[0], existing[1], existing[2] + 1)
+                    queued = False
+                    event["dropped"] = True
+                    event["drop_reason"] = "p2_aggregated"
+                    drop_reason = "p2_aggregated"
+                elif sum(1 for item in self._queue if item.priority == 2) >= 50:
+                    queued = False
+                    event["dropped"] = True
+                    event["drop_reason"] = "p2_queue_full"
+                    drop_reason = "p2_queue_full"
+                else:
+                    item = self._enqueue_locked(event, priority_num)
+                    self._p2_windows[window_key] = (now, item, 1)
+            else:
+                self._enqueue_locked(event, priority_num)
+            self._condition.notify()
+        await self._broadcast(event)
+        if priority_name == "P0" and queued and (self.stage_hub is not None or self.interrupt_callback is not None):
+            try:
+                if self.interrupt_callback is not None:
+                    result = self.interrupt_callback(reason="danmaku_p0")
+                    if asyncio.iscoroutine(result):
+                        await result
+                else:
+                    clear_queue = getattr(self.stage_hub, "clear_audio_queue", None)
+                    if clear_queue is not None:
+                        cleared = clear_queue()
+                        if asyncio.iscoroutine(cleared):
+                            await cleared
+                    await self.stage_hub.broadcast_interrupt({
+                        "utterance_id": None,
+                        "reason": "danmaku_p0",
+                        "clear_audio_queue": True,
+                        "filler_motion": "listen",
+                    })
+            except Exception:
+                LOGGER.exception("failed to broadcast P0 interrupt")
+        return {"event": event, "queued": queued, "dropped": bool(event["dropped"]), "drop_reason": drop_reason}
+
+    def _enqueue_locked(self, event: dict[str, Any], priority: int) -> _QueueItem:
+        self._sequence += 1
+        item = _QueueItem(priority, self._sequence, event)
+        heapq.heappush(self._queue, item)
+        return item
+
+    def _prune_dedup(self, now: float) -> None:
+        stale = [key for key, timestamp in self._dedup.items() if now - timestamp > 2.0]
+        for key in stale:
+            self._dedup.pop(key, None)
+
+    async def get_next(self, timeout: float | None = None) -> dict[str, Any] | None:
+        async def wait_for_item() -> dict[str, Any] | None:
+            async with self._condition:
+                while not self._queue and not self._stopping:
+                    await self._condition.wait()
+                if self._stopping:
+                    return None
+                item = heapq.heappop(self._queue)
+            age = time.monotonic() - item.enqueued_at
+            if age > 8.0:
+                expired = dict(item.event)
+                expired["dropped"] = True
+                expired["drop_reason"] = "ttl_expired"
+                await self._broadcast(expired)
+                return None
+            if item.event.get("priority") == "P2":
+                for key, value in list(self._p2_windows.items()):
+                    if value[1] is item:
+                        self._p2_windows.pop(key, None)
+            if self.event_callback is not None:
+                try:
+                    result = self.event_callback(item.event)
+                    if asyncio.iscoroutine(result):
+                        await result
+                except Exception:
+                    LOGGER.exception("danmaku consumer callback failed")
+            return item.event
+        try:
+            return await asyncio.wait_for(wait_for_item(), timeout) if timeout is not None else await wait_for_item()
+        except asyncio.TimeoutError:
+            return None
+
+    async def pop(self, timeout: float | None = None) -> dict[str, Any] | None:
+        return await self.get_next(timeout)
+
+    async def inject(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        result = await self.ingest_event(
+            platform=str(payload.get("platform", "mock")),
+            user=str(payload.get("user", "unknown")),
+            text=str(payload.get("text", "")),
+            event_type=str(payload.get("event_type", "chat")),
+            priority=payload.get("priority"),
+            gift_name=payload.get("gift_name"),
+            gift_value=payload.get("gift_value"),
+            room_id=str(payload.get("room_id", "")),
+        )
+        event = result["event"]
+        return {
+            "danmaku_id": event["id"],
+            "priority": event["priority"],
+            "queued": result["queued"],
+            "dropped": result["dropped"],
+            "drop_reason": result["drop_reason"],
+        }
+
+    async def ingest_external_event(self, event: Mapping[str, Any], platform: str = "douyin") -> dict[str, Any]:
+        return await self.ingest_event(
+            platform=platform,
+            user=str(event.get("user") or event.get("nickname") or "unknown"),
+            text=str(event.get("text") or event.get("content") or event.get("comment") or ""),
+            event_type=str(event.get("event_type") or event.get("type") or "chat"),
+            priority=event.get("priority"),
+            gift_name=event.get("gift_name"),
+            gift_value=event.get("gift_value"),
+            room_id=str(event.get("room_id") or self._connections.get(platform, {}).get("room_id", "")),
+        )
+
+    async def connect(self, platform: str, room_id: str, cookie: str | None = None) -> dict[str, Any]:
+        if platform not in {"bilibili", "douyin", "mock"}:
+            raise ValueError("invalid platform")
+        if platform in self._connections:
+            raise RuntimeError("already_connected")
+        connection = {"platform": platform, "room_id": room_id, "connected": True, "connected_at_ms": _now_ms()}
+        self._connections[platform] = connection
+        try:
+            if platform == "bilibili":
+                room = await self._lookup_bilibili(room_id, cookie)
+                task = asyncio.create_task(self._bilibili_loop(room, cookie))
+                self._tasks[platform] = task
+            elif platform == "mock":
+                self._tasks[platform] = asyncio.create_task(self._mock_loop(room_id))
+            else:
+                connection["adapter"] = "external_webhook"
+        except Exception:
+            self._connections.pop(platform, None)
+            raise
+        return dict(connection)
+
+    async def disconnect(self, platform: str, room_id: str | None = None) -> bool:
+        connection = self._connections.get(platform)
+        if connection is None or (room_id is not None and connection.get("room_id") != room_id):
+            return False
+        self._connections.pop(platform, None)
+        task = self._tasks.pop(platform, None)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return True
+
+    async def close(self) -> None:
+        self._stopping = True
+        async with self._condition:
+            self._condition.notify_all()
+        for platform in list(self._connections):
+            await self.disconnect(platform)
+
+    async def stop(self) -> None:
+        await self.close()
+
+    async def _lookup_bilibili(self, room_id: str, cookie: str | None) -> dict[str, Any]:
+        if httpx is None:
+            raise RuntimeError("httpx_unavailable")
+        headers = {"User-Agent": "PersonaCast/1.0"}
+        if cookie:
+            headers["Cookie"] = cookie
+        async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
+            response = await client.get(BILI_ROOM_INIT, params={"id": room_id})
+            response.raise_for_status()
+            body = response.json()
+            data = body.get("data") or {}
+            real_room_id = str(data.get("room_id") or room_id)
+            info = await client.get(BILI_DANMU_INFO, params={"id": real_room_id})
+            info.raise_for_status()
+            info_data = info.json().get("data") or {}
+        token = info_data.get("token") or ""
+        hosts = info_data.get("host_list") or []
+        host = hosts[0] if hosts else {"host": "broadcastlv.chat.bilibili.com", "wss_port": 443, "ws_port": 2244}
+        return {"room_id": real_room_id, "token": token, "host": host.get("host", "broadcastlv.chat.bilibili.com"), "port": host.get("wss_port", 443)}
+
+    async def _bilibili_loop(self, room: dict[str, Any], cookie: str | None) -> None:
+        if websockets is None:
+            LOGGER.warning("websockets package unavailable")
+            return
+        uri = f"wss://{room['host']}:{room['port']}/sub"
+        try:
+            headers = {"User-Agent": "PersonaCast/1.0"}
+            if cookie:
+                headers["Cookie"] = cookie
+            async with websockets.connect(uri, additional_headers=headers, ping_interval=None, open_timeout=10) as ws:
+                await ws.send(build_bili_packet(json.dumps({"uid": 0, "roomid": int(room["room_id"]), "protover": 3, "platform": "web", "type": 2, "key": room.get("token", "")}, separators=(",", ":"), ensure_ascii=False).encode(), 7))
+                last_heartbeat = time.monotonic()
+                while True:
+                    if time.monotonic() - last_heartbeat >= 30:
+                        await ws.send(build_bili_packet(b"", 2))
+                        last_heartbeat = time.monotonic()
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        continue
+                    if isinstance(raw, str):
+                        raw = raw.encode()
+                    for packet in parse_bili_packets(raw):
+                        if packet.get("op") == 5:
+                            for notice in decode_bili_body(packet.get("body", b""), packet.get("proto_ver", 0)):
+                                await self._handle_bili_notice(notice, room["room_id"])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Bilibili connector stopped")
+
+    async def _handle_bili_notice(self, notice: Mapping[str, Any], room_id: str) -> None:
+        command = notice.get("cmd", "")
+        base = command.split(":", 1)[0]
+        info = notice.get("info") or []
+        if base == "DANMU_MSG":
+            text = str(info[1]) if len(info) > 1 else ""
+            user = str((info[2][1] if len(info) > 2 and isinstance(info[2], list) and len(info[2]) > 1 else "unknown"))
+            await self.ingest_event(platform="bilibili", room_id=room_id, user=user, text=text, event_type="chat")
+        elif base == "SEND_GIFT":
+            data = notice.get("data") or {}
+            await self.ingest_event(platform="bilibili", room_id=room_id, user=str(data.get("uname", "unknown")), text=f"赠送了{data.get('giftName', '礼物')}", event_type="gift", gift_name=str(data.get("giftName", "")), gift_value=float(data.get("price", 0) or 0) / 1000)
+        elif base == "SUPER_CHAT_MESSAGE":
+            data = notice.get("data") or {}
+            await self.ingest_event(platform="bilibili", room_id=room_id, user=str(data.get("user_info", {}).get("uname", "unknown")), text=str(data.get("message", "")), event_type="superchat", gift_value=float(data.get("price", 0) or 0))
+
+    async def _mock_loop(self, room_id: str) -> None:
+        samples = [("小星", "这个产品适合学生党吗？", "chat"), ("阿乐", "主播讲得很清楚！", "chat"), ("热心观众", "投1", "chat"), ("打赏用户", "送出小心心", "gift")]
+        index = 0
+        while True:
+            await asyncio.sleep(4.0)
+            user, text, event_type = samples[index % len(samples)]
+            index += 1
+            await self.ingest_event(platform="mock", room_id=room_id, user=user, text=text, event_type=event_type, gift_name="小心心" if event_type == "gift" else None, gift_value=1 if event_type == "gift" else None)
+
+
+def build_bili_packet(body: bytes, operation: int, proto_ver: int = 1, sequence: int = 1) -> bytes:
+    return struct.pack(">IHHII", 16 + len(body), 16, proto_ver, operation, sequence) + body
+
+
+def parse_bili_packets(data: bytes) -> list[dict[str, Any]]:
+    packets: list[dict[str, Any]] = []
+    offset = 0
+    while offset + 16 <= len(data):
+        total_len, header_len, proto_ver, operation, sequence = struct.unpack(">IHHII", data[offset:offset + 16])
+        if total_len < header_len or offset + total_len > len(data):
+            break
+        body = data[offset + header_len:offset + total_len]
+        packets.append({"total_len": total_len, "header_len": header_len, "proto_ver": proto_ver, "op": operation, "seq": sequence, "body": body})
+        offset += total_len
+    return packets
+
+
+def decode_bili_body(body: bytes, proto_ver: int) -> list[dict[str, Any]]:
+    if proto_ver == 2:
+        try:
+            body = zlib.decompress(body)
+        except zlib.error:
+            return []
+        return [notice for packet in parse_bili_packets(body) for notice in decode_bili_body(packet["body"], packet["proto_ver"])]
+    if proto_ver == 3:
+        if brotli is None:
+            LOGGER.warning("brotli unavailable, skipping compressed Bilibili packet")
+            return []
+        try:
+            body = brotli.decompress(body)
+        except Exception:
+            return []
+        return [notice for packet in parse_bili_packets(body) for notice in decode_bili_body(packet["body"], packet["proto_ver"])]
+    notices: list[dict[str, Any]] = []
+    for raw in body.split(b"\x00"):
+        if not raw.strip():
+            continue
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(value, dict):
+            notices.append(value)
+    return notices
+
+
+# Compatibility aliases used by runtime wiring.
+DanmakuService = DanmakuHub

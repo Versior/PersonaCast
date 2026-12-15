@@ -1,0 +1,3 @@
+# Keep packaging resources (icons and entitlements) in version control.
+!build/
+!build/**

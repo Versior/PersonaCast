@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+pydantic>=2.7
+httpx
+websockets>=13.0
+python-multipart
+psutil
+mss
+Pillow
+platformdirs

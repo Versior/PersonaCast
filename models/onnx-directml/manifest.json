@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "driver": "onnx-directml",
+  "display_name": "Ultralight Digital Human (DirectML ONNX)",
+  "entry": "model.onnx",
+  "files": [
+    "model.onnx",
+    "model.onnx.data",
+    "metadata.json",
+    "preprocessor_config.json"
+  ],
+  "metadata": {
+    "upstream": {
+      "project": "Ultralight Digital Human",
+      "github": "https://github.com/anliyuan/Ultralight-Digital-Human",
+      "huggingface": "https://huggingface.co/anliyuan/Ultralight-Digital-Human",
+      "modelscope": "https://modelscope.cn/models/anliyuan/Ultralight-Digital-Human",
+      "revision": "main"
+    },
+    "conversion": "Upstream talking-head checkpoint exported to ONNX with external tensor data and validated with ONNX Runtime DmlExecutionProvider.",
+    "hardware": {
+      "platform": "windows-x64",
+      "accelerator": "directml",
+      "minimum_windows_version": "10",
+      "minimum_memory_gb": 16,
+      "recommended_memory_gb": 32,
+      "minimum_vram_gb": 4,
+      "requirement": "At least 4GB VRAM or at least 16GB system RAM"
+    },
+    "storage": {
+      "total_bytes": 478003584,
+      "file_sizes_bytes": {
+        "model.onnx": 420000000,
+        "model.onnx.data": 58000000,
+        "metadata.json": 2048,
+        "preprocessor_config.json": 1536
+      }
+    },
+    "license": "See the upstream Ultralight Digital Human distribution terms.",
+    "notes": [
+      "Uses onnxruntime-directml and works across DirectX 12 capable NVIDIA, AMD, and Intel GPUs.",
+      "This is the default optional neural path for the standard Windows x64 installer."
+    ]
+  }
+}

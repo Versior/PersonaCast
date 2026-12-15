@@ -1,0 +1,2903 @@
+# PersonaCast 架构契约
+
+**Single Source of Truth · Contract v1.0.0**
+
+> 冻结日期：2026-12-16
+>
+> 适用范围：`backend/`、`stage-web/`、`desktop/`、`deploy/` 的全部实现与 CI。
+>
+> 冲突裁决：本文件 > `DEVELOPMENT.md` > `终极落地方案_全云端多功能数字人直播系统.md` > `README.md`。任何代码、Schema、类型或文档与本文件冲突，以本文件为准。
+>
+> 变更规则：破坏性字段变更必须提升主版本号，并在同一个 PR 内同步修改 `backend/schemas.py`、`stage-web/src/types/contract.ts` 与本文件。
+
+---
+
+## 0. 契约总则
+
+### 0.1 产品边界
+
+PersonaCast 是独立跨平台桌面软件，由三层组成：
+
+1. `desktop/`：Electron 桌面壳，负责窗口、单实例、Sidecar 生命周期、桌面截屏与系统权限。
+2. `stage-web/`：React + Vite 的直播舞台与运营控制台，由本地 Sidecar 以 HTTP 提供。
+3. `backend/`：Python 3.11 + FastAPI 本地 Sidecar，负责协议、导演、云 API 编排、资产与状态。
+
+本地 Sidecar 只监听回环地址 `127.0.0.1:8765`。它同时提供：
+
+- 运营控制台：`http://127.0.0.1:8765/console`
+- OBS 透明舞台：`http://127.0.0.1:8765/stage?transparent=1`
+- 不透明预览舞台：`http://127.0.0.1:8765/stage`
+- 全双工 WebSocket：`ws://127.0.0.1:8765/ws/stage`
+
+付费云服务只有两项：
+
+1. 火山引擎豆包 TTS WebSocket V3 双向流式。
+2. OpenAI-compatible 多模态 LLM API。
+
+不租用云 GPU，不购买第三方数字人按分钟 SaaS，不要求云端 Linux 推流服务器。VRM、Live2D、`realtime-video-canvas` 与可选本地神经驱动都在用户本机运行。
+
+### 0.2 命名与数据约定
+
+| 约定 | 规则 |
+| :--- | :--- |
+| JSON 字段 | 一律 `snake_case`，区分大小写 |
+| TypeScript 接口 | 字段名与 JSON 完全一致，继续使用 `snake_case`，不做 camelCase 映射 |
+| Python 类 | `PascalCase`；模块、函数、变量使用 `snake_case` |
+| 时间戳 | Unix 毫秒，UTC，64 位整数；字段名以 `_ms` 结尾 |
+| 浮点数 | JSON number；金额保留两位小数；比例范围在字段定义中写明 |
+| 空值 | 只有明确标注可空的字段才允许 `null`；其余字段不得省略 |
+| Base64 | 标准 Base64，带 `=` 填充；解码后为原始二进制 |
+| PCM | signed 16-bit little-endian，单声道，无文件头 |
+| ID | 见 0.3 |
+| 请求体 | UTF-8 JSON，`Content-Type: application/json`；上传接口除外 |
+| 未知字段 | 请求体禁止未知字段；服务端返回 `400 INVALID_ARGUMENT` |
+
+### 0.3 ID 规范
+
+| 对象 | 格式 | 示例 |
+| :--- | :--- | :--- |
+| `session_id` | `sess_` + ULID | `sess_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `utterance_id` | `utt_` + ULID | `utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `asset_id` | `asset_` + ULID | `asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `product_id` | `prod_` + ULID | `prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `story_id` | `story_` + ULID | `story_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `danmaku_id` | `dm_` + ULID | `dm_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `chapter_id` | `ch_` + 8 位小写十六进制 | `ch_7f3a2c91` |
+| `beat_id` | `beat_` + 8 位小写十六进制 | `beat_4d8e1a02` |
+| `option_id` | `opt_` + 8 位小写十六进制 | `opt_a91c4f20` |
+
+ULID 使用 26 位 Crockford Base32 大写字符，字符集为 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`。服务端生成所有运行时 ID；故事章节、节拍、投票选项的 ID 由控制台生成并提交，服务端校验格式与唯一性。
+
+### 0.4 统一响应信封
+
+所有 REST 接口使用统一信封。
+
+成功：
+
+```json
+{
+  "ok": true,
+  "data": {}
+}
+```
+
+失败：
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "INVALID_ARGUMENT",
+    "message": "字段 price 必须大于等于 0"
+  }
+}
+```
+
+`error` 只包含 `code` 与 `message` 两个字段。`message` 为面向用户的中文说明，不得包含密钥、令牌、完整请求体或堆栈。HTTP 状态码与错误码的完整映射见 4.1。
+
+### 0.5 版本与健康
+
+- 应用版本使用语义化版本，由 `desktop/package.json` 的 `version` 注入 `PERSONACAST_APP_VERSION`。
+- 契约版本固定为 `1.0.0`，由 `GET /api/health` 的 `contract_version` 返回。
+- 前端与后端启动时必须校验 `contract_version` 主版本一致；不一致时控制台显示阻断错误，不启动会话。
+
+---
+
+## 1. 运行时拓扑与网络绑定
+
+### 1.1 进程拓扑
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ Electron Main Process (desktop/)                            │
+│  ├─ 单实例锁、窗口、菜单、系统权限                           │
+│  ├─ 启动并守护 Python Sidecar                               │
+│  └─ desktopCapturer -> WebSocket screen_frame               │
+│                                                              │
+│ Electron Renderer (Chromium)                                │
+│  └─ http://127.0.0.1:8765/console                           │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ loopback only
+┌──────────────────────────────▼───────────────────────────────┐
+│ Python 3.11 FastAPI Sidecar (backend/)                      │
+│  ├─ /console  /stage  /assets  /media                       │
+│  ├─ /api/*                                                  │
+│  ├─ /ws/stage                                               │
+│  ├─ directors/  四场景导演                                  │
+│  ├─ services/   云 API、硬件、渲染、弹幕、资产              │
+│  └─ 本地 config.json / products.json / stories.json         │
+└───────────────┬──────────────────────────────┬───────────────┘
+                │ TLS                          │ loopback
+┌───────────────▼──────────────┐  ┌────────────▼───────────────┐
+│ 火山豆包 TTS WebSocket V3    │  │ OBS Browser Source          │
+│ 多模态 LLM API               │  │ /stage?transparent=1        │
+└──────────────────────────────┘  └────────────────────────────┘
+```
+
+### 1.2 固定网络绑定
+
+| 项目 | 固定值 |
+| :--- | :--- |
+| 监听地址 | `127.0.0.1` |
+| 监听端口 | `8765` |
+| Sidecar Base URL | `http://127.0.0.1:8765` |
+| 控制台 | `http://127.0.0.1:8765/console` |
+| 透明舞台 | `http://127.0.0.1:8765/stage?transparent=1` |
+| 不透明预览 | `http://127.0.0.1:8765/stage` |
+| WebSocket | `ws://127.0.0.1:8765/ws/stage` |
+| WebSocket 角色查询参数 | `?role=stage` 或 `?role=console`，缺省为 `stage` |
+
+端口不得改为 `0.0.0.0`，不得暴露到局域网。若 `8765` 已被其他进程占用，Electron 必须显示阻断对话框并退出，不得静默改用其他端口，因为 OBS 地址与浏览器源是固定契约。
+
+### 1.3 HTTP 路由与静态资源
+
+| Method | Path | 行为 |
+| :--- | :--- | :--- |
+| `GET` | `/` | `302` 跳转到 `/console` |
+| `GET` | `/console` | 返回 `backend/static/console.html` |
+| `GET` | `/console/` | 同上 |
+| `GET` | `/stage` | 返回 `backend/static/stage.html`；无 `transparent` 参数时为不透明预览 |
+| `GET` | `/stage/` | 同上 |
+| `GET` | `/stage?transparent=1` | 返回同一 HTML；页面根背景为 `rgba(0,0,0,0)`，供 OBS 浏览器源采集 Alpha |
+| `GET` | `/assets/*` | 前端构建产物，长缓存 `Cache-Control: public, max-age=31536000, immutable` |
+| `GET` | `/demo/*` | 内置演示肖像与视频，随安装包分发，长缓存 `Cache-Control: public, max-age=31536000, immutable` |
+| `GET` | `/media/*` | 用户上传资产，`Cache-Control: public, max-age=3600` |
+| `GET` | `/api/health` | Sidecar 健康检查 |
+| `WS` | `/ws/stage` | 舞台与控制台全双工通道 |
+
+`backend/static/` 由 CI 从 `stage-web/dist/` 复制生成，不提交到 Git。`/assets/*`、`/demo/*` 与 `/media/*` 必须分离，避免前端构建文件名、内置演示资源与用户上传文件名冲突。
+
+### 1.4 OBS Browser Source 契约
+
+OBS 使用以下固定配置：
+
+| 配置项 | 值 |
+| :--- | :--- |
+| URL | `http://127.0.0.1:8765/stage?transparent=1` |
+| 宽 | `1920` |
+| 高 | `1080` |
+| FPS | `60` |
+| 使用自定义帧率 | 开启 |
+| 关闭源时关闭 | 关闭 |
+| 场景激活时刷新浏览器 | 关闭 |
+| 通过 OBS 控制音频 | 开启 |
+| 自定义 CSS | `body { background: rgba(0,0,0,0); margin: 0; overflow: hidden; }` |
+
+舞台页面在 `transparent=1` 时必须：
+
+1. 设置 `html`、`body`、`#root` 背景为透明。
+2. 不渲染控制台导航、边栏、提示条与调试面板。
+3. 以 `1920×1080` 逻辑坐标渲染，使用 CSS `transform: scale()` 适配实际视口，保持 16:9。
+4. 字幕、商品卡、优惠券、投票浮层必须位于舞台安全区内。
+5. 不自动播放带声音的音频，所有声音由 WebSocket `audio_chunk` 驱动。
+
+### 1.5 WebSocket 角色
+
+| 角色 | 连接方式 | 用途 |
+| :--- | :--- | :--- |
+| `stage` | `ws://127.0.0.1:8765/ws/stage?role=stage` | OBS 或预览舞台；接收音频、字幕、控制事件、可选真实帧 |
+| `console` | `ws://127.0.0.1:8765/ws/stage?role=console` | 运营控制台；接收状态、字幕、遥测与告警，不接收音频与真实帧 |
+
+角色由查询参数决定。`client_ready.role` 必须与查询参数一致，否则连接以 `1008 policy_violation` 关闭，关闭原因 `role_mismatch`。
+
+### 1.6 Electron Sidecar 生命周期契约
+
+#### 1.6.1 可执行文件定位
+
+| 运行形态 | Sidecar 入口 |
+| :--- | :--- |
+| macOS 打包态 | `process.resourcesPath/backend/personacast-backend` |
+| Windows 打包态 | `process.resourcesPath/backend/personacast-backend.exe` |
+| 开发态 | `python -m backend.main`，工作目录为仓库根目录 |
+
+开发态仅在 `PERSONACAST_DEV=1` 且本地 Python 3.11 环境已存在时启用。严禁为了让开发态运行而在本机执行依赖安装。打包态必须优先，且不依赖用户安装 Python。
+
+#### 1.6.2 启动参数与环境变量
+
+Sidecar 启动参数固定为：
+
+```text
+--host 127.0.0.1 --port 8765
+```
+
+Electron 注入以下环境变量：
+
+| 变量 | 必填 | 含义 |
+| :--- | :--- | :--- |
+| `PERSONACAST_APP_VERSION` | 是 | Electron 应用版本，用于健康校验 |
+| `PERSONACAST_DATA_DIR` | 是 | 用户数据目录，存放配置、商品、故事、资产与日志 |
+| `PERSONACAST_MODELS_DIR` | 是 | 可选本地权重目录 |
+| `PERSONACAST_LOG_DIR` | 是 | Sidecar 日志目录 |
+| `PERSONACAST_PARENT_PID` | 是 | Electron 主进程 PID，用于孤儿进程看门狗 |
+| `PERSONACAST_DEV` | 否 | `1` 表示开发态 |
+
+数据目录默认值：
+
+| 平台 | 默认路径 |
+| :--- | :--- |
+| macOS | `~/Library/Application Support/PersonaCast` |
+| Windows | `%APPDATA%\PersonaCast` |
+
+`PERSONACAST_DATA_DIR` 存在时优先于默认路径。Sidecar 启动时创建目录，权限为当前用户可读写。
+
+#### 1.6.3 就绪探测
+
+1. Electron 每 `250ms` 轮询 `GET http://127.0.0.1:8765/api/health`，单次超时 `500ms`。
+2. 就绪条件：HTTP `200`，`ok=true`，`data.status` 为 `ok` 或 `degraded`，`data.version` 与 `PERSONACAST_APP_VERSION` 完全一致，`data.contract_version` 主版本为 `1`。
+3. 启动超时 `30000ms`。超时后 Electron 终止 Sidecar，显示日志路径与失败原因。
+4. 就绪前显示 `desktop/renderer/loading.html`；就绪后加载 `http://127.0.0.1:8765/console`。
+5. 端口被非 PersonaCast 进程占用时，立即显示阻断对话框，文案包含“端口 8765 已被占用”，随后退出。
+
+#### 1.6.4 优雅关闭
+
+关闭顺序固定：
+
+1. Electron 收到 `before-quit` 后，先调用 `POST /api/session/stop`，超时 `2000ms`。无活动会话时该调用仍是幂等成功。
+2. 向 Sidecar 发送 `SIGTERM`。
+3. 等待 `5000ms`。
+4. macOS 仍未退出则发送 `SIGKILL`；Windows 执行 `taskkill /PID <pid> /T /F`，确保子进程树全部终止。
+
+Sidecar 自身每 `5000ms` 检查 `PERSONACAST_PARENT_PID`。父进程不存在时，执行与 `POST /api/session/stop` 等价的清理并退出，避免孤儿进程占用 `8765`。
+
+#### 1.6.5 日志与单实例
+
+- Sidecar 的 `stdout`、`stderr` 写入 `PERSONACAST_LOG_DIR/backend.log`。
+- 单文件上限 `10MB`，保留 `3` 个滚动文件。
+- 日志中的 `api_key`、`access_token`、`cookie` 必须脱敏为 `****` 加末四位。
+- Electron 使用 `app.requestSingleInstanceLock()`。第二次启动只聚焦已有窗口，不启动第二个 Sidecar。
+- 所有外部链接通过 `shell.openExternal` 打开，Electron 窗口禁止新建任意 `BrowserWindow`。
+
+#### 1.6.6 Preload 暴露接口
+
+`desktop/electron/preload.ts` 通过 `contextBridge.exposeInMainWorld("personacast", api)` 暴露以下接口，字段名固定：
+
+```ts
+interface PersonaCastBridge {
+  getSidecarInfo(): Promise<{
+    base_url: string;
+    data_dir: string;
+    models_dir: string;
+    log_dir: string;
+    version: string;
+  }>;
+  openModelsFolder(): Promise<void>;
+  openLogsFolder(): Promise<void>;
+  openExternal(url: string): Promise<void>;
+  restartSidecar(): Promise<void>;
+  getScreenCaptureSources(): Promise<Array<{
+    id: string;
+    name: string;
+    thumbnail_data_url: string;
+  }>>;
+  quit(): void;
+}
+```
+
+`stage-web` 只能依赖 `window.personacast`，不得直接调用 Electron 模块。`getScreenCaptureSources` 仅用于控制台选择显示器；实际抓帧由 `desktop/electron/screen-capture.ts` 在主进程完成。`openExternal` 只允许打开以 `http://127.0.0.1:8765/stage` 开头的舞台预览地址，其他 URL 一律拒绝。
+
+### 1.7 会话状态机与并发约束
+
+```text
+IDLE -> STARTING -> RUNNING -> STOPPING -> IDLE
+```
+
+| 状态 | 允许的操作 |
+| :--- | :--- |
+| `IDLE` | 修改配置、模式、形象、商品、故事、屏幕采集；启动会话 |
+| `STARTING` | 仅允许健康检查与状态查询；重复启动返回 `409 SESSION_ALREADY_ACTIVE` |
+| `RUNNING` | 全双工对话、弹幕注入、运营接管、打断、模式与形象热切换 |
+| `STOPPING` | 仅允许状态查询；停止完成后回到 `IDLE` |
+
+并发规则：
+
+1. 同一时刻最多一个活动会话。
+2. 同一时刻最多一个活动 TTS 播报 utterance。
+3. 新播报开始前必须清空旧音频队列；`interrupt` 必须先于新 utterance 的任何 `audio_chunk` 下发。
+4. 一个 utterance 的 `subtitle_delta.seq` 从 `1` 单调递增；`audio_chunk.seq` 从 `0` 单调递增。
+5. 会话停止、模式切换、形象切换、运营接管与 P0 弹幕都可以触发打断；打断原因必须写入 `interrupt.reason`。
+
+### 1.8 安全与同源策略
+
+- 只监听 `127.0.0.1`，不设置 `Access-Control-Allow-Origin: *`。
+- 生产态前端、API、WebSocket 同源，均为 `http://127.0.0.1:8765`。
+- 开发态 Vite 运行在 `http://127.0.0.1:5173`，通过 `stage-web/vite.config.ts` 将 `/api` 与 `/ws` 代理到 `8765`，因此不需要 CORS。
+- Electron 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`，只通过 `desktop/electron/preload.ts` 暴露最小 API。
+- 上传文件只作为静态媒体读取，不执行、不解析为代码；文件名做 basename 化与路径穿越校验。
+- `config.json` 含密钥，文件权限为 `0600`；其余数据文件为 `0644`。
+
+---
+
+## 2. 硬件自适应与形象渲染模式
+
+### 2.1 硬件能力载荷
+
+`GET /api/system/hardware` 返回 `HardwareProfile`，由 `backend/services/hardware_detector.py` 生成。字段固定如下：
+
+```json
+{
+  "platform": "macos",
+  "arch": "arm64",
+  "cpu_cores": 10,
+  "ram_gb": 32.0,
+  "gpu_vendor": "apple",
+  "gpu_name": "Apple M2 Pro",
+  "vram_gb": 0.0,
+  "accelerators": ["webgl2", "metal", "mlx", "coreml"],
+  "recommended_driver": "realtime-video-canvas",
+  "available_drivers": ["realtime-video-canvas"],
+  "models_detected": {
+    "musetalk-mlx": false,
+    "onnx-coreml": false,
+    "musetalk-cuda": false,
+    "ditto-cuda": false,
+    "onnx-directml": false
+  }
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `platform` | `"macos" \| "windows" \| "linux" \| "unknown"` | 当前产品支持 `macos` 与 `windows` |
+| `arch` | `"arm64" \| "x64" \| "other"` | macOS 仅支持 `arm64`；Windows 仅支持 `x64` |
+| `cpu_cores` | integer | 逻辑核心数，`>= 1` |
+| `ram_gb` | number | 物理内存 GB，保留一位小数，`>= 0.1` |
+| `gpu_vendor` | `"apple" \| "nvidia" \| "amd" \| "intel" \| "none"` | 无法识别时为 `none` |
+| `gpu_name` | string | 无法识别时为 `"Unknown"`，不得为空字符串 |
+| `vram_gb` | number | 独立显存 GB；Apple Silicon 统一内存与集成显卡返回 `0.0` |
+| `accelerators` | string[] | 只能取 `metal`、`mlx`、`coreml`、`cuda`、`directml`、`webgl2`；按此固定顺序输出 |
+| `recommended_driver` | `RealDriver` | 必须属于 `available_drivers` |
+| `available_drivers` | `RealDriver[]` | 永远包含 `realtime-video-canvas`；按 2.5 的优先级顺序输出 |
+| `models_detected` | object | 固定五个键，值为 boolean |
+
+`webgl2` 在硬件载荷中表示平台基线支持 Chromium WebGL2；实际渲染能力以 `client_ready.renderer_capabilities.webgl2` 为准。若客户端报告 `webgl2=false`，舞台拒绝 `vrm` 与 `live2d` 渲染，并显示阻断提示；`realtime-video-canvas` 仍可用 Canvas2D 运行。
+
+### 2.2 加速器探测规则
+
+| 加速器 | 平台 | 探测条件 |
+| :--- | :--- | :--- |
+| `metal` | macOS arm64 | 固定可用 |
+| `webgl2` | macOS / Windows | 平台基线可用；客户端二次确认 |
+| `mlx` | macOS arm64 | `importlib.util.find_spec("mlx")` 成功，且 macOS 版本 `>= 13.5` |
+| `coreml` | macOS arm64 | `onnxruntime.get_available_providers()` 包含 `CoreMLExecutionProvider` |
+| `cuda` | Windows x64 | `nvidia-smi` 成功，且 ONNX Runtime 包含 `CUDAExecutionProvider` 或 PyTorch 报告 `torch.cuda.is_available()=true` |
+| `directml` | Windows x64 | `onnxruntime.get_available_providers()` 包含 `DmlExecutionProvider` |
+
+探测使用子进程时，单条命令超时 `3000ms`；超时视为该能力不可用。硬件探测结果缓存 `10000ms`，`GET /api/system/hardware?refresh=1` 强制刷新。
+
+GPU 名称与显存探测顺序：
+
+1. Windows NVIDIA：`nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits`。
+2. Windows 其他：`Get-CimInstance Win32_VideoController` 获取名称与厂商；显存读取注册表 `HardwareInformation.qwMemorySize`，失败时为 `0.0`。
+3. macOS：`system_profiler SPDisplaysDataType -json` 获取芯片名称；`gpu_vendor` 固定 `apple`；`vram_gb` 固定 `0.0`。
+
+### 2.3 本地权重目录与清单
+
+权重目录解析优先级：
+
+1. 环境变量 `PERSONACAST_MODELS_DIR`。
+2. 开发态：仓库根目录 `models/`。
+3. 打包态：`PERSONACAST_DATA_DIR/models/`。
+
+每个驱动一个子目录，目录名必须与 `RealDriver` 完全一致：
+
+```text
+models/
+├── musetalk-mlx/
+│   ├── manifest.json
+│   └── model.safetensors
+├── onnx-coreml/
+│   ├── manifest.json
+│   └── model.onnx
+├── musetalk-cuda/
+│   ├── manifest.json
+│   └── model.onnx
+├── ditto-cuda/
+│   ├── manifest.json
+│   └── model.onnx
+└── onnx-directml/
+    ├── manifest.json
+    └── model.onnx
+```
+
+`manifest.json` 固定结构：
+
+```json
+{
+  "schema_version": 1,
+  "driver": "musetalk-mlx",
+  "display_name": "MuseTalk 1.5 (MLX)",
+  "entry": "model.safetensors",
+  "files": ["model.safetensors", "config.json"]
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `schema_version` | integer | 固定为 `1` |
+| `driver` | `RealDriver` | 必须与目录名一致，且不是 `realtime-video-canvas` |
+| `display_name` | string | 1 到 80 字符 |
+| `entry` | string | 必须出现在 `files` 中 |
+| `files` | string[] | 非空；相对路径，不得包含 `..`，每个文件必须存在且大小大于 0 |
+
+任一条件不满足，`models_detected[driver]` 为 `false`。后端不得在运行时下载权重，不得联网补全清单。
+
+### 2.4 形象类型与渲染驱动
+
+`avatar_type` 固定枚举：
+
+- `"vrm"`
+- `"live2d"`
+- `"real_human"`
+
+`real_driver` 固定枚举：
+
+- `"realtime-video-canvas"`
+- `"musetalk-mlx"`
+- `"onnx-coreml"`
+- `"musetalk-cuda"`
+- `"ditto-cuda"`
+- `"onnx-directml"`
+
+| `avatar_type` | 渲染技术 | `real_driver` | 权重 | 平台 |
+| :--- | :--- | :--- | :--- | :--- |
+| `vrm` | WebGL2 + Three.js + `@pixiv/three-vrm`，60fps | `null` | 内置程序化骨架或上传 `.vrm` | macOS / Windows |
+| `live2d` | WebGL2/Canvas + PixiJS + `pixi-live2d-display`，60fps | `null` | 内置程序化 2D 傀儡或上传 Live2D ZIP | macOS / Windows |
+| `real_human` | 视频状态机、单图 2.5D 网格、WASM/WebGL 口型 | `"realtime-video-canvas"` | 零权重 | macOS / Windows |
+| `real_human` | MLX 神经推理 | `"musetalk-mlx"` | `models/musetalk-mlx/` | macOS arm64 |
+| `real_human` | ONNX CoreMLExecutionProvider | `"onnx-coreml"` | `models/onnx-coreml/` | macOS arm64 |
+| `real_human` | ONNX CUDAExecutionProvider | `"musetalk-cuda"` | `models/musetalk-cuda/` | Windows x64 NVIDIA |
+| `real_human` | ONNX CUDAExecutionProvider | `"ditto-cuda"` | `models/ditto-cuda/` | Windows x64 NVIDIA |
+| `real_human` | ONNX DirectMLExecutionProvider | `"onnx-directml"` | `models/onnx-directml/` | Windows x64 |
+
+底层模型对应关系：
+
+| 驱动 | 底层模型 |
+| :--- | :--- |
+| `musetalk-mlx` | MuseTalk 1.5 的 MLX 端口 |
+| `onnx-coreml` | FeatherTalk 或 Ultralight 的 CoreML ONNX 导出 |
+| `musetalk-cuda` | MuseTalk 1.5 的 CUDA ONNX 导出 |
+| `ditto-cuda` | Ditto 的 CUDA ONNX 导出 |
+| `onnx-directml` | FeatherTalk 或 Ultralight 的 DirectML ONNX 导出 |
+
+`vrm` 与 `live2d` 的 `real_driver` 必须为 `null`。`real_human` 的 `real_driver` 不得为 `null`。
+
+### 2.5 驱动可用性与推荐算法
+
+`available_drivers` 的计算条件：
+
+| 驱动 | 硬件条件 | 权重条件 |
+| :--- | :--- | :--- |
+| `realtime-video-canvas` | 无 | 无，永远可用 |
+| `musetalk-mlx` | macOS arm64，`mlx` 可用，`ram_gb >= 16` | `models_detected["musetalk-mlx"]=true` |
+| `onnx-coreml` | macOS arm64，`coreml` 可用，`ram_gb >= 16` | `models_detected["onnx-coreml"]=true` |
+| `musetalk-cuda` | Windows x64，`cuda` 可用，`vram_gb >= 6` | `models_detected["musetalk-cuda"]=true` |
+| `ditto-cuda` | Windows x64，`cuda` 可用，`vram_gb >= 8` | `models_detected["ditto-cuda"]=true` |
+| `onnx-directml` | Windows x64，`directml` 可用，且 `vram_gb >= 4` 或 `ram_gb >= 16` | `models_detected["onnx-directml"]=true` |
+
+推荐优先级：
+
+| 平台 | 优先级（从高到低） |
+| :--- | :--- |
+| macOS arm64 | `musetalk-mlx` > `onnx-coreml` > `realtime-video-canvas` |
+| Windows x64 NVIDIA | `musetalk-cuda` > `ditto-cuda` > `onnx-directml` > `realtime-video-canvas` |
+| Windows x64 非 NVIDIA | `onnx-directml` > `realtime-video-canvas` |
+| 其他 | `realtime-video-canvas` |
+
+`recommended_driver` 取 `available_drivers` 中优先级最高的一项。无权重时它必须是 `realtime-video-canvas`。
+
+`PUT /api/avatar` 请求的 `real_driver` 不在 `available_drivers` 中时，返回 `409 AVATAR_DRIVER_UNAVAILABLE`，不得静默降级。运行中神经驱动连续两次初始化失败时，后端必须：
+
+1. 发送 `interrupt`，`reason="driver_fallback"`，`clear_audio_queue=true`，`filler_motion="listen"`。
+2. 切换到 `realtime-video-canvas`。
+3. 发送新的 `state_snapshot`。
+
+### 2.6 零权重开箱能力
+
+打包产物必须内置以下能力，首次启动不需要下载任何模型：
+
+| 能力 | 实现文件 | 说明 |
+| :--- | :--- | :--- |
+| 程序化 3D VRM 兼容形象 | `stage-web/src/stage/ProceduralAvatar.ts` | 代码生成骨架、头身、眼睛、嘴部与基础表情；音频 RMS 与 viseme 驱动 |
+| 程序化 2D Live2D 风格傀儡 | `stage-web/src/stage/ProceduralPuppet.ts` | PixiJS 绘制；眼睛、嘴部、头部摆动与呼吸动画 |
+| 单图 2.5D 真人 | `stage-web/src/stage/RealtimeVideoCanvas.ts` | 内置演示肖像 + WebGL 网格；jaw/lip/eye/head 参数驱动 |
+| 多状态真人视频图 | `stage-web/src/stage/RealtimeVideoCanvas.ts` | `video_states` 状态机；缺失状态回退 `idle`；`talk` 循环 |
+
+内置演示资源固定放在 `stage-web/public/demo/`：
+
+- `stage-web/public/demo/portrait.webp`
+- `stage-web/public/demo/avatar-idle.webm`
+
+两个文件必须随安装包分发，且不得在运行时从网络拉取。对应 URL 为 `http://127.0.0.1:8765/demo/portrait.webp` 与 `http://127.0.0.1:8765/demo/avatar-idle.webm`。`realtime-video-canvas` 不加载 CUDA、DirectML、CoreML 或 MLX 模型，因此不占用神经推理所需的显存，适合游戏模式与低显存机器。
+
+### 2.7 渲染行为
+
+- `vrm`：优先加载 `asset_id`/`model_url` 指向的 `.vrm`；未配置时使用 `ProceduralAvatar.ts`。口型由 `audio_chunk.rms` 与 `audio_chunk.viseme` 混合驱动，目标 60fps。
+- `live2d`：优先加载上传的 Live2D ZIP 解压后的 `model3.json`；未配置时使用 `ProceduralPuppet.ts`。目标 60fps。
+- `real_human` + `realtime-video-canvas`：若 `video_states.talk` 存在，使用视频状态机；否则使用单图网格。口型由 WASM/WebGL 参数化网格驱动；状态切换交叉淡入 `120ms`，缺失状态回退 `idle`。
+- `real_human` + 神经驱动：后端通过 `real_frame` 下发 JPEG/WebP 帧，舞台只负责解码与显示；帧率上限 `25fps`，允许丢帧，舞台始终显示最新帧。
+
+---
+
+## 3. `<ctrl>` 流式控制协议
+
+### 3.1 标签语法
+
+LLM 每次回复的第一个非空白字符必须是完整自闭合标签：
+
+```text
+<ctrl emotion="happy" motion="point_card" ui="highlight_price"/>
+```
+
+属性固定为 `emotion`、`motion`、`ui`，顺序不限。XML 风格，双引号，自闭合，标签内不得换行。允许在流式回复中途再次发送完整 `<ctrl .../>`，用于切换动作或 UI；后出现的标签覆盖先前的状态，从下一个音频块开始生效。
+
+### 3.2 允许枚举
+
+`emotion`：
+
+- `"neutral"`
+- `"happy"`
+- `"excited"`
+- `"surprised"`
+- `"sad"`
+- `"angry"`
+- `"thinking"`
+- `"whisper"`
+
+`motion`：
+
+- `"idle"`
+- `"talk"`
+- `"wave"`
+- `"point_card"`
+- `"nod"`
+- `"cheer"`
+- `"shocked"`
+- `"listen"`
+
+`ui`：
+
+- `"none"`
+- `"highlight_price"`
+- `"show_coupon"`
+- `"flash_alert"`
+- `"vote_start"`
+- `"vote_end"`
+
+### 3.3 合法示例
+
+```text
+<ctrl emotion="excited" motion="point_card" ui="highlight_price"/>家人们看一号链接！今天直降五十！
+```
+
+```text
+<ctrl emotion="thinking" motion="nod" ui="none"/>让我想想这个问题的关键在哪里。
+```
+
+```text
+<ctrl emotion="happy" motion="wave" ui="none"/><ctrl emotion="excited" motion="cheer" ui="flash_alert"/>恭喜这位家人中奖！
+```
+
+### 3.4 解析器状态机
+
+`backend/protocol/ctrl_parser.py` 必须实现以下规则：
+
+1. 流开始时进入 `WAITING_PREFIX`，跳过 BOM、换行与空白。
+2. 若首个非空白字符不是 `<`，判定无控制标签，立即发出默认 `neutral`/`talk`/`none` 的 `ctrl_event`，并把已缓冲文本作为正文继续处理。
+3. 若以 `<ctrl` 开头，持续缓冲直到遇到 `/>`。前缀缓冲上限 `256` 个字符。
+4. 在 `256` 个字符内未闭合，判定标签损坏，发出默认 `ctrl_event`，将缓冲内容按普通文本处理，并记录一条警告日志。
+5. 标签解析使用正则 `<ctrl\\s+([^>]*?)\\s*/>`；属性解析使用 `([a-zA-Z_][a-zA-Z0-9_]*)="([^"]*)"`。
+6. 未知属性忽略；重复属性以最后一次出现为准；单引号属性不支持，按缺失处理。
+7. 每个属性独立校验。缺失或非法值只回退该属性：`emotion="neutral"`、`motion="talk"`、`ui="none"`。
+8. 进入 `STREAMING` 后，正文中出现的合法 `<ctrl .../>` 必须被剥离并发出新的 `ctrl_event`；未闭合的 `<ctrl` 片段按字面文本输出。
+9. 所有 `<ctrl .../>` 标签在进入字幕与 TTS 前必须完全移除，不得朗读，不得显示。
+10. `ctrl_event` 必须先于同一段文本的第一个 `subtitle_delta` 与第一个 `audio_chunk` 下发。
+
+### 3.5 首句切分
+
+`backend/protocol/sentence_splitter.py` 使用固定规则，目标是把首个可播报片段尽快送入 TTS：
+
+1. 在去除 `<ctrl>` 后的正文上扫描。
+2. 首个切分点为主标点：`。`、`！`、`？`、`!`、`?`、`；`、`;`、换行。
+3. 若主标点出现在第 `1` 个字符之后，切在主标点之后。
+4. 若尚未遇到主标点，但逗号 `，` 或 `,` 出现在第 `12` 个字符之后，切在逗号之后。
+5. 若累计达到 `32` 个字符仍无切分点，强制在 `32` 字符处切分。
+6. 流结束时 flush 剩余文本。
+7. 空白片段不送入 TTS；纯标点片段不送入 TTS。
+8. 切分后的每个片段独立经过合规过滤，再送入 TTS。
+
+### 3.6 广告法与敏感内容过滤
+
+`backend/services/compliance_filter.py` 负责所有进入 TTS 与字幕的文本。规则固定：
+
+1. 默认开启，配置项为 `compliance_filter_enabled`。
+2. 词库位于 `backend/data/compliance_terms.txt`，UTF-8，一行一词，`#` 开头为注释。
+3. 匹配前执行 NFKC 归一化、转小写、移除零宽字符 `\u200b-\u200d\ufeff`、移除汉字之间的空白。
+4. 使用 Aho-Corasick 在归一化文本上匹配，并把命中位置映射回原文。
+5. 每个命中词替换为 `***`，保留原句结构与标点。
+6. 若整段文本只剩余 `***`、空白或标点，替换为固定安全话术：`这个就不展开啦，咱们看下一个亮点。`
+7. 日志只记录命中词条编号、utterance_id 与替换次数，不记录完整原文。
+8. `compliance_filter_enabled=false` 时跳过替换，但会话启动日志必须写入一条 `compliance_filter_disabled` 警告。
+
+词库至少覆盖以下类别，具体词条由 `backend/data/compliance_terms.txt` 维护：
+
+- 绝对化用语与无法证明的最高级表述。
+- 虚假承诺、保证收益、保证治愈。
+- 医疗、保健、金融投资领域的违规功效表述。
+- 诱导私下交易、站外引流与规避平台监管的表述。
+- 平台直播规则禁止的低俗、辱骂与危险行为引导。
+
+### 3.7 情绪到火山引擎 TTS 的映射
+
+| `emotion` | `tts_emotion` | 行首风格标签 | `emotion_scale` |
+| :--- | :--- | :--- | :--- |
+| `neutral` | `neutral` | 无 | `1.0` |
+| `happy` | `happy` | `[happy]` | `1.2` |
+| `excited` | `excited` | `[excited]` | `1.4` |
+| `surprised` | `surprised` | `[surprised]` | `1.3` |
+| `sad` | `sad` | `[sad]` | `1.1` |
+| `angry` | `angry` | `[angry]` | `1.2` |
+| `thinking` | `neutral` | `[thinking]` | `1.0` |
+| `whisper` | `neutral` | `[whispering]` | `0.8` |
+
+`backend/services/volcengine_tts.py` 在每次合成请求中：
+
+1. 传入 `tts_emotion` 与 `emotion_scale`。
+2. 在文本前插入一次风格标签；字幕与 `subtitle_delta` 中不得出现该标签。
+3. 请求 `24kHz`、单声道、signed 16-bit little-endian PCM。
+4. 请求字级时间戳；时间戳相对于 utterance 起点，单位为毫秒。
+5. 若服务端拒绝某个风格标签，剥离标签后仅使用 `tts_emotion` 重试一次；不得改变文本内容。
+
+### 3.8 下发顺序
+
+一个 utterance 的固定顺序：
+
+```text
+ctrl_event
+subtitle_delta(seq=1)
+audio_chunk(seq=0)
+subtitle_delta(seq=2)
+audio_chunk(seq=1)
+audio_chunk(seq=k)          # 2 <= k <= n-1，按 seq 递增
+audio_chunk(seq=n, is_final=true)
+subtitle_delta(seq=m, is_final=true)
+```
+
+允许音频与字幕交错，但 `ctrl_event` 必须最先，`is_final=true` 的音频块必须最后出现一次。打断时立即发送 `interrupt`，随后旧 utterance 不得再出现新的音频块。
+
+### 3.9 LLM 系统提示词硬约束
+
+所有导演在调用 LLM 时，必须在系统提示词中包含以下约束原文：
+
+```text
+你是 PersonaCast 的直播数字人。每次回复必须以 <ctrl emotion="..." motion="..." ui="..."/> 开头，标签后紧接口语台词。不得输出 Markdown、JSON、括号说明或舞台指令。emotion、motion、ui 只能使用系统给定的枚举值。
+```
+
+导演可以在其后追加场景话术、商品信息、剧情节拍与合规要求，但不得删除或弱化上述约束。
+
+---
+
+## 4. REST API 精确规范
+
+### 4.0 通用规则
+
+- Base URL：`http://127.0.0.1:8765`
+- API 前缀：`/api`
+- 请求与响应编码：UTF-8
+- JSON 响应头：`Content-Type: application/json; charset=utf-8`
+- 成功响应统一为 `{"ok": true, "data": <object>}`
+- 失败响应统一为 `{"ok": false, "error": {"code": "<string>", "message": "<string>"}}`
+- 所有请求体使用 Pydantic `extra="forbid"` 语义，未知字段返回 `400 INVALID_ARGUMENT`
+- FastAPI 的默认 `422` 校验响应必须被异常处理器改写为 `400 INVALID_ARGUMENT`
+- 列表接口不分页；本地数据量上限：商品 `200` 条、故事 `50` 条、每故事章节 `50` 个、每章节节拍 `200` 个
+- 所有写操作在返回前完成内存状态更新；需要广播的变更在响应发出后立即广播
+- `POST /api/session/stop`、`POST /api/operator/interrupt`、`DELETE /api/danmaku/connect` 为幂等操作
+
+### 4.1 HTTP 状态码与错误码
+
+| HTTP | `error.code` | 触发条件 |
+| :--- | :--- | :--- |
+| `400` | `INVALID_ARGUMENT` | 字段缺失、类型错误、范围错误、未知字段、非法枚举 |
+| `403` | `SCREEN_PERMISSION_DENIED` | 系统屏幕录制权限被拒绝 |
+| `404` | `NOT_FOUND` | 资源、路径或关联 ID 不存在 |
+| `405` | `METHOD_NOT_ALLOWED` | 路径存在但方法不支持 |
+| `409` | `SESSION_ALREADY_ACTIVE` | 已有活动会话时再次启动 |
+| `409` | `SESSION_NOT_ACTIVE` | 需要活动会话的运营操作在空闲态调用 |
+| `409` | `CONFIG_INCOMPLETE` | 启动会话所需配置缺失 |
+| `409` | `AVATAR_DRIVER_UNAVAILABLE` | 请求的 `real_driver` 不在 `available_drivers` |
+| `409` | `DANMAKU_ALREADY_CONNECTED` | 同一平台已有活动连接 |
+| `409` | `SLOT_CONFLICT` | `slot_index` 与其他商品重复 |
+| `409` | `DUPLICATE_ID` | 故事、章节、节拍、选项 ID 重复 |
+| `409` | `VOTE_CLOSED` | 当前章节没有进行中的投票 |
+| `409` | `DUPLICATE_VOTE` | 同一 `voter_id` 在本轮已投票 |
+| `409` | `STORY_NOT_ACTIVE` | 对未激活故事发起投票 |
+| `413` | `PAYLOAD_TOO_LARGE` | 上传文件超过类别上限 |
+| `415` | `UNSUPPORTED_MEDIA_TYPE` | 上传扩展名或内容类型不在允许列表 |
+| `500` | `INTERNAL_ERROR` | 未捕获异常 |
+| `502` | `UPSTREAM_AUTH_FAILED` | 火山 TTS 或 LLM 鉴权失败 |
+| `502` | `UPSTREAM_UNAVAILABLE` | 火山 TTS 或 LLM 不可达、超时、限流 |
+| `502` | `PLATFORM_CONNECT_FAILED` | 弹幕平台连接失败 |
+| `503` | `SERVICE_UNAVAILABLE` | Sidecar 正在启动或关闭 |
+
+### 4.2 公共对象
+
+#### 4.2.1 `HardwareProfile`
+
+字段与 2.1 完全一致。
+
+#### 4.2.2 `AvatarState`
+
+```json
+{
+  "avatar_type": "real_human",
+  "asset_id": "asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "model_url": null,
+  "real_driver": "realtime-video-canvas",
+  "video_states": {
+    "idle": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/idle.mp4",
+    "talk": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/talk.mp4",
+    "wave": null,
+    "point_card": null,
+    "nod": null,
+    "cheer": null,
+    "shocked": null,
+    "listen": null
+  },
+  "scale": 1.0,
+  "offset_x": 0,
+  "offset_y": 0
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `avatar_type` | `"vrm" \| "live2d" \| "real_human"` | 必填 |
+| `asset_id` | string \| null | 与 `model_url` 最多一个非空；`vrm`/`live2d` 允许两者都为 `null`，表示使用内置程序化形象 |
+| `model_url` | string \| null | 只允许以 `http://127.0.0.1:8765/media/` 或 `http://127.0.0.1:8765/demo/` 开头的本地 URL，或 `https://` URL |
+| `real_driver` | `RealDriver` \| null | `vrm`/`live2d` 必须为 `null`；`real_human` 必须非空 |
+| `video_states` | object | 固定 8 个键：`idle`、`talk`、`wave`、`point_card`、`nod`、`cheer`、`shocked`、`listen`；值为 URL 或 `null` |
+| `scale` | number | `0.1` 到 `4.0`，默认 `1.0` |
+| `offset_x` | integer | `-1920` 到 `1920`，默认 `0`，单位：舞台像素 |
+| `offset_y` | integer | `-1080` 到 `1080`，默认 `0`，单位：舞台像素 |
+
+`real_human` 必须有且只有一个非空的 `asset_id` 或 `model_url`。`real_human` + `realtime-video-canvas` 时，`video_states.talk` 非空，或 `asset_id` 属于 `real_image`/`real_video` 类别，或 `model_url` 以 `.png`/`.jpg`/`.jpeg`/`.webp` 结尾，三者至少满足一个。内置演示可用 `model_url="http://127.0.0.1:8765/demo/portrait.webp"` 与 `video_states.talk="http://127.0.0.1:8765/demo/avatar-idle.webm"`。
+
+#### 4.2.3 `Product`
+
+```json
+{
+  "id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "name": "冷萃咖啡液",
+  "price": 59.90,
+  "original_price": 79.90,
+  "coupon_text": "满 59 减 10",
+  "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
+  "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+  "is_active": true,
+  "slot_index": 0
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `id` | string | 服务端生成，`prod_` + ULID |
+| `name` | string | 1 到 120 字符 |
+| `price` | number | `>= 0`，两位小数 |
+| `original_price` | number | `>= 0`，两位小数；可为 `0` 表示不展示划线价 |
+| `coupon_text` | string | 0 到 64 字符；空字符串表示无优惠券 |
+| `selling_points` | string[] | 0 到 12 项，每项 1 到 80 字符 |
+| `image_url` | string | 本地 `/media` URL 或 `https://` URL |
+| `is_active` | boolean | 是否参与本轮带货 |
+| `slot_index` | integer | `0` 到 `99`；全局唯一，决定讲解顺序 |
+
+#### 4.2.4 `Story`
+
+```json
+{
+  "id": "story_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "title": "雾港最后一班列车",
+  "synopsis": "一位失忆的列车员在午夜车站寻找失踪的乘客。",
+  "is_active": true,
+  "entry_chapter_id": "ch_7f3a2c91",
+  "chapters": [
+    {
+      "chapter_id": "ch_7f3a2c91",
+      "title": "第一章：空站台",
+      "script": "午夜十一点四十七分，雾港站只剩下最后一盏灯。",
+      "beats": [
+        {
+          "beat_id": "beat_4d8e1a02",
+          "text": "你听见了吗？广播里有人在念你的名字。",
+          "emotion": "whisper",
+          "motion": "listen",
+          "ui": "none",
+          "pause_ms": 800
+        }
+      ],
+      "bgm_url": "http://127.0.0.1:8765/media/bgm/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/rain.mp3",
+      "bgm_ducking_db": -12,
+      "vote": {
+        "enabled": true,
+        "timer_sec": 15,
+        "prompt": "要推开 3 号车厢的门，还是沿站台继续走？",
+        "options": [
+          {
+            "option_id": "opt_a91c4f20",
+            "label": "推开 3 号车厢",
+            "next_chapter_id": "ch_2b6d9e10"
+          },
+          {
+            "option_id": "opt_b02d7c31",
+            "label": "沿站台继续走",
+            "next_chapter_id": "ch_3c8e0f42"
+          }
+        ]
+      }
+    }
+  ],
+  "created_at_ms": 1765900000000,
+  "updated_at_ms": 1765900000000
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `id` | string | 服务端生成，`story_` + ULID |
+| `title` | string | 1 到 120 字符 |
+| `synopsis` | string | 0 到 500 字符 |
+| `is_active` | boolean | 全局最多一个活动故事 |
+| `entry_chapter_id` | string | 必须存在于 `chapters` |
+| `chapters` | Chapter[] | 1 到 50 个；`chapter_id` 全局唯一 |
+| `created_at_ms` | integer | 服务端生成 |
+| `updated_at_ms` | integer | 服务端维护 |
+
+`Chapter`：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `chapter_id` | string | `ch_` + 8 位小写十六进制；故事内唯一 |
+| `title` | string | 1 到 120 字符 |
+| `script` | string | 0 到 20000 字符；`beats` 为空时作为旁白 |
+| `beats` | Beat[] | 0 到 200 个；非空时按顺序播报，忽略 `script` |
+| `bgm_url` | string | 空字符串表示无 BGM |
+| `bgm_ducking_db` | number | `-40` 到 `0`，默认 `-12` |
+| `vote` | VoteConfig | 必填 |
+
+`Beat`：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `beat_id` | string | `beat_` + 8 位小写十六进制；故事内唯一 |
+| `text` | string | 1 到 1000 字符 |
+| `emotion` | `Emotion` | 见 3.2 |
+| `motion` | `Motion` | 见 3.2 |
+| `ui` | `UI` | 见 3.2 |
+| `pause_ms` | integer | `0` 到 `10000`，默认 `0` |
+
+`VoteConfig`：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `enabled` | boolean | 是否在本章结束开启投票 |
+| `timer_sec` | integer | `5` 到 `120` |
+| `prompt` | string | 0 到 200 字符 |
+| `options` | VoteOption[] | `enabled=true` 时 2 到 4 项；`enabled=false` 时 0 项 |
+
+`VoteOption`：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `option_id` | string | `opt_` + 8 位小写十六进制；本章节唯一 |
+| `label` | string | 1 到 40 字符 |
+| `next_chapter_id` | string | 必须存在于同一故事；空字符串表示故事结束 |
+
+#### 4.2.5 `ScreenCaptureConfig`
+
+```json
+{
+  "enabled": false,
+  "fps": 0.5,
+  "diff_threshold": 0.08,
+  "monitor_index": 0,
+  "capture_source": "electron_desktop",
+  "max_width": 960
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `enabled` | boolean | 默认 `false` |
+| `fps` | number | `0.1` 到 `5.0`，默认 `0.5` |
+| `diff_threshold` | number | `0.0` 到 `1.0`，默认 `0.08`；帧差比例达到阈值才送入导演 |
+| `monitor_index` | integer | `0` 到 `15`，从 `0` 开始编号 |
+| `capture_source` | `"electron_desktop" \| "backend_mss"` | 默认 `electron_desktop` |
+| `max_width` | integer | `320` 到 `1920`，默认 `960`；高度按原比例计算并取偶数 |
+
+#### 4.2.6 `OperatorTakeover`
+
+```json
+{
+  "active": false,
+  "action": "none",
+  "since_ms": null
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `active` | boolean | 是否处于人工接管态 |
+| `action` | `"none" \| "speak_text" \| "mic"` | 当前接管动作 |
+| `since_ms` | integer \| null | 进入当前状态的时间；`active=false` 时为 `null` |
+
+#### 4.2.7 `Config`
+
+```json
+{
+  "llm": {
+    "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+    "model": "doubao-1.5-vision-pro",
+    "api_key": "****a1b2",
+    "temperature": 0.7,
+    "max_tokens": 1024,
+    "timeout_sec": 30
+  },
+  "tts": {
+    "app_id": "1234567890",
+    "access_token": "****c3d4",
+    "resource_id": "volc.service_type.10029",
+    "voice_type": "zh_female_shuangkuaisisi_moon_bigtts",
+    "cluster": "volcano_tts",
+    "sample_rate": 24000,
+    "speed_ratio": 1.0,
+    "loudness_ratio": 1.0
+  },
+  "persona": {
+    "name": "PersonaCast",
+    "system_prompt": "你是一位专业、亲切、反应迅速的中文直播数字人。",
+    "welcome_text": "家人们晚上好，欢迎来到直播间！",
+    "language": "zh-CN"
+  },
+  "compliance_filter_enabled": true,
+  "obs": {
+    "stage_url": "http://127.0.0.1:8765/stage?transparent=1",
+    "transparent": true,
+    "width": 1920,
+    "height": 1080,
+    "fps": 60
+  },
+  "audio": {
+    "output_device": "default",
+    "input_device": "default",
+    "monitor_gain_db": 0,
+    "bgm_gain_db": -12
+  }
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `llm.base_url` | string | 0 到 500 字符；非空时必须 `https://` 或 `http://127.0.0.1` 开头 |
+| `llm.model` | string | 0 到 120 字符 |
+| `llm.api_key` | string | 0 到 512 字符；GET 时非空值脱敏；PUT 时见 4.3.3 |
+| `llm.temperature` | number | `0.0` 到 `2.0`，默认 `0.7` |
+| `llm.max_tokens` | integer | `1` 到 `8192`，默认 `1024` |
+| `llm.timeout_sec` | integer | `5` 到 `120`，默认 `30` |
+| `tts.app_id` | string | 0 到 64 字符，明文返回 |
+| `tts.access_token` | string | 0 到 512 字符；GET 时非空值脱敏；PUT 时见 4.3.3 |
+| `tts.resource_id` | string | 0 到 120 字符 |
+| `tts.voice_type` | string | 0 到 120 字符 |
+| `tts.cluster` | string | 0 到 64 字符 |
+| `tts.sample_rate` | integer | 固定 `24000`；传入其他值返回 `400 INVALID_ARGUMENT` |
+| `tts.speed_ratio` | number | `0.5` 到 `2.0`，默认 `1.0` |
+| `tts.loudness_ratio` | number | `0.5` 到 `2.0`，默认 `1.0` |
+| `persona.name` | string | 1 到 40 字符 |
+| `persona.system_prompt` | string | 1 到 8000 字符 |
+| `persona.welcome_text` | string | 0 到 500 字符 |
+| `persona.language` | string | 固定 `"zh-CN"` |
+| `compliance_filter_enabled` | boolean | 默认 `true` |
+| `obs.stage_url` | string | 只读；由 `obs.transparent` 计算 |
+| `obs.transparent` | boolean | 默认 `true` |
+| `obs.width` | integer | `640` 到 `3840`，默认 `1920` |
+| `obs.height` | integer | `360` 到 `2160`，默认 `1080` |
+| `obs.fps` | integer | 只能为 `30` 或 `60`，默认 `60` |
+| `audio.output_device` | string | 1 到 200 字符，默认 `"default"` |
+| `audio.input_device` | string | 1 到 200 字符，默认 `"default"` |
+| `audio.monitor_gain_db` | number | `-60` 到 `12`，默认 `0` |
+| `audio.bgm_gain_db` | number | `-60` 到 `0`，默认 `-12` |
+
+持久化位置：
+
+| 平台 | 文件 |
+| :--- | :--- |
+| macOS | `~/Library/Application Support/PersonaCast/config.json` |
+| Windows | `%APPDATA%\PersonaCast\config.json` |
+
+`PERSONACAST_DATA_DIR` 存在时使用该目录下的 `config.json`。写入采用 `config.json.tmp` + `os.replace` 原子替换；文件权限 `0600`。密钥只从本地配置读取，不得硬编码，不得写入代码、CI 日志或发布产物。
+
+### 4.3 端点定义
+
+#### 4.3.1 `GET /api/health`
+
+请求：无。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "status": "ok",
+    "version": "1.0.0",
+    "contract_version": "1.0.0",
+    "uptime_sec": 42,
+    "session_active": false,
+    "ws_clients": 1,
+    "tts_connected": false,
+    "llm_configured": true
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `status` | `"ok" \| "degraded"` | 配置缺失或最近 60 秒内有上游错误时为 `degraded` |
+| `version` | string | 应用版本 |
+| `contract_version` | string | 固定 `1.0.0` |
+| `uptime_sec` | integer | Sidecar 运行秒数 |
+| `session_active` | boolean | 是否有活动会话 |
+| `ws_clients` | integer | 当前 WebSocket 连接总数 |
+| `tts_connected` | boolean | 最近一次 TTS 连接状态 |
+| `llm_configured` | boolean | LLM 必填字段是否齐全 |
+
+健康检查不得主动请求外部 API。进程存活时始终返回 `200`。
+
+#### 4.3.2 `GET /api/system/hardware`
+
+请求：无可选查询参数 `refresh=1`；存在时跳过缓存并重新探测。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "hardware": {
+      "platform": "windows",
+      "arch": "x64",
+      "cpu_cores": 16,
+      "ram_gb": 32.0,
+      "gpu_vendor": "nvidia",
+      "gpu_name": "NVIDIA GeForce RTX 4070",
+      "vram_gb": 12.0,
+      "accelerators": ["webgl2", "cuda", "directml"],
+      "recommended_driver": "realtime-video-canvas",
+      "available_drivers": ["realtime-video-canvas"],
+      "models_detected": {
+        "musetalk-mlx": false,
+        "onnx-coreml": false,
+        "musetalk-cuda": false,
+        "ditto-cuda": false,
+        "onnx-directml": false
+      }
+    }
+  }
+}
+```
+
+错误：`500 INTERNAL_ERROR`。
+
+#### 4.3.3 `GET /api/config` 与 `PUT /api/config`
+
+`GET /api/config` 响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "config": {
+      "llm": {
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model": "doubao-1.5-vision-pro",
+        "api_key": "****a1b2",
+        "temperature": 0.7,
+        "max_tokens": 1024,
+        "timeout_sec": 30
+      },
+      "tts": {
+        "app_id": "1234567890",
+        "access_token": "****c3d4",
+        "resource_id": "volc.service_type.10029",
+        "voice_type": "zh_female_shuangkuaisisi_moon_bigtts",
+        "cluster": "volcano_tts",
+        "sample_rate": 24000,
+        "speed_ratio": 1.0,
+        "loudness_ratio": 1.0
+      },
+      "persona": {
+        "name": "PersonaCast",
+        "system_prompt": "你是一位专业、亲切、反应迅速的中文直播数字人。",
+        "welcome_text": "家人们晚上好，欢迎来到直播间！",
+        "language": "zh-CN"
+      },
+      "compliance_filter_enabled": true,
+      "obs": {
+        "stage_url": "http://127.0.0.1:8765/stage?transparent=1",
+        "transparent": true,
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      "audio": {
+        "output_device": "default",
+        "input_device": "default",
+        "monitor_gain_db": 0,
+        "bgm_gain_db": -12
+      }
+    }
+  }
+}
+```
+
+脱敏规则：
+
+1. `llm.api_key` 与 `tts.access_token` 固定返回 `"****"` + 原值末四位。
+2. 原值长度小于 `8` 时固定返回 `"****"`。
+3. 原值为空字符串时返回空字符串，不使用掩码。
+4. `tts.app_id`、`resource_id`、`voice_type`、`cluster` 明文返回。
+
+`PUT /api/config` 请求体为 `Config` 的深度合并补丁：
+
+- 省略的字段保持原值。
+- 嵌套对象按字段合并，不整体替换。
+- `llm.api_key`、`tts.access_token` 省略、为 `null`、或值包含 `****` 时保持原值。
+- 上述密钥字段传空字符串时清空该密钥。
+- `obs.stage_url` 为只读字段，出现时忽略。
+- `tts.sample_rate` 只允许 `24000`。
+
+请求示例：
+
+```json
+{
+  "llm": {
+    "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+    "model": "doubao-1.5-vision-pro",
+    "api_key": "****a1b2",
+    "temperature": 0.6,
+    "max_tokens": 1200,
+    "timeout_sec": 30
+  },
+  "tts": {
+    "app_id": "1234567890",
+    "access_token": "****c3d4",
+    "resource_id": "volc.service_type.10029",
+    "voice_type": "zh_female_shuangkuaisisi_moon_bigtts",
+    "cluster": "volcano_tts",
+    "sample_rate": 24000,
+    "speed_ratio": 1.0,
+    "loudness_ratio": 1.0
+  },
+  "persona": {
+    "name": "PersonaCast",
+    "system_prompt": "你是一位专业、亲切、反应迅速的中文直播数字人。",
+    "welcome_text": "家人们晚上好，欢迎来到直播间！",
+    "language": "zh-CN"
+  },
+  "compliance_filter_enabled": true,
+  "obs": {
+    "transparent": true,
+    "width": 1920,
+    "height": 1080,
+    "fps": 60
+  },
+  "audio": {
+    "output_device": "default",
+    "input_device": "default",
+    "monitor_gain_db": 0,
+    "bgm_gain_db": -12
+  }
+}
+```
+
+响应 `200`：返回脱敏后的完整 `config`，结构同 GET。
+
+错误：`400 INVALID_ARGUMENT`、`500 INTERNAL_ERROR`。
+
+会话运行中允许修改配置。TTS/LLM 连接参数在下一次会话启动时生效；`compliance_filter_enabled`、`persona.system_prompt`、`persona.welcome_text`、`audio` 增益立即生效。
+
+#### 4.3.4 `POST /api/session/start`
+
+请求：
+
+```json
+{
+  "mode": "ECOMMERCE"
+}
+```
+
+`mode` 可省略，省略时沿用当前模式。`mode` 枚举：`"ECOMMERCE" | "GAMING" | "STORY" | "VOICE_CHAT"`。
+
+启动前置条件：
+
+1. `llm.base_url`、`llm.model`、`llm.api_key` 非空。
+2. `tts.app_id`、`tts.access_token`、`tts.resource_id`、`tts.voice_type`、`tts.cluster` 非空。
+3. 当前状态不是 `STARTING` 或 `RUNNING`。
+4. TTS WebSocket V3 建连成功。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "session_id": "sess_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "mode": "ECOMMERCE",
+    "started_at_ms": 1765900000000,
+    "tts_connected": true,
+    "llm_configured": true
+  }
+}
+```
+
+错误：
+
+- `409 SESSION_ALREADY_ACTIVE`
+- `409 CONFIG_INCOMPLETE`，`message` 列出缺失字段名
+- `502 UPSTREAM_AUTH_FAILED`
+- `502 UPSTREAM_UNAVAILABLE`
+
+副作用：
+
+1. 广播 `state_snapshot`。
+2. `persona.welcome_text` 非空时，创建一个 `speaker="avatar"` 的欢迎 utterance。
+
+#### 4.3.5 `POST /api/session/stop`
+
+请求：`{}`。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "session_id": "sess_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "stopped": true,
+    "stopped_at_ms": 1765900060000
+  }
+}
+```
+
+空闲态调用返回 `session_id=null`、`stopped=false`、`stopped_at_ms=null`，HTTP 仍为 `200`。
+
+副作用：活动会话时清空音频队列，发送 `interrupt(reason="session_stop")`，关闭 TTS 连接，广播 `state_snapshot`。空闲态不发送 `interrupt`。弹幕连接与屏幕采集配置保留。
+
+#### 4.3.6 `PUT /api/mode`
+
+请求：
+
+```json
+{
+  "mode": "GAMING"
+}
+```
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "mode": "GAMING"
+  }
+}
+```
+
+错误：`400 INVALID_ARGUMENT`。
+
+副作用：会话活动时发送 `interrupt(reason="mode_switch", clear_audio_queue=true, filler_motion="nod")`，清空当前 utterance，广播 `state_snapshot`。
+
+#### 4.3.7 `PUT /api/avatar`
+
+请求：
+
+```json
+{
+  "avatar_type": "real_human",
+  "asset_id": "asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "model_url": null,
+  "real_driver": "realtime-video-canvas",
+  "video_states": {
+    "idle": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/idle.mp4",
+    "talk": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/talk.mp4",
+    "wave": null,
+    "point_card": null,
+    "nod": null,
+    "cheer": null,
+    "shocked": null,
+    "listen": null
+  },
+  "scale": 1.0,
+  "offset_x": 0,
+  "offset_y": 0
+}
+```
+
+校验：
+
+1. `asset_id` 与 `model_url` 最多一个非空；`real_human` 必须恰好一个非空；`vrm`/`live2d` 允许两者都为 `null`，表示使用内置程序化形象；`asset_id` 必须存在。
+2. `vrm` 只接受 `.vrm` 资产或 `.vrm` URL。
+3. `live2d` 只接受 Live2D ZIP 资产或 `model3.json` URL。
+4. `real_human` 的 `real_driver` 必须属于 `available_drivers`。
+5. `real_human` + `realtime-video-canvas` 必须满足 4.2.2 的媒体条件。
+6. `video_states` 的 8 个键必须全部出现；值必须是以 `http://127.0.0.1:8765/media/` 或 `http://127.0.0.1:8765/demo/` 开头的本地 URL、`https://` URL，或 `null`。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "avatar": {
+      "avatar_type": "real_human",
+      "asset_id": "asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "model_url": null,
+      "real_driver": "realtime-video-canvas",
+      "video_states": {
+        "idle": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/idle.mp4",
+        "talk": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/talk.mp4",
+        "wave": null,
+        "point_card": null,
+        "nod": null,
+        "cheer": null,
+        "shocked": null,
+        "listen": null
+      },
+      "scale": 1.0,
+      "offset_x": 0,
+      "offset_y": 0
+    }
+  }
+}
+```
+
+错误：`400 INVALID_ARGUMENT`、`404 NOT_FOUND`、`409 AVATAR_DRIVER_UNAVAILABLE`。
+
+副作用：会话活动时发送 `interrupt(reason="avatar_switch", clear_audio_queue=true, filler_motion="listen")`，广播 `state_snapshot`。
+
+#### 4.3.8 商品 CRUD
+
+##### `GET /api/products`
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "products": [
+      {
+        "id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+        "name": "冷萃咖啡液",
+        "price": 59.90,
+        "original_price": 79.90,
+        "coupon_text": "满 59 减 10",
+        "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
+        "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+        "is_active": true,
+        "slot_index": 0
+      }
+    ]
+  }
+}
+```
+
+排序：`slot_index ASC, id ASC`。
+
+##### `POST /api/products`
+
+请求：
+
+```json
+{
+  "name": "冷萃咖啡液",
+  "price": 59.90,
+  "original_price": 79.90,
+  "coupon_text": "满 59 减 10",
+  "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
+  "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+  "is_active": true
+}
+```
+
+`is_active` 可省略，默认 `true`。`slot_index` 可省略，服务端取当前最大值加一；无商品时为 `0`；超过 `99` 时返回 `400 INVALID_ARGUMENT`。
+
+响应 `201`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "product": {
+      "id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "name": "冷萃咖啡液",
+      "price": 59.90,
+      "original_price": 79.90,
+      "coupon_text": "满 59 减 10",
+      "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
+      "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+      "is_active": true,
+      "slot_index": 0
+    }
+  }
+}
+```
+
+##### `PUT /api/products/{product_id}`
+
+请求为完整 `Product`（不含 `id`）。路径中的 `product_id` 为准。
+
+响应 `200`：`{"ok": true, "data": {"product": <Product>}}`。
+
+错误：`400 INVALID_ARGUMENT`、`404 NOT_FOUND`、`409 SLOT_CONFLICT`。
+
+##### `DELETE /api/products/{product_id}`
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "deleted_id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3"
+  }
+}
+```
+
+错误：`404 NOT_FOUND`。
+
+##### 商品状态与广播
+
+- `is_active=true` 的商品参与带货讲解；可有多个。
+- `slot_index` 在所有商品中全局唯一。
+- 活动商品由导演维护：把活动商品按 `slot_index` 升序排列，`current_slot_index` 是当前讲解游标。
+- `active_product_id` 等于排序后第 `current_slot_index` 项的 ID；游标越界时归零。
+- 任一 CRUD 成功后广播 `product_update`，载荷见 5.3.7。
+
+#### 4.3.9 故事 CRUD 与投票
+
+##### `GET /api/story`
+
+响应 `200`：`{"ok": true, "data": {"stories": [<Story>]}}`，按 `updated_at_ms DESC` 排序。
+
+##### `POST /api/story`
+
+请求为 `Story` 去掉 `id`、`created_at_ms`、`updated_at_ms`。`is_active` 可省略，默认 `false`。
+
+响应 `201`：`{"ok": true, "data": {"story": <Story>}}`。
+
+校验：
+
+1. `entry_chapter_id` 必须存在于 `chapters`。
+2. `chapter_id` 在故事内唯一；`beat_id` 在故事内唯一；`option_id` 在章节内唯一。
+3. 每个 `next_chapter_id` 必须存在于同一故事，或为空字符串。
+4. `is_active=true` 时，服务端把其他故事置为 `false`。
+5. 每章的 `script` 与 `beats` 至少一个非空。
+
+错误：`400 INVALID_ARGUMENT`、`409 DUPLICATE_ID`。
+
+##### `PUT /api/story/{story_id}`
+
+请求为完整 `Story`（不含 `id`、`created_at_ms`、`updated_at_ms`）。路径中的 `story_id` 为准。`updated_at_ms` 由服务端刷新。
+
+响应 `200`：`{"ok": true, "data": {"story": <Story>}}`。
+
+错误：`400 INVALID_ARGUMENT`、`404 NOT_FOUND`、`409 DUPLICATE_ID`。
+
+##### `DELETE /api/story/{story_id}`
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "deleted_id": "story_01J8Z3K4M5N6P7Q8R9S0T1U2V3"
+  }
+}
+```
+
+错误：`404 NOT_FOUND`。
+
+##### `POST /api/story/vote`
+
+请求：
+
+```json
+{
+  "option_id": "opt_a91c4f20",
+  "voter_id": "viewer_88421",
+  "source": "danmaku"
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `option_id` | string | 必填，必须是当前投票轮次的选项 |
+| `voter_id` | string \| null | 可省略；1 到 64 字符；同一轮次去重 |
+| `source` | `"danmaku" \| "console" \| "api"` | 可省略，默认 `"api"` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "story_id": "story_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "chapter_id": "ch_7f3a2c91",
+    "option_id": "opt_a91c4f20",
+    "accepted": true,
+    "votes": [
+      {
+        "option_id": "opt_a91c4f20",
+        "votes": 12
+      },
+      {
+        "option_id": "opt_b02d7c31",
+        "votes": 9
+      }
+    ],
+    "remaining_sec": 9
+  }
+}
+```
+
+错误：
+
+- `404 NOT_FOUND`：故事、章节或选项不存在
+- `409 STORY_NOT_ACTIVE`
+- `409 VOTE_CLOSED`
+- `409 DUPLICATE_VOTE`
+
+投票生命周期：
+
+1. `STORY` 导演在某章节播报结束且 `vote.enabled=true` 时开启投票。
+2. 开启时广播 `ctrl_event(ui="vote_start")` 与 `story_vote_update`。
+3. 每接受一次投票，广播 `story_vote_update`；服务端最多每 `250ms` 合并广播一次。
+4. `timer_sec` 到期后关闭投票，票数最高者获胜。
+5. 票数相同者，`option_id` 字典序最小者获胜。
+6. 关闭时广播 `ctrl_event(ui="vote_end")` 与带 `winner_option_id` 的 `story_vote_update`。
+7. 获胜选项的 `next_chapter_id` 为空时结束故事；否则跳转该章节。
+
+#### 4.3.10 `POST /api/danmaku/inject`
+
+请求：
+
+```json
+{
+  "user": "夜航星",
+  "text": "主播这个支持七天无理由吗？",
+  "event_type": "chat",
+  "priority": "P1",
+  "gift_name": null,
+  "gift_value": null
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `user` | string | 1 到 64 字符 |
+| `text` | string | 1 到 500 字符 |
+| `event_type` | `"chat" \| "gift" \| "superchat" \| "join"` | 必填 |
+| `priority` | `"P0" \| "P1" \| "P2"` | 可省略；省略时 `gift`/`superchat` 为 `P0`，其他为 `P1` |
+| `gift_name` | string \| null | 0 到 64 字符 |
+| `gift_value` | number \| null | `>= 0` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "danmaku_id": "dm_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "priority": "P1",
+    "queued": true,
+    "dropped": false,
+    "drop_reason": null
+  }
+}
+```
+
+队列规则：
+
+- `P0`：立即打断当前播报；`interrupt.reason="danmaku_p0"`；清空音频队列。
+- `P1`：排入当前句末后的插队队列。
+- `P2`：按 `2000ms` 窗口聚合；窗口内第一条进入队列，后续事件返回 `queued=false, dropped=true, drop_reason="p2_aggregated"`；聚合缓冲最多 `50` 条，超出后返回 `drop_reason="p2_queue_full"`。
+- 同一平台、同一房间、同一用户、同一文本在 `1000ms` 内重复出现时，第二次及后续事件返回 `queued=false, dropped=true, drop_reason="duplicate"`。
+- 入队事件在出队时年龄超过 `8000ms`，标记 `dropped=true, drop_reason="ttl_expired"`，并再次广播同 `id` 的 `danmaku_event`。
+- 每次注入都广播 `danmaku_event`；被丢弃的事件也广播，供控制台诊断。
+
+错误：`400 INVALID_ARGUMENT`。
+
+#### 4.3.11 `POST /api/operator/takeover`
+
+请求：
+
+```json
+{
+  "action": "speak_text",
+  "text": "欢迎新进来的家人，左下角关注一下。",
+  "emotion": "happy",
+  "motion": "wave",
+  "ui": "none",
+  "interrupt": true
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `action` | `"speak_text" \| "mic_start" \| "mic_stop" \| "release"` | 必填 |
+| `text` | string \| null | `speak_text` 必填，1 到 1000 字符；其他动作必须为 `null` 或省略 |
+| `emotion` | `Emotion` \| null | 仅 `speak_text` 有效；默认 `"neutral"` |
+| `motion` | `Motion` \| null | 仅 `speak_text` 有效；默认 `"talk"` |
+| `ui` | `UI` \| null | 仅 `speak_text` 有效；默认 `"none"` |
+| `interrupt` | boolean | 仅 `speak_text`/`mic_start` 有效；默认 `true` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "operator_takeover": {
+      "active": true,
+      "action": "speak_text",
+      "since_ms": 1765900000000
+    },
+    "utterance_id": "utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3"
+  }
+}
+```
+
+`utterance_id` 仅 `speak_text` 非空，其他动作为 `null`。
+
+动作语义：
+
+| 动作 | 语义 |
+| :--- | :--- |
+| `speak_text` | AI 暂停；打断当前播报；用指定情绪/动作/UI 播报文本；播完后接管仍保持，`action` 变为 `none` |
+| `mic_start` | AI 暂停；打断当前播报；`action="mic"`；接受 `voice_input_pcm(source="operator_mic")` |
+| `mic_stop` | 停止运营麦克风；接管仍保持；`action="none"`；AI 继续暂停 |
+| `release` | 退出接管；恢复 AI；`active=false`，`action="none"` |
+
+错误：`400 INVALID_ARGUMENT`、`409 SESSION_NOT_ACTIVE`。
+
+#### 4.3.12 `POST /api/operator/interrupt`
+
+请求：
+
+```json
+{
+  "reason": "operator_manual",
+  "play_filler": true
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `reason` | string | 可省略，默认 `"operator_manual"`；1 到 120 字符 |
+| `play_filler` | boolean | 可省略，默认 `true` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "interrupted_utterance_id": "utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "clear_audio_queue": true
+  }
+}
+```
+
+无活动 utterance 时 `interrupted_utterance_id=null`，HTTP 仍为 `200`。
+
+副作用：广播 `interrupt`；`play_filler=true` 时 `filler_motion="shocked"`，否则 `"listen"`。
+
+#### 4.3.13 `POST /api/danmaku/connect` 与 `DELETE /api/danmaku/connect`
+
+`POST` 请求：
+
+```json
+{
+  "platform": "bilibili",
+  "room_id": "123456",
+  "cookie": "SESSDATA=example"
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `platform` | `"bilibili" \| "douyin" \| "mock"` | 必填 |
+| `room_id` | string | 1 到 64 字符；`mock` 可为 `"mock"` |
+| `cookie` | string \| null | 可省略，0 到 8192 字符；不返回、不落盘、不写日志 |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "connection": {
+      "platform": "bilibili",
+      "room_id": "123456",
+      "connected": true,
+      "connected_at_ms": 1765900000000
+    }
+  }
+}
+```
+
+规则：
+
+1. 每个平台最多一个活动连接。
+2. 同一平台已连接时再次 `POST` 返回 `409 DANMAKU_ALREADY_CONNECTED`。
+3. `mock` 忽略 `cookie`。
+4. 连接成功后广播 `state_snapshot`，`danmaku_connected=true`。
+
+`DELETE` 使用查询参数，不使用请求体：
+
+```text
+DELETE /api/danmaku/connect?platform=bilibili&room_id=123456
+```
+
+`room_id` 可省略；省略时断开该平台全部连接。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "platform": "bilibili",
+    "room_id": "123456",
+    "disconnected": true
+  }
+}
+```
+
+无匹配连接时 `disconnected=false`，HTTP 仍为 `200`。错误：`400 INVALID_ARGUMENT`、`502 PLATFORM_CONNECT_FAILED`。
+
+#### 4.3.14 `PUT /api/screen/capture-config`
+
+请求：
+
+```json
+{
+  "enabled": true,
+  "fps": 0.5,
+  "diff_threshold": 0.08,
+  "monitor_index": 0,
+  "capture_source": "electron_desktop",
+  "max_width": 960
+}
+```
+
+所有字段必填。范围见 4.2.5。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "screen_capture_config": {
+      "enabled": true,
+      "fps": 0.5,
+      "diff_threshold": 0.08,
+      "monitor_index": 0,
+      "capture_source": "electron_desktop",
+      "max_width": 960
+    }
+  }
+}
+```
+
+规则：
+
+1. `capture_source="electron_desktop"` 时，后端等待客户端通过 WebSocket 发送 `screen_frame`。
+2. `capture_source="backend_mss"` 时，后端使用本机 `mss` 抓屏；Electron 停止发送 `screen_frame`。
+3. `backend_mss` 在 macOS 无屏幕录制权限时返回 `403 SCREEN_PERMISSION_DENIED`。
+4. 配置变更后广播 `state_snapshot`。
+
+错误：`400 INVALID_ARGUMENT`、`403 SCREEN_PERMISSION_DENIED`。
+
+#### 4.3.15 `POST /api/assets/upload`
+
+请求：`multipart/form-data`
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `file` | binary | 文件内容 |
+| `category` | string | 见下表 |
+
+类别、扩展名与大小上限：
+
+| `category` | 允许扩展名 | 上限 |
+| :--- | :--- | :--- |
+| `vrm` | `.vrm` | 256 MB |
+| `live2d` | `.zip` | 256 MB |
+| `real_video` | `.mp4`、`.webm`、`.mov` | 512 MB |
+| `real_image` | `.png`、`.jpg`、`.jpeg`、`.webp` | 32 MB |
+| `product_image` | `.png`、`.jpg`、`.jpeg`、`.webp` | 32 MB |
+| `bgm` | `.mp3`、`.wav`、`.m4a`、`.aac`、`.ogg` | 128 MB |
+| `background` | `.png`、`.jpg`、`.jpeg`、`.webp`、`.mp4`、`.webm` | 512 MB |
+
+响应 `201`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "asset_id": "asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "category": "real_video",
+    "filename": "idle-loop.mp4",
+    "url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/idle-loop.mp4",
+    "size_bytes": 1843200
+  }
+}
+```
+
+存储规则：
+
+1. 原始文件写入 `<data_dir>/assets/<category>/<asset_id>/<sanitized_filename>`。
+2. `sanitized_filename` 只保留 basename，移除路径分隔符与控制字符。
+3. `live2d` ZIP 解压到同目录，必须包含 `model3.json`；`url` 指向该 `model3.json`。
+4. ZIP 解压禁止路径穿越；文件数上限 `500`，解压后总大小不得超过 `256MB`。
+5. `filename` 返回原始文件名 basename；`size_bytes` 返回上传文件字节数。
+6. 资产索引写入 `<data_dir>/assets/index.json`，字段与响应一致，另含 `stored_path` 与 `created_at_ms`。
+
+资产消费关系：
+
+| `category` | 消费方 |
+| :--- | :--- |
+| `vrm` | `PUT /api/avatar` 的 `asset_id` |
+| `live2d` | `PUT /api/avatar` 的 `asset_id`，`url` 指向 `model3.json` |
+| `real_video` | `PUT /api/avatar` 的 `video_states` 或 `asset_id` |
+| `real_image` | `PUT /api/avatar` 的 `asset_id`，用于单图 2.5D |
+| `product_image` | 商品 `image_url` |
+| `bgm` | 故事章节 `bgm_url` |
+| `background` | OBS 底层图片/视频源；舞台保持透明，PersonaCast 不合成背景 |
+
+错误：
+
+- `400 INVALID_ARGUMENT`：缺少字段、ZIP 结构非法、文件名非法
+- `413 PAYLOAD_TOO_LARGE`
+- `415 UNSUPPORTED_MEDIA_TYPE`
+
+---
+
+## 5. WebSocket 精确协议
+
+### 5.1 连接与握手
+
+URL：
+
+```text
+ws://127.0.0.1:8765/ws/stage?role=stage
+ws://127.0.0.1:8765/ws/stage?role=console
+```
+
+握手顺序：
+
+1. 客户端连接，`role` 缺省为 `stage`。
+2. 服务端接受连接并立即发送一条 `state_snapshot`。
+3. 客户端发送 `client_ready`，声明角色、透明模式与渲染能力。
+4. 服务端校验 `client_ready.role` 与查询参数一致；不一致时以 `1008` 关闭，原因 `role_mismatch`。
+5. 服务端更新能力并再发送一条 `state_snapshot`。
+6. 客户端每 `15000ms` 发送一次 `ping`；服务端回复 `pong`。
+7. 服务端在 `45000ms` 内未收到任何客户端消息时，以 `1000` 关闭连接，原因 `idle_timeout`。
+8. 客户端断线后按 `500ms`、`1000ms`、`2000ms`、`4000ms`、`5000ms` 退避重连；连接成功后重置为 `500ms`。重连成功后必须重新发送 `client_ready`。
+
+### 5.2 统一消息结构
+
+所有应用层消息使用：
+
+```json
+{
+  "type": "message_type",
+  "ts": 1765900000000,
+  "payload": {}
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `type` | string | 消息类型，见 5.3 与 5.4 |
+| `ts` | integer | 服务端发送时间；客户端消息为客户端发送时间，Unix 毫秒 |
+| `payload` | object | 该类型的固定载荷 |
+
+WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
+
+### 5.3 Server -> Client 消息
+
+#### 5.3.1 `state_snapshot`
+
+```json
+{
+  "type": "state_snapshot",
+  "ts": 1765900000000,
+  "payload": {
+    "session_active": true,
+    "mode": "ECOMMERCE",
+    "avatar": {
+      "avatar_type": "vrm",
+      "asset_id": null,
+      "model_url": null,
+      "real_driver": null,
+      "video_states": {
+        "idle": null,
+        "talk": null,
+        "wave": null,
+        "point_card": null,
+        "nod": null,
+        "cheer": null,
+        "shocked": null,
+        "listen": null
+      },
+      "scale": 1.0,
+      "offset_x": 0,
+      "offset_y": 0
+    },
+    "active_product": {
+      "id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "name": "冷萃咖啡液",
+      "price": 59.90,
+      "original_price": 79.90,
+      "coupon_text": "满 59 减 10",
+      "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
+      "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+      "is_active": true,
+      "slot_index": 0
+    },
+    "story_state": null,
+    "danmaku_connected": true,
+    "screen_capture_config": {
+      "enabled": false,
+      "fps": 0.5,
+      "diff_threshold": 0.08,
+      "monitor_index": 0,
+      "capture_source": "electron_desktop",
+      "max_width": 960
+    },
+    "hardware": {
+      "platform": "macos",
+      "arch": "arm64",
+      "cpu_cores": 10,
+      "ram_gb": 32.0,
+      "gpu_vendor": "apple",
+      "gpu_name": "Apple M2 Pro",
+      "vram_gb": 0.0,
+      "accelerators": ["webgl2", "metal", "mlx", "coreml"],
+      "recommended_driver": "realtime-video-canvas",
+      "available_drivers": ["realtime-video-canvas"],
+      "models_detected": {
+        "musetalk-mlx": false,
+        "onnx-coreml": false,
+        "musetalk-cuda": false,
+        "ditto-cuda": false,
+        "onnx-directml": false
+      }
+    },
+    "operator_takeover": {
+      "active": false,
+      "action": "none",
+      "since_ms": null
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `session_active` | boolean | 是否有活动会话 |
+| `mode` | `Mode` | `"ECOMMERCE" \| "GAMING" \| "STORY" \| "VOICE_CHAT"` |
+| `avatar` | `AvatarState` | 4.2.2 |
+| `active_product` | `Product` \| null | 当前活动商品 |
+| `story_state` | object \| null | 见下 |
+| `danmaku_connected` | boolean | 任一平台已连接时为 `true` |
+| `screen_capture_config` | `ScreenCaptureConfig` | 4.2.5 |
+| `hardware` | `HardwareProfile` | 2.1 |
+| `operator_takeover` | `OperatorTakeover` | 4.2.6 |
+
+`story_state` 固定结构：
+
+```json
+{
+  "story_id": "story_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "chapter_id": "ch_7f3a2c91",
+  "voting_active": true,
+  "remaining_sec": 12,
+  "options": [
+    {
+      "id": "opt_a91c4f20",
+      "label": "推开 3 号车厢",
+      "votes": 12
+    },
+    {
+      "id": "opt_b02d7c31",
+      "label": "沿站台继续走",
+      "votes": 9
+    }
+  ],
+  "winner_option_id": null
+}
+```
+
+- 无活动故事时为 `null`。
+- `voting_active=false` 时 `remaining_sec=0`。
+- `winner_option_id` 在投票关闭前为 `null`。
+- `options[].id` 等于 REST `VoteOption.option_id`。
+
+状态变更时向所有连接广播新的 `state_snapshot`。以下事件必须触发广播：会话启停、模式切换、形象切换、商品 CRUD、活动商品变化、故事 CRUD、投票开启/关闭、弹幕连接/断开、屏幕采集配置变更、运营接管状态变化、驱动回退。
+
+#### 5.3.2 `ctrl_event`
+
+```json
+{
+  "type": "ctrl_event",
+  "ts": 1765900000000,
+  "payload": {
+    "utterance_id": "utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "emotion": "excited",
+    "motion": "point_card",
+    "ui": "highlight_price",
+    "ui_data": {
+      "product_id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "price": 59.90,
+      "original_price": 79.90,
+      "coupon_text": "满 59 减 10"
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `utterance_id` | string | 当前播报 ID |
+| `emotion` | `Emotion` | 3.2 |
+| `motion` | `Motion` | 3.2 |
+| `ui` | `UI` | 3.2 |
+| `ui_data` | object | `ui != "none"` 时必填；`ui="none"` 时省略 |
+
+`ui_data` 固定结构：
+
+| `ui` | `ui_data` |
+| :--- | :--- |
+| `highlight_price` | `{"product_id": string, "price": number, "original_price": number, "coupon_text": string}` |
+| `show_coupon` | `{"coupon_text": string}` |
+| `flash_alert` | `{"text": string, "level": "info" \| "warning" \| "critical"}` |
+| `vote_start` | `{"story_id": string, "chapter_id": string, "timer_sec": integer, "options": [{"id": string, "label": string}]}` |
+| `vote_end` | `{"story_id": string, "chapter_id": string, "winner_option_id": string, "votes": [{"id": string, "votes": integer}]}` |
+| `none` | 省略 |
+
+同一 utterance 可以有多个 `ctrl_event`；后到的 UI 指令覆盖先前的 UI。`highlight_price` 与 `show_coupon` 的显示时长由舞台控制，默认 `6000ms`。
+
+#### 5.3.3 `subtitle_delta`
+
+```json
+{
+  "type": "subtitle_delta",
+  "ts": 1765900000000,
+  "payload": {
+    "utterance_id": "utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "seq": 1,
+    "text_delta": "家人们看一号链接！",
+    "full_text": "家人们看一号链接！",
+    "is_final": false,
+    "speaker": "avatar"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `utterance_id` | string | 播报 ID |
+| `seq` | integer | 从 `1` 开始，同一 utterance 内单调递增 |
+| `text_delta` | string | 本段新增文本 |
+| `full_text` | string | 截至本段的累计文本 |
+| `is_final` | boolean | 该 utterance 的最后一段字幕为 `true` |
+| `speaker` | `"avatar" \| "operator" \| "user"` | 说话者 |
+
+`text_delta` 与 `full_text` 必须已经移除 `<ctrl>` 标签、TTS 风格标签，并完成合规替换。不得包含 Markdown。
+
+#### 5.3.4 `audio_chunk`
+
+```json
+{
+  "type": "audio_chunk",
+  "ts": 1765900000000,
+  "payload": {
+    "utterance_id": "utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "seq": 0,
+    "pcm_b64": "AAAAAAAA",
+    "sample_rate": 24000,
+    "channels": 1,
+    "timestamps": [
+      {
+        "word": "家人",
+        "start_ms": 0,
+        "end_ms": 180
+      }
+    ],
+    "rms": 0.420,
+    "viseme": "aa",
+    "is_final": false
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `utterance_id` | string | 播报 ID |
+| `seq` | integer | 从 `0` 开始，同一 utterance 内单调递增 |
+| `pcm_b64` | string | Base64 编码的 24kHz 单声道 signed 16-bit LE PCM |
+| `sample_rate` | integer | 固定 `24000` |
+| `channels` | integer | 固定 `1` |
+| `timestamps` | array | 字级时间戳；可为空数组；每个词在全 utterance 中只出现一次 |
+| `rms` | number | `0.0` 到 `1.0`，保留三位小数 |
+| `viseme` | `"sil" \| "aa" \| "ee" \| "ih" \| "oh" \| "ou"` | 当前块主导口型 |
+| `is_final` | boolean | 该 utterance 最后一块为 `true` |
+
+音频块时长固定 `40ms`（`960` 个采样，`1920` 字节），最后一块可短于 `40ms`。`pcm_b64` 解码后长度必须为偶数。`timestamps[].start_ms` 与 `end_ms` 相对于 utterance 起点。
+
+只向 `stage` 角色发送 `audio_chunk`。
+
+#### 5.3.5 `interrupt`
+
+```json
+{
+  "type": "interrupt",
+  "ts": 1765900000000,
+  "payload": {
+    "utterance_id": "utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "reason": "danmaku_p0",
+    "clear_audio_queue": true,
+    "filler_motion": "shocked"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `utterance_id` | string \| null | 被中断的 utterance；无活动播报时为 `null` |
+| `reason` | string | 见下方固定原因 |
+| `clear_audio_queue` | boolean | 固定 `true` |
+| `filler_motion` | `"shocked" \| "listen" \| "nod"` | 过渡动作 |
+
+固定 `reason`：
+
+- `"user_barge_in"`
+- `"operator_takeover"`
+- `"operator_manual"`
+- `"mode_switch"`
+- `"avatar_switch"`
+- `"session_stop"`
+- `"danmaku_p0"`
+- `"driver_fallback"`
+- `"llm_error"`
+- `"tts_error"`
+
+#### 5.3.6 `danmaku_event`
+
+```json
+{
+  "type": "danmaku_event",
+  "ts": 1765900000000,
+  "payload": {
+    "id": "dm_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "platform": "bilibili",
+    "user": "夜航星",
+    "text": "主播这个支持七天无理由吗？",
+    "event_type": "chat",
+    "priority": "P1",
+    "dropped": false,
+    "drop_reason": null,
+    "created_at_ms": 1765899999000
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `id` | string | `dm_` + ULID |
+| `platform` | `"bilibili" \| "douyin" \| "mock"` | 来源平台 |
+| `user` | string | 用户名 |
+| `text` | string | 原文 |
+| `event_type` | `"chat" \| "gift" \| "superchat" \| "join"` | 事件类型 |
+| `priority` | `"P0" \| "P1" \| "P2"` | 调度优先级 |
+| `dropped` | boolean | 是否被丢弃 |
+| `drop_reason` | string \| null | 见下 |
+| `created_at_ms` | integer | 事件产生时间 |
+
+`drop_reason` 固定枚举：`"ttl_expired"`、`"p2_aggregated"`、`"p2_queue_full"`、`"duplicate"`，未丢弃时为 `null`。
+
+同一 `id` 可以在出队时再次广播，用于把 `dropped` 从 `false` 更新为 `true`。舞台与控制台按 `id` 去重，以最后一条为准。
+
+#### 5.3.7 `product_update`
+
+```json
+{
+  "type": "product_update",
+  "ts": 1765900000000,
+  "payload": {
+    "products": [
+      {
+        "id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+        "name": "冷萃咖啡液",
+        "price": 59.90,
+        "original_price": 79.90,
+        "coupon_text": "满 59 减 10",
+        "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
+        "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+        "is_active": true,
+        "slot_index": 0
+      }
+    ],
+    "active_product_id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "current_slot_index": 0,
+    "highlight_price": true,
+    "show_coupon": false
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `products` | `Product[]` | 全量商品，按 `slot_index ASC, id ASC` 排序 |
+| `active_product_id` | string \| null | 当前活动商品 |
+| `current_slot_index` | integer | 当前讲解游标 |
+| `highlight_price` | boolean | 是否高亮价格 |
+| `show_coupon` | boolean | 是否展示优惠券 |
+
+商品 CRUD、导演切换 SKU、`highlight_price`/`show_coupon` 状态变化时广播。
+
+#### 5.3.8 `story_vote_update`
+
+```json
+{
+  "type": "story_vote_update",
+  "ts": 1765900000000,
+  "payload": {
+    "story_id": "story_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "chapter_id": "ch_7f3a2c91",
+    "voting_active": true,
+    "remaining_sec": 12,
+    "options": [
+      {
+        "id": "opt_a91c4f20",
+        "label": "推开 3 号车厢",
+        "votes": 12
+      },
+      {
+        "id": "opt_b02d7c31",
+        "label": "沿站台继续走",
+        "votes": 9
+      }
+    ],
+    "winner_option_id": null
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `story_id` | string | 故事 ID |
+| `chapter_id` | string | 当前章节 |
+| `voting_active` | boolean | 投票是否进行中 |
+| `remaining_sec` | integer | 剩余秒数，向上取整；关闭后为 `0` |
+| `options` | array | `{id, label, votes}`；`id` 等于 REST `option_id` |
+| `winner_option_id` | string \| null | 关闭后获胜选项 |
+
+#### 5.3.9 `hardware_telemetry`
+
+```json
+{
+  "type": "hardware_telemetry",
+  "ts": 1765900000000,
+  "payload": {
+    "cpu_percent": 18.4,
+    "ram_percent": 42.1,
+    "gpu_util_percent": 37,
+    "vram_used_mb": 2048,
+    "active_real_driver": "realtime-video-canvas",
+    "tts_latency_ms": 320,
+    "llm_ttft_ms": 480
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `cpu_percent` | number | `0.0` 到 `100.0` |
+| `ram_percent` | number | `0.0` 到 `100.0` |
+| `gpu_util_percent` | number | 可省略；`0.0` 到 `100.0` |
+| `vram_used_mb` | integer | 可省略；`>= 0` |
+| `active_real_driver` | `RealDriver` | 当前真人驱动 |
+| `tts_latency_ms` | integer | 可省略；最近一次 TTS 首包延迟 |
+| `llm_ttft_ms` | integer | 可省略；最近一次 LLM 首 token 延迟 |
+| `stage_fps` | number | 可省略；舞台上报的渲染帧率 |
+
+会话运行期间每 `2000ms` 广播一次。未知的可选字段省略，不发送 `null`。v1 不采集 `stage_fps`，后端固定省略该字段；舞台在本地 HUD 显示自身帧率。
+
+#### 5.3.10 `real_frame`
+
+```json
+{
+  "type": "real_frame",
+  "ts": 1765900000000,
+  "payload": {
+    "utterance_id": "utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "frame_seq": 1,
+    "mime": "image/jpeg",
+    "frame_b64": "/9j/4AAQSkZJRg==",
+    "width": 512,
+    "height": 512,
+    "pts_ms": 40
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `utterance_id` | string | 当前播报 |
+| `frame_seq` | integer | 从 `1` 开始，会话内单调递增 |
+| `mime` | `"image/jpeg" \| "image/webp"` | 帧格式 |
+| `frame_b64` | string | Base64 编码的图片 |
+| `width` | integer | 偶数，`2` 到 `1920` |
+| `height` | integer | 偶数，`2` 到 `1080` |
+| `pts_ms` | integer | 相对会话起点的显示时间 |
+
+仅在 `real_human` 且本地神经驱动处于活动状态时发送。帧率上限 `25fps`，允许丢帧；单帧 Base64 后不得超过 `2MB`。只向 `stage` 角色发送。
+
+#### 5.3.11 `pong`
+
+`pong` 是协议控制消息，不属于上述十类状态消息。
+
+```json
+{
+  "type": "pong",
+  "ts": 1765900000000,
+  "payload": {
+    "client_ts": 1765899999990,
+    "server_ts": 1765900000000
+  }
+}
+```
+
+`server_ts` 与顶层 `ts` 相同。
+
+### 5.4 Client -> Server 消息
+
+#### 5.4.1 `ping`
+
+```json
+{
+  "type": "ping",
+  "ts": 1765899999990,
+  "payload": {
+    "client_ts": 1765899999990
+  }
+}
+```
+
+`client_ts` 必须为整数。服务端回复 `pong`，原样带回 `client_ts`。
+
+#### 5.4.2 `client_ready`
+
+```json
+{
+  "type": "client_ready",
+  "ts": 1765900000000,
+  "payload": {
+    "role": "stage",
+    "transparent": true,
+    "renderer_capabilities": {
+      "webgl2": true,
+      "audio_context": true
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `role` | `"stage" \| "console"` | 必须与查询参数一致 |
+| `transparent` | boolean | 舞台是否以透明模式运行 |
+| `renderer_capabilities.webgl2` | boolean | 是否支持 WebGL2 |
+| `renderer_capabilities.audio_context` | boolean | 是否可创建 AudioContext |
+
+服务端收到后再次发送 `state_snapshot`。`renderer_capabilities.webgl2=false` 时，服务端不阻止连接；舞台负责拒绝 `vrm`/`live2d` 并显示阻断提示。
+
+#### 5.4.3 `voice_input_pcm`
+
+```json
+{
+  "type": "voice_input_pcm",
+  "ts": 1765900000000,
+  "payload": {
+    "pcm_b64": "AAAAAAAA",
+    "sample_rate": 16000,
+    "is_speech_end": false,
+    "source": "viewer_mic"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `pcm_b64` | string | Base64 编码的 16kHz 单声道 signed 16-bit LE PCM |
+| `sample_rate` | integer | 固定 `16000` |
+| `is_speech_end` | boolean | 是否为该语音段最后一块 |
+| `source` | `"viewer_mic" \| "operator_mic"` | 声音来源 |
+
+单块时长 `20ms` 到 `100ms`。`source="operator_mic"` 只在运营接管 `action="mic"` 时处理；其他状态丢弃。`viewer_mic` 只在 `VOICE_CHAT` 模式且当前 LLM 支持音频输入时处理，其他状态丢弃；不引入第三家 ASR API。
+
+#### 5.4.4 `manual_interrupt`
+
+```json
+{
+  "type": "manual_interrupt",
+  "ts": 1765900000000,
+  "payload": {
+    "reason": "user_barge_in",
+    "play_filler": true
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `reason` | string | 1 到 120 字符 |
+| `play_filler` | boolean | 是否播放过渡动作 |
+
+服务端等价于调用 `POST /api/operator/interrupt`，并广播 `interrupt`。
+
+#### 5.4.5 `screen_frame`
+
+```json
+{
+  "type": "screen_frame",
+  "ts": 1765900000000,
+  "payload": {
+    "mime": "image/jpeg",
+    "frame_b64": "/9j/4AAQSkZJRg==",
+    "width": 960,
+    "height": 540,
+    "diff_score": 0.12,
+    "captured_at_ms": 1765899999980
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `mime` | `"image/jpeg" \| "image/webp"` | 帧格式 |
+| `frame_b64` | string | Base64 图片，不得超过 `2MB` |
+| `width` | integer | `2` 到 `1920` |
+| `height` | integer | `2` 到 `1080` |
+| `diff_score` | number | `0.0` 到 `1.0`，相对上一帧的变化比例 |
+| `captured_at_ms` | integer | 截屏时间 |
+
+处理规则：
+
+1. `screen_capture_config.enabled=false` 时丢弃。
+2. `capture_source != "electron_desktop"` 时丢弃。
+3. `captured_at_ms` 距当前超过 `5000ms` 时丢弃。
+4. 服务端按配置 `fps` 限流，最新帧覆盖旧帧。
+5. `diff_score` 小于 `diff_threshold` 时不触发游戏导演分析。
+6. Electron 主进程使用独立的 `?role=console` 连接发送 `screen_frame`，发送前先发送 `client_ready`，`transparent=false`；该连接不接收 `audio_chunk` 与 `real_frame`。
+
+### 5.5 顺序、路由与背压
+
+- 单个连接内，服务端严格按发送顺序投递消息。
+- `ctrl_event` 必须先于同一 utterance 的 `subtitle_delta` 与 `audio_chunk`。
+- `interrupt` 必须先于新 utterance 的任何消息。
+- `audio_chunk` 与 `real_frame` 只发送给 `stage` 角色。
+- `state_snapshot`、`ctrl_event`、`subtitle_delta`、`interrupt`、`danmaku_event`、`product_update`、`story_vote_update`、`hardware_telemetry` 发送给所有角色。
+- `pong` 只发送给发起 `ping` 的连接。
+- 每个连接的服务端发送队列上限 `8MB`。超限时先丢弃该连接的 `real_frame`，再丢弃 `hardware_telemetry`；仍然超限时以 `1013 try_again_later` 关闭。
+- 音频块不得静默丢弃。客户端消费过慢导致持续积压时，关闭连接并由客户端重连获取新快照。
+
+### 5.6 关闭码与协议错误
+
+| 关闭码 | 原因 | 触发条件 |
+| :--- | :--- | :--- |
+| `1000` | `normal` / `idle_timeout` | 正常关闭或 45 秒无消息 |
+| `1003` | `unsupported_data` | 收到二进制帧或非 UTF-8 文本 |
+| `1008` | `role_mismatch` | `client_ready.role` 与查询参数不一致 |
+| `1008` | `protocol_violation` | 10 秒内累计 5 条非法 JSON 或非法消息 |
+| `1011` | `internal_error` | 服务端未捕获异常 |
+| `1013` | `try_again_later` | 服务端关闭中或发送队列持续超限 |
+
+非法 JSON 的判定：无法解析、顶层不是对象、缺少 `type`/`ts`/`payload`、`type` 未知、`payload` 不是对象。单条非法消息只记录警告；达到阈值后关闭连接。
+
+---
+
+## 6. 仓库目录树与模块边界
+
+### 6.1 规范目录树
+
+以下路径是唯一规范路径。并行工作者不得创建同义替代文件，例如 `server.py`、`app.py`、`types.ts`、`websocket.ts`、`main/index.ts`。
+
+```text
+.
+├── ARCHITECTURE_CONTRACT.md
+├── DEVELOPMENT.md
+├── README.md
+├── AGENTS.md
+├── 终极落地方案_全云端多功能数字人直播系统.md
+├── backend/
+│   ├── main.py
+│   ├── schemas.py
+│   ├── config_store.py
+│   ├── requirements.txt
+│   ├── requirements-macos.txt
+│   ├── requirements-windows.txt
+│   ├── personacast-backend.spec
+│   ├── routers/
+│   │   ├── __init__.py
+│   │   ├── health.py
+│   │   ├── system.py
+│   │   ├── config.py
+│   │   ├── session.py
+│   │   ├── mode.py
+│   │   ├── avatar.py
+│   │   ├── products.py
+│   │   ├── story.py
+│   │   ├── danmaku.py
+│   │   ├── operator.py
+│   │   ├── screen.py
+│   │   └── assets.py
+│   ├── services/
+│   │   ├── __init__.py
+│   │   ├── hardware_detector.py
+│   │   ├── real_avatar_engine.py
+│   │   ├── volcengine_tts.py
+│   │   ├── llm_client.py
+│   │   ├── compliance_filter.py
+│   │   ├── danmaku_hub.py
+│   │   ├── stage_hub.py
+│   │   ├── audio_pipeline.py
+│   │   ├── screen_capture.py
+│   │   └── asset_store.py
+│   ├── directors/
+│   │   ├── __init__.py
+│   │   ├── base.py
+│   │   ├── ecommerce.py
+│   │   ├── gaming.py
+│   │   ├── story.py
+│   │   └── voice_chat.py
+│   ├── protocol/
+│   │   ├── __init__.py
+│   │   ├── ctrl_parser.py
+│   │   ├── sentence_splitter.py
+│   │   └── messages.py
+│   ├── data/
+│   │   └── compliance_terms.txt
+│   └── static/
+│       ├── stage.html
+│       ├── console.html
+│       ├── assets/
+│       └── demo/
+├── stage-web/
+│   ├── package.json
+│   ├── pnpm-lock.yaml
+│   ├── tsconfig.json
+│   ├── vite.config.ts
+│   ├── stage.html
+│   ├── console.html
+│   ├── public/
+│   │   ├── favicon.svg
+│   │   └── demo/
+│   │       ├── portrait.webp
+│   │       └── avatar-idle.webm
+│   └── src/
+│       ├── main-stage.tsx
+│       ├── main-console.tsx
+│       ├── vite-env.d.ts
+│       ├── types/
+│       │   └── contract.ts
+│       ├── hooks/
+│       │   ├── useStageSocket.ts
+│       │   ├── useAudioQueue.ts
+│       │   └── useHardware.ts
+│       ├── lib/
+│       │   ├── api.ts
+│       │   ├── base64.ts
+│       │   ├── viseme.ts
+│       │   └── stageClock.ts
+│       ├── stage/
+│       │   ├── LiveStage.tsx
+│       │   ├── AvatarCanvas.tsx
+│       │   ├── ProceduralAvatar.ts
+│       │   ├── VrmRenderer.ts
+│       │   ├── Live2DRenderer.ts
+│       │   ├── ProceduralPuppet.ts
+│       │   ├── RealtimeVideoCanvas.ts
+│       │   ├── SubtitleOverlay.tsx
+│       │   ├── ProductCard.tsx
+│       │   ├── CouponBadge.tsx
+│       │   ├── VoteOverlay.tsx
+│       │   └── stage.css
+│       └── console/
+│           ├── ConsoleApp.tsx
+│           ├── ConfigPanel.tsx
+│           ├── HardwarePanel.tsx
+│           ├── AvatarPanel.tsx
+│           ├── ProductPanel.tsx
+│           ├── StoryPanel.tsx
+│           ├── DanmakuPanel.tsx
+│           ├── OperatorPanel.tsx
+│           ├── ScreenCapturePanel.tsx
+│           └── console.css
+├── desktop/
+│   ├── package.json
+│   ├── pnpm-lock.yaml
+│   ├── tsconfig.json
+│   ├── electron-builder.yml
+│   ├── electron/
+│   │   ├── main.ts
+│   │   ├── preload.ts
+│   │   ├── sidecar.ts
+│   │   ├── screen-capture.ts
+│   │   └── menu.ts
+│   ├── renderer/
+│   │   └── loading.html
+│   └── build/
+│       ├── icon.icns
+│       ├── icon.ico
+│       ├── icon.png
+│       └── entitlements.mac.plist
+├── deploy/
+│   ├── workflows/
+│   │   └── build-desktop.yml
+│   └── scripts/
+│       ├── prepare-static.mjs
+│       ├── build-sidecar.sh
+│       └── build-sidecar.ps1
+└── models/
+    ├── README.md
+    ├── musetalk-mlx/
+    │   └── manifest.json
+    ├── onnx-coreml/
+    │   └── manifest.json
+    ├── musetalk-cuda/
+    │   └── manifest.json
+    ├── ditto-cuda/
+    │   └── manifest.json
+    └── onnx-directml/
+        └── manifest.json
+```
+
+`backend/static/` 是 CI 构建产物，不提交到 Git。`models/` 下的真实权重不提交到 Git，只提交 `README.md` 与目录说明。
+
+仓库中若仍存在 `deploy/workflows/cloud-build.yml`，它是旧流程，不得作为构建或发布依据。唯一有效工作流是 `deploy/workflows/build-desktop.yml`。
+
+Vite 多页构建输出固定为：
+
+```text
+stage-web/dist/stage.html
+stage-web/dist/console.html
+stage-web/dist/assets/
+stage-web/dist/demo/
+```
+
+CI 将 `stage-web/dist/` 下的全部内容复制到 `backend/static/`，PyInstaller 再把 `backend/static/` 打入 Sidecar。后端不得从 `stage-web/node_modules` 或源码目录直接读取前端文件。
+
+### 6.2 模块职责
+
+| 路径 | 唯一职责 |
+| :--- | :--- |
+| `backend/main.py` | FastAPI 应用工厂、生命周期、静态目录挂载、异常处理器；不写业务逻辑 |
+| `backend/schemas.py` | 所有 Pydantic 模型、枚举、请求/响应信封；字段以本文件为 Python 侧唯一来源 |
+| `backend/config_store.py` | 配置读取、原子写入、脱敏、默认值合并 |
+| `backend/services/hardware_detector.py` | 2.1 至 2.3 的硬件、加速器、权重探测 |
+| `backend/services/real_avatar_engine.py` | 神经驱动生命周期、帧生成、驱动回退 |
+| `backend/services/volcengine_tts.py` | 火山豆包 TTS WebSocket V3 双向流、PCM、时间戳、情绪映射 |
+| `backend/services/llm_client.py` | OpenAI-compatible 多模态流式请求、`<ctrl>` 前缀约束、首 token 计时 |
+| `backend/services/compliance_filter.py` | 3.6 的归一化、词库匹配、替换与日志 |
+| `backend/services/danmaku_hub.py` | B站/抖音/mock 连接器、P0/P1/P2 队列、TTL、平台去重 |
+| `backend/services/stage_hub.py` | WebSocket 连接注册、角色路由、快照广播、背压 |
+| `backend/services/audio_pipeline.py` | 切句、TTS 请求、音频块队列、打断清空、字幕同步 |
+| `backend/services/screen_capture.py` | `backend_mss` 抓屏、缩放、帧差计算 |
+| `backend/services/asset_store.py` | 上传校验、落盘、Live2D ZIP 解压、资产索引 |
+| `backend/directors/base.py` | 导演接口：`on_user_text`、`on_danmaku`、`on_screen_frame`、`on_story_vote`、`reset` |
+| `backend/directors/ecommerce.py` | 商品 RAG、SKU 游标、断点续讲、价格防幻觉 |
+| `backend/directors/gaming.py` | 抽帧触发、突变检测、看屏吐槽、低显存模式 |
+| `backend/directors/story.py` | 章节/节拍、BGM 闪避、投票分支 |
+| `backend/directors/voice_chat.py` | 连麦 VAD、打断、运营接管协同；仅在当前多模态 LLM 支持音频输入时启用 `viewer_mic`，否则保留 `operator_mic` 接管，不引入第三家 ASR API |
+| `backend/protocol/ctrl_parser.py` | 3.4 的 `<ctrl>` 解析状态机 |
+| `backend/protocol/sentence_splitter.py` | 3.5 的首句切分 |
+| `backend/protocol/messages.py` | WebSocket 消息构造与校验，字段名与 5.3/5.4 完全一致 |
+| `backend/routers/*.py` | 路径、请求校验、调用 service、返回统一信封；不复制业务逻辑 |
+| `stage-web/src/types/contract.ts` | 本契约的 TypeScript 镜像；字段名保持 `snake_case` |
+| `stage-web/src/hooks/useStageSocket.ts` | 单连接、重连退避、消息分发、ping/pong |
+| `stage-web/src/hooks/useAudioQueue.ts` | WebAudio 队列、24kHz PCM 解码、打断清空 |
+| `stage-web/src/stage/AvatarCanvas.tsx` | 按 `avatar_type`/`real_driver` 选择渲染器 |
+| `stage-web/src/stage/RealtimeVideoCanvas.ts` | 零权重视频状态机与单图 2.5D 网格 |
+| `stage-web/src/console/ConsoleApp.tsx` | 控制台布局与面板组合 |
+| `desktop/electron/main.ts` | 单实例、窗口、菜单、权限、应用生命周期 |
+| `desktop/electron/sidecar.ts` | 启动、健康轮询、优雅关闭、日志重定向 |
+| `desktop/electron/preload.ts` | `contextBridge` 暴露最小 API |
+| `desktop/electron/screen-capture.ts` | `desktopCapturer` 抓屏、缩放、帧差、`screen_frame` 发送 |
+| `desktop/electron-builder.yml` | macOS arm64 与 Windows x64 的打包目标与资源拷贝 |
+| `deploy/workflows/build-desktop.yml` | 唯一 GitHub Actions 双平台构建与发布流水线 |
+
+### 6.3 导入与依赖边界
+
+1. `backend/` 不得导入 `stage-web/` 或 `desktop/` 的任何模块。
+2. `stage-web/` 不得直接导入 Node.js、Electron 或 Python 模块。需要桌面能力时，只通过 `window.personacast` 调用 preload 暴露的接口。
+3. `desktop/` 不得包含业务状态机、导演逻辑、API Schema 或数据库读写。
+4. `deploy/` 只允许构建、复制、打包与发布脚本，不得改写源码语义。
+5. Python 内部统一使用 `backend.*` 绝对导入；禁止跨顶层目录的相对导入。
+6. `stage-web` 使用 `@/` 别名指向 `src/`；组件文件使用 PascalCase，工具与 Hook 使用 camelCase。
+7. `contract.ts` 与 `schemas.py` 由人工同步，不引入代码生成器；修改任一字段必须在同一个 PR 内同时修改两者和本契约。
+8. 禁止在 `backend/`、`stage-web/`、`desktop/` 下创建 `tests/`、`__tests__/`、`*.test.ts`、`*.spec.ts` 或 Mock 测试夹具。
+
+### 6.4 GitHub Actions 双平台构建契约
+
+唯一工作流：`deploy/workflows/build-desktop.yml`
+
+触发：
+
+- `push` 到 `main`
+- `push` 标签 `v*`
+- `pull_request`
+- `workflow_dispatch`
+
+运行环境：
+
+| 项目 | 固定值 |
+| :--- | :--- |
+| Python | `3.11` |
+| Node.js | `22` |
+| pnpm | `9` |
+| macOS Runner | `macos-latest`，目标 `arm64` |
+| Windows Runner | `windows-latest`，目标 `x64` |
+
+Job 1：`verify-and-prepare`，`ubuntu-latest`
+
+```text
+actions/checkout@v4
+actions/setup-python@v5 -> 3.11
+pip install --no-cache-dir -r backend/requirements.txt
+python -m compileall -q backend
+actions/setup-node@v4 -> 22
+pnpm/action-setup@v4 -> 9
+pnpm --dir stage-web install --frozen-lockfile
+pnpm --dir stage-web typecheck
+pnpm --dir stage-web build
+pnpm --dir desktop install --frozen-lockfile
+pnpm --dir desktop typecheck
+上传 stage-web-dist：stage-web/dist
+```
+
+Job 2：`package-macos`，`macos-latest`
+
+```text
+actions/checkout@v4
+actions/setup-python@v5 -> 3.11
+pip install --no-cache-dir -r backend/requirements.txt -r backend/requirements-macos.txt
+下载 stage-web-dist 并复制到 backend/static
+pyinstaller --clean --noconfirm backend/personacast-backend.spec
+actions/setup-node@v4 -> 22
+pnpm/action-setup@v4 -> 9
+pnpm --dir desktop install --frozen-lockfile
+pnpm --dir desktop exec electron-builder --mac --arm64
+上传 PersonaCast-macOS-arm64
+```
+
+Job 3：`package-windows`，`windows-latest`
+
+```text
+actions/checkout@v4
+actions/setup-python@v5 -> 3.11
+pip install --no-cache-dir -r backend/requirements.txt -r backend/requirements-windows.txt
+下载 stage-web-dist 并复制到 backend/static
+pyinstaller --clean --noconfirm backend/personacast-backend.spec
+actions/setup-node@v4 -> 22
+pnpm/action-setup@v4 -> 9
+pnpm --dir desktop install --frozen-lockfile
+pnpm --dir desktop exec electron-builder --win --x64
+上传 PersonaCast-Windows-x64
+```
+
+Job 4：`release`，`ubuntu-latest`，仅标签 `v*`
+
+```text
+下载 macOS 与 Windows 构建产物
+生成 SHA256SUMS.txt
+使用 GitHub Release 附加全部安装包与校验文件
+```
+
+构建产物固定命名：
+
+| 平台 | 文件 |
+| :--- | :--- |
+| macOS arm64 | `PersonaCast-macOS-arm64.dmg` |
+| macOS arm64 | `PersonaCast-macOS-arm64.zip` |
+| Windows x64 | `PersonaCast-Windows-x64-Setup.exe` |
+| Windows x64 | `PersonaCast-Windows-x64-Portable.exe` |
+| 校验 | `SHA256SUMS.txt` |
+
+PyInstaller 契约：
+
+1. 使用 `backend/personacast-backend.spec`，`onedir` 模式，产物名 `personacast-backend`。
+2. `datas` 必须包含 `backend/static` 与 `backend/data/compliance_terms.txt`。
+3. `hiddenimports` 必须包含 Uvicorn 的动态导入模块与当前平台可用的 ONNX Runtime provider。
+4. 产物目录为 `backend/dist/personacast-backend/`。
+
+平台运行时依赖：
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `backend/requirements.txt` | FastAPI、Uvicorn、Pydantic、httpx、websockets、python-multipart、psutil、mss、Pillow、platformdirs |
+| `backend/requirements-macos.txt` | `mlx` 与 `onnxruntime`，提供 MLX 与 CoreMLExecutionProvider |
+| `backend/requirements-windows.txt` | `onnxruntime-directml`，提供 DirectMLExecutionProvider |
+
+默认 Windows 安装包内置 DirectML，保证 NVIDIA、AMD、Intel 都能开箱使用 `onnx-directml`。`musetalk-cuda` 与 `ditto-cuda` 是可选 CUDA 运行时构建：把 `onnxruntime-gpu` 打入 Sidecar 后，`hardware_detector` 才会报告 `cuda` 并把对应驱动加入 `available_drivers`。默认包不混装 `onnxruntime-directml` 与 `onnxruntime-gpu`，避免 provider 包冲突。
+
+Electron Builder 契约：
+
+1. `extraResources` 把 `../backend/dist/personacast-backend` 复制到 `resources/backend`。
+2. macOS 目标：`dmg`、`zip`，`arch: arm64`。
+3. Windows 目标：`nsis`、`portable`，`arch: x64`。
+4. `files` 只包含 `electron/`、`renderer/`、`package.json` 与生产依赖。
+5. 不把 `stage-web/node_modules`、`backend/.venv`、模型权重或测试文件打进安装包。
+
+签名与公证：
+
+- CI 中存在 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` 时，macOS 执行签名与公证。
+- 不存在上述 Secrets 时，产物为未签名开发包，仍可作为 CI 验证工件；不得把未签名包标记为正式发布。
+- Windows 存在 `WIN_CSC_LINK` 与 `WIN_CSC_KEY_PASSWORD` 时执行 Authenticode 签名。
+
+### 6.5 禁止的替代实现
+
+并行工作者不得引入以下内容：
+
+1. 第二套 WebSocket 端点、REST 别名或字段命名映射层。
+2. 任何本地依赖安装、前端打包、PyInstaller 或 Electron 打包命令。
+3. 任何单元测试、集成测试、Mock 测试套件或覆盖率配置。
+4. 任何云端 GPU 实例、第三方数字人 SaaS、云端无头浏览器推流脚本。
+5. 任何硬编码密钥、令牌、Cookie 或真实用户数据。
+6. 任何与本契约冲突的旧架构名称、旧驱动名或旧 URL。
+
+### 6.6 交付完成定义
+
+一个实现任务只有同时满足以下条件才算完成：
+
+1. 改动严格落在任务指定的文件范围内。
+2. `backend/schemas.py`、`stage-web/src/types/contract.ts` 与本契约字段完全一致。
+3. GitHub Actions `verify-and-prepare` 通过。
+4. 对应平台的 `package-macos` 或 `package-windows` 通过，产物可启动。
+5. 不新增测试文件、不引入本地构建、不泄露密钥。
+6. 变更说明明确指出影响面、验证结果与未覆盖项。

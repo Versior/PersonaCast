@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "driver": "musetalk-cuda",
+  "display_name": "MuseTalk 1.5 (CUDA ONNX)",
+  "entry": "model.onnx",
+  "files": [
+    "model.onnx",
+    "model.onnx.data",
+    "metadata.json",
+    "preprocessor_config.json"
+  ],
+  "metadata": {
+    "upstream": {
+      "project": "MuseTalk 1.5",
+      "github": "https://github.com/TMElyralab/MuseTalk",
+      "huggingface": "https://huggingface.co/TMElyralab/MuseTalk",
+      "modelscope": "https://modelscope.cn/models/TMElyralab/MuseTalk",
+      "revision": "main"
+    },
+    "conversion": "Official MuseTalk 1.5 checkpoint exported to ONNX with external tensor data for ONNX Runtime CUDAExecutionProvider.",
+    "hardware": {
+      "platform": "windows-x64",
+      "accelerator": "cuda",
+      "minimum_windows_version": "10",
+      "minimum_memory_gb": 16,
+      "recommended_memory_gb": 32,
+      "minimum_vram_gb": 6,
+      "recommended_vram_gb": 8
+    },
+    "storage": {
+      "total_bytes": 4960005632,
+      "file_sizes_bytes": {
+        "model.onnx": 4740000000,
+        "model.onnx.data": 220000000,
+        "metadata.json": 4096,
+        "preprocessor_config.json": 1536
+      }
+    },
+    "license": "See the upstream MuseTalk distribution terms.",
+    "notes": [
+      "Requires an NVIDIA GPU, current driver, and onnxruntime-gpu.",
+      "Do not install onnxruntime-gpu together with onnxruntime-directml in the same Sidecar environment."
+    ]
+  }
+}

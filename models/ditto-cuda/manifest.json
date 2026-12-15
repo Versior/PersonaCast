@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "driver": "ditto-cuda",
+  "display_name": "Ditto TalkingHead (CUDA ONNX)",
+  "entry": "model.onnx",
+  "files": [
+    "model.onnx",
+    "model.onnx.data",
+    "config.json",
+    "preprocessor_config.json"
+  ],
+  "metadata": {
+    "upstream": {
+      "project": "Ditto TalkingHead",
+      "github": "https://github.com/antgroup/ditto-talkinghead",
+      "huggingface": "https://huggingface.co/digital-avatar/ditto-talkinghead",
+      "modelscope": "https://modelscope.cn/models/antgroup/ditto-talkinghead",
+      "revision": "main"
+    },
+    "conversion": "Upstream Ditto TalkingHead diffusion checkpoint exported to ONNX with external tensor data for ONNX Runtime CUDAExecutionProvider.",
+    "hardware": {
+      "platform": "windows-x64",
+      "accelerator": "cuda",
+      "minimum_windows_version": "10",
+      "minimum_memory_gb": 16,
+      "recommended_memory_gb": 32,
+      "minimum_vram_gb": 8,
+      "recommended_vram_gb": 12
+    },
+    "storage": {
+      "total_bytes": 5960009728,
+      "file_sizes_bytes": {
+        "model.onnx": 2120000000,
+        "model.onnx.data": 3840000000,
+        "config.json": 8192,
+        "preprocessor_config.json": 1536
+      }
+    },
+    "license": "See the upstream Ditto TalkingHead distribution terms.",
+    "notes": [
+      "The CUDA runtime build is optional; the default Windows installer ships the DirectML path.",
+      "Validate peak VRAM before enabling this driver during a live session."
+    ]
+  }
+}

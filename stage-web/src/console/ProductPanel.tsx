@@ -1,0 +1,144 @@
+import { useEffect, useState } from 'react';
+import type { ChangeEvent, FormEvent } from 'react';
+import { api, mediaUrl } from '@/lib/api';
+import type { Product } from '@/types/contract';
+
+interface ProductPanelProps {
+  products: Product[];
+  activeProductId: string | null;
+  onChanged: () => void;
+}
+
+export function ProductPanel({ products, activeProductId, onChanged }: ProductPanelProps) {
+  const [selected, setSelected] = useState<Product | null>(products[0] ?? null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (selected?.id && !products.some((product) => product.id === selected.id)) {
+      setSelected(products[0] ?? null);
+    }
+  }, [products, selected]);
+
+  async function remove(product: Product) {
+    if (!window.confirm(`删除「${product.name}」？`)) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.deleteProduct(product.id);
+      onChanged();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const current = selected;
+    const body = {
+      name: String(values.get('name') ?? ''),
+      price: Number(values.get('price')),
+      original_price: Number(values.get('original_price')),
+      coupon_text: String(values.get('coupon_text') ?? ''),
+      selling_points: String(values.get('selling_points') ?? '').split('\n').map((value) => value.trim()).filter(Boolean),
+      image_url: String(values.get('image_url') ?? ''),
+      is_active: values.has('is_active'),
+      slot_index: Number(values.get('slot_index')),
+    };
+    setBusy(true);
+    setError('');
+    try {
+      const result = current?.id
+        ? await api.updateProduct(current.id, body)
+        : await api.createProduct(body);
+      setSelected(result.product);
+      onChanged();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function newProduct() {
+    setSelected({
+      id: '',
+      name: '',
+      price: 0,
+      original_price: 0,
+      coupon_text: '',
+      selling_points: [],
+      image_url: '',
+      is_active: true,
+      slot_index: products.length,
+    });
+  }
+
+  function uploadImage(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    const form = event.currentTarget.form;
+    const imageField = form?.elements.namedItem('image_url');
+    if (!file || !(imageField instanceof HTMLInputElement)) return;
+
+    setBusy(true);
+    setError('');
+    void api.uploadAsset(file, 'product_image')
+      .then((asset) => { imageField.value = asset.url; })
+      .catch((cause: unknown) => setError(String(cause)))
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <section className="pc-panel">
+      <div className="pc-heading">
+        <h2>商品</h2>
+        <button type="button" onClick={newProduct}>新建商品</button>
+      </div>
+      <div className="pc-product-layout">
+        <div className="pc-list">
+          {products.length === 0 && <p className="pc-muted">还没有商品。</p>}
+          {products.map((product) => (
+            <button
+              type="button"
+              className={`pc-product-row ${selected?.id === product.id ? 'is-selected' : ''}`}
+              aria-current={activeProductId === product.id ? 'true' : undefined}
+              key={product.id}
+              onClick={() => setSelected(product)}
+            >
+              {product.image_url ? <img src={mediaUrl(product.image_url)} alt="" /> : <span className="pc-image-placeholder">—</span>}
+              <span>
+                <strong>{product.name}</strong>
+                <small>¥{product.price.toFixed(2)} · 槽位 {product.slot_index}</small>
+              </span>
+              <em>{activeProductId === product.id ? '当前讲解' : product.is_active ? '参与讲解' : '已停用'}</em>
+            </button>
+          ))}
+        </div>
+        {selected && (
+          <form key={selected.id || 'new-product'} className="pc-form pc-editor" onSubmit={(event) => void save(event)}>
+            <h3>{selected.id ? '编辑商品' : '新商品'}</h3>
+            <div className="pc-fields">
+              <label className="pc-wide">商品名<input name="name" required maxLength={120} defaultValue={selected.name} /></label>
+              <label>售价<input name="price" type="number" min={0} step={0.01} required defaultValue={selected.price} /></label>
+              <label>划线价<input name="original_price" type="number" min={0} step={0.01} required defaultValue={selected.original_price} /></label>
+              <label>槽位<input name="slot_index" type="number" min={0} max={99} required defaultValue={selected.slot_index} /></label>
+              <label>优惠券<input name="coupon_text" maxLength={64} defaultValue={selected.coupon_text} /></label>
+              <label className="pc-wide">卖点（每行一条）<textarea name="selling_points" rows={4} maxLength={960} defaultValue={selected.selling_points.join('\n')} /></label>
+              <label className="pc-wide">商品图 URL<input name="image_url" required maxLength={1000} defaultValue={selected.image_url} /></label>
+              <label className="pc-check pc-wide"><input name="is_active" type="checkbox" defaultChecked={selected.is_active} />参与本轮带货</label>
+            </div>
+            <div className="pc-upload-row">
+              <label className="pc-upload">上传商品图<input type="file" accept="image/*" disabled={busy} onChange={uploadImage} /></label>
+              {selected.id && <button type="button" disabled={busy} onClick={() => void remove(selected)}>删除</button>}
+            </div>
+            {error && <p className="pc-error" role="alert">{error}</p>}
+            <button className="pc-primary" type="submit" disabled={busy}>{busy ? '保存中…' : '保存商品'}</button>
+          </form>
+        )}
+      </div>
+    </section>
+  );
+}
