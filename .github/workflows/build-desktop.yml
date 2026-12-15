@@ -15,10 +15,10 @@ on:
         description: "macOS arm64 runner pool to use for packaging"
         required: false
         type: choice
-        default: "macos-14"
+        default: "macos-15"
         options:
-          - "macos-14"
           - "macos-15"
+          - "macos-26"
           - "macos-latest"
 
 permissions:
@@ -101,7 +101,7 @@ jobs:
   package-macos:
     name: Package macOS arm64
     needs: verify-and-prepare
-    runs-on: ${{ inputs.macos_runner || 'macos-14' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
