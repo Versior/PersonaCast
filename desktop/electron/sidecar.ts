@@ -1,10 +1,10 @@
 import { app } from "electron";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
-  COPYFILE_EXCL,
   appendFileSync,
   chmodSync,
   copyFileSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -185,7 +185,7 @@ function copyMissingModelTemplates(modelsDir: string): void {
     }
     ensureDirectory(path.dirname(destinationPath), 0o755);
     try {
-      copyFileSync(sourcePath, destinationPath, COPYFILE_EXCL);
+      copyFileSync(sourcePath, destinationPath, fsConstants.COPYFILE_EXCL);
     } catch (error) {
       if (!existsSync(destinationPath)) {
         throw error;

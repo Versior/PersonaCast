@@ -210,7 +210,7 @@ export class ScreenCaptureManager {
           socket.terminate();
         }
         await wait(150);
-        if (socket.readyState !== WebSocket.CLOSED) {
+        if ((socket.readyState as number) !== WebSocket.CLOSED) {
           socket.terminate();
         }
       }

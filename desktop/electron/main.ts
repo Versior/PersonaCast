@@ -344,7 +344,6 @@ async function openStageWindow(): Promise<void> {
     center: true,
     backgroundColor: "#000000",
     title: "PersonaCast Stage Preview",
-    aspectRatio: 16 / 9,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -355,6 +354,7 @@ async function openStageWindow(): Promise<void> {
       spellcheck: false,
     },
   });
+  window.setAspectRatio(16 / 9);
 
   stageWindow = window;
   installWindowNavigationGuards(window.webContents);
