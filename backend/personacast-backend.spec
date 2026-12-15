@@ -50,6 +50,7 @@ core_modules = [
 
 explicit_hiddenimports = [
     *core_modules,
+    "brotli",
     "uvicorn.logging",
     "uvicorn.loops.auto",
     "uvicorn.loops.asyncio",
