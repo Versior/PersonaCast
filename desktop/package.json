@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "PersonaCast desktop shell and managed local sidecar",
+  "author": "PersonaCast",
   "main": "dist/electron/main.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
