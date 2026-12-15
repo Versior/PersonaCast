@@ -1,0 +1,35 @@
+# macOS & IDE
+.DS_Store
+.idea/
+.vscode/
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python (if ever generated in cloud/containers)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Node / Frontend (cloud-only builds)
+node_modules/
+stage-web/dist/
+*.log
+
+# Model weights & runtime media
+*.onnx
+*.trt
+*.engine
+*.pth
+*.safetensors
+*.pcm
+*.mp4
+*.vrm
