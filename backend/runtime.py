@@ -23,6 +23,10 @@ from backend.schemas import (
     ConfigTestTTSData,
     DanmakuConnectRequest,
     DanmakuInjectRequest,
+    DanmakuPlatform,
+    DanmakuWebhookBatchRequest,
+    DanmakuWebhookData,
+    DanmakuWebhookEvent,
     HardwareProfile,
     Mode,
     OperatorTakeover,
@@ -296,6 +300,7 @@ class AppRuntime:
         self.started_at_ms: int | None = None
         self.directors: dict[str, BaseDirector] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._welcome_task: asyncio.Task[Any] | None = None
         self._running: bool = False
         self._shutdown_event: asyncio.Event = asyncio.Event()
         self._products: list[dict[str, Any]] = []
@@ -405,6 +410,7 @@ class AppRuntime:
 
     async def shutdown(self) -> None:
         await self.stop_session()
+        await self._cancel_welcome_task()
         self._running = False
         self._shutdown_event.set()
         for task in tuple(self._tasks):
@@ -414,6 +420,10 @@ class AppRuntime:
         self._tasks.clear()
         if self.asset_store is not None:
             self.asset_store.close()
+        if self.audio_pipeline is not None:
+            await self.audio_pipeline.close()
+        elif self.tts_client is not None:
+            await self.tts_client.close()
         for service in (self.danmaku_hub, self.screen_capture, self.real_avatar_engine, self.llm_client):
             if service is not None:
                 await service.close()
@@ -453,6 +463,8 @@ class AppRuntime:
                 return dict(self._runtime_config)
             config = await self.config_store.get_raw()
         self._runtime_config = dict(config)
+        if self.tts_client is not None:
+            await self.tts_client.update_config(self._runtime_config.get("tts", {}))
         self.compliance_filter.enabled = bool(self._runtime_config.get("compliance_filter_enabled", True))
         self.screen_config = ScreenCaptureConfig.model_validate(self._runtime_config.get("screen_capture", self.screen_config.model_dump()))
         return dict(self._runtime_config)
@@ -468,7 +480,7 @@ class AppRuntime:
         config = await self.config_store.update_config(
             patch.model_dump(mode="json", by_alias=True, exclude_none=True)
         )
-        await self.refresh_config(config)
+        await self.refresh_config()
         return config
 
     async def test_config(self, payload: ConfigTestRequest) -> ConfigTestData:
@@ -563,6 +575,8 @@ class AppRuntime:
             return self._failed_tts_test("TTS 测试超时（12 秒）")
         except Exception:
             return self._failed_tts_test("TTS 连接测试失败")
+        finally:
+            await client.close()
 
     @staticmethod
     def _failed_llm_test(message: str) -> ConfigTestLLMData:
@@ -707,8 +721,10 @@ class AppRuntime:
             await self.current_director.on_enter()
             await self.broadcast_snapshot()
             welcome_text = str(self._runtime_config.get("persona", {}).get("welcome_text", ""))
-            if welcome_text:
-                self._create_task(self.audio_pipeline.speak_direct(welcome_text), "session-welcome")
+            if welcome_text.strip() and self.audio_pipeline is not None:
+                self._welcome_task = self._create_task(
+                    self._speak_welcome(welcome_text), "session-welcome"
+                )
             return {
                 "session_id": self.session_id,
                 "mode": self.mode,
@@ -724,6 +740,7 @@ class AppRuntime:
             session_id = self.session_id
             if self.audio_pipeline is not None:
                 await self.audio_pipeline.interrupt(reason="session_stop")
+            await self._cancel_welcome_task()
             if self.current_director is not None:
                 await self.current_director.on_exit()
             self._tts_connected = False
@@ -731,6 +748,30 @@ class AppRuntime:
             self.started_at_ms = None
             await self.broadcast_snapshot()
             return {"session_id": session_id, "stopped": True, "stopped_at_ms": timestamp_ms()}
+
+    async def _speak_welcome(self, welcome_text: str) -> None:
+        if self.audio_pipeline is None:
+            return
+        try:
+            await self.audio_pipeline.speak_direct(
+                welcome_text,
+                emotion="happy",
+                motion="wave",
+                ui="none",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self.record_upstream_error(error)
+
+    async def _cancel_welcome_task(self) -> None:
+        task = self._welcome_task
+        self._welcome_task = None
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     async def switch_mode(self, mode: Mode) -> dict[str, Any]:
         await self.initialize()
@@ -896,6 +937,34 @@ class AppRuntime:
             "dropped": result["dropped"],
             "drop_reason": result["drop_reason"],
         }
+
+    async def ingest_webhook_danmaku(
+        self,
+        platform: DanmakuPlatform,
+        payload: DanmakuWebhookEvent | DanmakuWebhookBatchRequest,
+    ) -> DanmakuWebhookData:
+        if self.danmaku_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        events = payload.events if isinstance(payload, DanmakuWebhookBatchRequest) else [payload]
+        accepted = 0
+        dropped = 0
+        danmaku_ids: list[str] = []
+        for event in events:
+            result = await self.danmaku_hub.ingest_external_event(
+                event.model_dump(mode="python", exclude_none=True),
+                platform=platform,
+            )
+            danmaku_ids.append(result["event"]["id"])
+            if result["dropped"]:
+                dropped += 1
+            else:
+                accepted += 1
+        return DanmakuWebhookData(
+            platform=platform,
+            accepted=accepted,
+            dropped=dropped,
+            danmaku_ids=danmaku_ids,
+        )
 
     async def push_danmaku(self, event: Mapping[str, Any]) -> None:
         payload = dict(event)
@@ -1119,7 +1188,11 @@ class AppRuntime:
         while self._running:
             if await self._wait_for_shutdown(1.0):
                 continue
-            if self.session_active and self.current_director is not None:
+            if (
+                self.session_active
+                and self.current_director is not None
+                and (self._welcome_task is None or self._welcome_task.done())
+            ):
                 try:
                     await self.current_director.tick_idle()
                 except Exception as error:

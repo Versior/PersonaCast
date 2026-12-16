@@ -1128,6 +1128,130 @@ h3 {
 .pc-viewer-memory .pc-heading {
   margin-bottom:8px;
 }
+.pc-persona-presets {
+  display:flex;
+  flex-wrap:wrap;
+  gap:7px;
+  padding:0 0 10px;
+}
+.pc-persona-presets button {
+  padding:7px 10px;
+  border-radius:99px;
+  color:#c2d5df;
+  font-size:11px;
+}
+.pc-quick-phrases,.pc-webhook {
+  display:grid;
+  gap:10px;
+  margin-top:16px;
+  padding:14px;
+  border:1px solid #26344a;
+  border-radius:10px;
+  background:#0c1420;
+}
+.pc-quick-phrases h3,.pc-webhook h3 {
+  margin:0;
+}
+.pc-phrase-list {
+  display:flex;
+  flex-wrap:wrap;
+  gap:7px;
+}
+.pc-phrase-list>button,.pc-custom-phrase>button:first-child {
+  padding:7px 10px;
+  color:#c3cedd;
+  text-align:left;
+  font-size:11px;
+}
+.pc-custom-phrase {
+  display:flex;
+  gap:5px;
+}
+.pc-custom-phrase>button:last-child {
+  padding:6px 8px;
+  color:#ffb2bc;
+  font-size:10px;
+}
+.pc-custom-phrase-form {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr)) auto;
+  align-items:end;
+  gap:8px;
+}
+.pc-vu-meter {
+  display:grid;
+  grid-template-columns:110px minmax(0,1fr);
+  align-items:center;
+  gap:10px;
+  margin-top:12px;
+  color:#8f9db2;
+  font-size:11px;
+}
+.pc-vu-meter>div {
+  position:relative;
+  height:8px;
+  overflow:hidden;
+  border-radius:99px;
+  background:#1c2838;
+}
+.pc-vu-meter i {
+  display:block;
+  height:100%;
+  border-radius:inherit;
+  background:linear-gradient(90deg,#40d69a 0%,#9be86c 55%,#ffc45f 78%,#ff6474 100%);
+  transition:width 80ms linear;
+}
+.pc-vu-meter em {
+  position:absolute;
+  top:-2px;
+  width:2px;
+  height:12px;
+  background:#f7f8ff;
+  box-shadow:0 0 5px #fff8;
+  transition:left 80ms linear;
+}
+.pc-vu-meter b {
+  color:#94a4ba;
+  font-weight:500;
+}
+.pc-vu-meter.is-active b {
+  color:#b6ed8c;
+}
+.pc-danger kbd {
+  margin-left:6px;
+  color:#ffcbd1;
+  font:10px 'Space Mono',monospace;
+}
+.pc-webhook .pc-heading {
+  margin:0;
+}
+.pc-webhook-endpoint {
+  display:block;
+  overflow-wrap:anywhere;
+  padding:9px 10px;
+  border-radius:7px;
+  background:#080d15;
+  color:#a9dcbb;
+  font:11px 'Space Mono',monospace;
+}
+.pc-webhook details summary {
+  color:#a8b7cb;
+  cursor:pointer;
+  font-size:11px;
+}
+.pc-webhook pre {
+  overflow:auto;
+  padding:11px;
+  border-radius:8px;
+  background:#080d15;
+  color:#bac9dc;
+  font:10px/1.5 'Space Mono',monospace;
+}
+.pc-webhook p {
+  margin:0;
+  color:#a9dcae;
+  font-size:11px;
+}
 @media(max-width:1000px) {
   .pc-readiness-bar {
     grid-template-columns:1fr 1fr;

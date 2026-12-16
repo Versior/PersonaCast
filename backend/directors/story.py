@@ -5,7 +5,7 @@ import math
 import time
 from typing import TYPE_CHECKING, Any, Mapping
 
-from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT, new_ulid
+from backend.directors.base import BaseDirector, new_ulid
 from backend.schemas import StoryState, StoryVoteRequest
 
 if TYPE_CHECKING:
@@ -127,7 +127,9 @@ class StoryDirector(BaseDirector):
                     self._speaking = True
                     await self.speak_llm(
                         f"按照故事章节文本自然讲述，不添加原文没有的剧情。\n章节：{chapter['title']}\n{chapter['script']}",
-                        system_prompt=f"{SYSTEM_PROMPT_CONSTRAINT}\n当前剧情节拍保持 {chapter.get('bgm_ducking_db', -12)} dB 的背景音乐闪避。",
+                        system_prompt=self.build_system_prompt(
+                            f"当前剧情节拍保持 {chapter.get('bgm_ducking_db', -12)} dB 的背景音乐闪避。"
+                        ),
                     )
             finally:
                 self._speaking = False
@@ -194,7 +196,7 @@ class StoryDirector(BaseDirector):
                     f"请以当前故事中的角色身份回应观众{user}的弹幕：{text}。观众记忆：{memory or '无'}。"
                     f"当前章节：{chapter.get('title', '')}。当前剧情内容：{current_text}。"
                     "只基于当前剧情互动，不改写或扩展既定剧本。回应后用自然桥接语回到当前节拍继续讲述。",
-                    system_prompt=SYSTEM_PROMPT_CONSTRAINT,
+                    system_prompt=self.build_system_prompt(),
                 )
         finally:
             self._speaking = False

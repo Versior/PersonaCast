@@ -30,6 +30,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **四种直播导演**：`ECOMMERCE` 电商带货、`GAMING` 游戏陪玩、`STORY` 深夜故事、`VOICE_CHAT` 语音连麦。
 - **`<ctrl>` 流式协议**：LLM 首包控制情绪、动作与舞台 UI；标签在 TTS 与字幕前剥离。
 - **弹幕兼容**：Bilibili `proto_ver=2/3` 的 zlib / Brotli 压缩包在 macOS 与 Windows 打包 sidecar 中均可直接解包；抖音连接器与商品卡、故事投票、人工接管同样可用。
+- **V3.0 运营台**：快捷话术板、`Ctrl/Cmd+Shift+X` 硬打断、实时麦克风 VU、4 个内置人设预设与抖音 Webhook 外部转发。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -56,6 +57,100 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
    http://127.0.0.1:8765/stage?transparent=1
    ```
    分辨率设为 `1920 × 1080`，FPS 设为 `60`。控制台总览页的「复制 OBS 地址」可直接复制。若画面出现不透明背景，确认 URL 带 `transparent=1`，并移除自定义 CSS 中的不透明背景。需要由 OBS 直接控制舞台音频时，勾选浏览器源的「Control audio via OBS」；否则使用系统音频采集。
+
+## V3.0 运营台 · Operator Console
+
+V3.0 把直播中的高频操作收敛到「人工接管」与「设置 → 主播人设」两块面板。
+
+### 快捷话术板
+
+- 内置 6 条话术：`欢迎新粉`、`321上链接`、`感谢打赏`、`提醒点关注`、`稍等看弹幕`、`下播预告`。每条预设情绪、动作；`321上链接` 还会触发 `highlight_price` 舞台 UI。
+- 自定义话术名最多 40 字，播报内容最多 200 字，可选情绪与动作，最多保存 30 条。数据保存在本机浏览器 `localStorage`，不写入配置文件或云端。
+- 点击话术调用 `POST /api/operator/takeover` 的 `speak_text`，按面板当前「优先级」决定是否打断。麦克风接管期间快捷话术不可用。
+
+### 硬打断与麦克风 VU
+
+- `Ctrl/Cmd+Shift+X`：控制台内全局硬打断。窗口内任意位置按下，立即调用 `POST /api/operator/interrupt`，发送 `reason="operator_manual"`、`play_filler=true`，清空当前音频队列并播放 `shocked` 填充动作。仅在会话活动且没有操作进行中时生效。
+- 麦克风 VU：开麦后实时显示输入电平与峰值，状态为「待机」「安静」「正在说话」。采集在浏览器内重采样为 `16kHz` 单声道 Int16 PCM，每块 `640` 个采样，通过 `voice_input_pcm` 的 `source="operator_mic"` 发送。发送失败或连接断开时停止采集并提示。
+
+### 4 个内置人设预设
+
+在「设置 → 主播人设」点击预设，会填充「名称」「人设提示词」「开播欢迎词」三个字段；仍需点击「保存设置」才会持久化。
+
+- `金牌带货销冠`：可信赖的带货主播，讲清适用人群、材质、功能、价格、售后与已知优惠，不夸大、不催逼。欢迎词为「欢迎进直播间，今天我会把商品的特点、适合谁用和需要留意的地方都讲明白。先逛一圈，有问题直接问我。」
+- `毒舌电竞陪玩`：嘴快、有梗的电竞陪玩，吐槽操作但不羞辱观众，输赢坦然，先回应弹幕重点。欢迎词为「来了就坐，今天主打一个有话直说。操作失误我会吐槽，精彩操作我也绝不吝啬夸奖，弹幕里见真章。」
+- `深夜故事电台`：温柔克制的故事主持，强调画面感与口播节奏，不把虚构故事说成真实经历。欢迎词为「夜色正好，欢迎来到深夜故事电台。把白天的忙碌放一放，找个舒服的位置，我们从今晚的故事慢慢开始。」
+- `元气甜妹陪伴`：明亮俏皮的陪伴型主播，记住对话细节，积极回应但不过度承诺。欢迎词为「嗨，欢迎来找我玩呀！今天不管是想聊天、分享开心事，还是单纯听我说几句，都可以慢慢来。」
+
+## 抖音弹幕外部转发 · Douyin Webhook
+
+抖音或第三方弹幕转发器向以下固定回环地址 `POST` JSON：
+
+```text
+http://127.0.0.1:8765/api/danmaku/webhook/douyin
+```
+
+请求体支持单条事件，或 `{ "events": [...] }` 批量数组。响应位于统一信封的 `data` 中，字段为 `platform`、`accepted`、`dropped` 与 `danmaku_ids`。
+
+单条事件：
+
+```json
+{
+  "user": "夜航星",
+  "text": "主播，这件外套适合春天通勤穿吗？",
+  "event_type": "chat",
+  "priority": "P1",
+  "room_id": "douyin-room-1234567890"
+}
+```
+
+批量事件：
+
+```json
+{
+  "events": [
+    {
+      "user": "夜航星",
+      "text": "主播，这件外套适合春天通勤穿吗？",
+      "event_type": "chat",
+      "priority": "P1",
+      "room_id": "douyin-room-1234567890"
+    },
+    {
+      "user": "橘子汽水",
+      "text": "送出小心心",
+      "event_type": "gift",
+      "priority": "P0",
+      "gift_name": "小心心",
+      "gift_value": 1,
+      "room_id": "douyin-room-1234567890"
+    }
+  ]
+}
+```
+
+响应：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "platform": "douyin",
+    "accepted": 2,
+    "dropped": 0,
+    "danmaku_ids": [
+      "dm_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "dm_01J8Z3K4M5N6P7Q8R9S0T1U2W4"
+    ]
+  }
+}
+```
+
+- `accepted + dropped` 等于 `danmaku_ids` 长度；每个输入事件都会返回一个 `dm_` ID，被丢弃事件也有 ID。
+- `event_type` 可省略，默认 `chat`；`gift`/`superchat` 省略 `priority` 时按 `P0` 处理，其他按 `P1`。
+- 兼容别名：`nickname`、`content`、`comment` 与 `type`。未知字段返回 `400 INVALID_ARGUMENT`。
+- 事件进入统一弹幕队列，复用 P0/P1/P2 优先级、去重、P2 聚合与 TTL 规则；重复、P2 聚合或 P2 队列满计入响应 `dropped`，HTTP 仍为 `200`。TTL 过期在出队时标记为 `dropped` 并广播，不回溯修改该响应计数。
+- 该端点无需先连接抖音平台，转发器与 PersonaCast 运行在同一台电脑即可；服务只监听 `127.0.0.1`，不会暴露到局域网。
 
 ## GitHub Actions 云端构建 · Cloud Builds
 

@@ -9,7 +9,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING, Any, Mapping
 
-from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT
+from backend.directors.base import BaseDirector
 from backend.schemas import VoiceInputSource
 
 if TYPE_CHECKING:
@@ -63,7 +63,7 @@ class VoiceChatDirector(BaseDirector):
             await self.speak_llm(
                 f"请自然回应观众{self.last_viewer}的弹幕：{text}。观众记忆上下文：{memory or '无'}。"
                 "像直播连麦一样简短、亲切地回答，并可顺着话题追问一句。",
-                system_prompt=SYSTEM_PROMPT_CONSTRAINT,
+                system_prompt=self.build_system_prompt(),
             )
         finally:
             self._speaking = False
@@ -81,7 +81,7 @@ class VoiceChatDirector(BaseDirector):
             await self.speak_llm(
                 f"直播间安静了一会儿。根据观众{self.last_viewer}的记忆上下文：{memory or '暂无历史互动'}，"
                 "自然提出一个轻松、容易回答的问题，邀请观众继续聊天。只输出一句问题。",
-                system_prompt=SYSTEM_PROMPT_CONSTRAINT,
+                system_prompt=self.build_system_prompt(),
             )
         finally:
             self._speaking = False
@@ -144,7 +144,7 @@ class VoiceChatDirector(BaseDirector):
         try:
             await self.speak_llm(
                 "请理解这段语音并自然回应。",
-                system_prompt=SYSTEM_PROMPT_CONSTRAINT,
+                system_prompt=self.build_system_prompt(),
                 audio={"base64": base64.b64encode(wav_buffer.getvalue()).decode("ascii"), "format": "wav"},
             )
         except Exception as error:

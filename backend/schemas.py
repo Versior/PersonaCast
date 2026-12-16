@@ -9,6 +9,7 @@ from typing import Annotated, Generic, Literal, Self, TypeAlias, TypeVar
 from urllib.parse import urlsplit
 
 from pydantic import (
+    AliasChoices,
     AfterValidator,
     BaseModel,
     ConfigDict,
@@ -1158,6 +1159,50 @@ class DanmakuInjectRequest(StrictSchema):
             else "P1"
         )
         return values
+
+
+class DanmakuWebhookEvent(StrictSchema):
+    user: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=64,
+            validation_alias=AliasChoices("user", "nickname"),
+        ),
+    ]
+    text: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=500,
+            validation_alias=AliasChoices("text", "content", "comment"),
+        ),
+    ]
+    event_type: DanmakuEventType = Field(
+        default="chat",
+        validation_alias=AliasChoices("event_type", "type"),
+    )
+    priority: DanmakuPriority | None = None
+    gift_name: Annotated[str, Field(max_length=64)] | None = None
+    gift_value: Annotated[float, Field(ge=0)] | None = None
+    room_id: Annotated[str, Field(max_length=64)] | None = None
+
+
+class DanmakuWebhookBatchRequest(StrictSchema):
+    events: list[DanmakuWebhookEvent]
+
+
+class DanmakuWebhookData(StrictSchema):
+    platform: DanmakuPlatform
+    accepted: Annotated[int, Field(ge=0)]
+    dropped: Annotated[int, Field(ge=0)]
+    danmaku_ids: list[DanmakuId]
+
+    @model_validator(mode="after")
+    def validate_result_counts(self) -> Self:
+        if self.accepted + self.dropped != len(self.danmaku_ids):
+            raise ValueError("accepted 与 dropped 必须等于 danmaku_ids 长度")
+        return self
 
 
 class DanmakuInjectData(StrictSchema):

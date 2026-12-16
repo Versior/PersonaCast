@@ -6,8 +6,10 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import replace
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
+from enum import Enum, auto
 from typing import Any
 
 from backend.protocol.ctrl_parser import CtrlEvent, CtrlParser, ParserOutput
@@ -40,6 +42,39 @@ _LAST_ULID_RANDOM = 0
 
 class _TTSFailure(RuntimeError):
     """Marks downstream synthesis errors so they aren't reported as LLM errors."""
+
+
+@dataclass(frozen=True, slots=True)
+class _CtrlItem:
+    event: CtrlEvent
+
+
+@dataclass(frozen=True, slots=True)
+class _TextItem:
+    text: str
+    emotion: Emotion
+
+
+@dataclass(frozen=True, slots=True)
+class _ProducerFailure:
+    error: Exception
+
+
+class _ProducerDone(Enum):
+    DONE = auto()
+
+
+@dataclass(slots=True)
+class _AudioState:
+    sequence: int = 0
+    offset_ms: float = 0
+    pending: AudioChunk | None = None
+
+
+_PRODUCER_DONE = _ProducerDone.DONE
+_PipelineItem = _CtrlItem | _TextItem | _ProducerFailure | _ProducerDone
+
+
 _FILLER_MOTION = {
     "user_barge_in": "listen",
     "operator_takeover": "listen",
@@ -100,6 +135,10 @@ class AudioPipeline:
         self._ttfb_callback = ttfb_callback
         self._active_id: str | None = None
         self._active_cancel: asyncio.Event | None = None
+        self._active_queue: asyncio.Queue[_PipelineItem] | None = None
+        self._active_done = asyncio.Event()
+        self._active_done.set()
+        self._start_lock = asyncio.Lock()
         self._emit_lock = asyncio.Lock()
 
     @property
@@ -118,7 +157,7 @@ class AudioPipeline:
         speaker: Speaker = "avatar",
     ) -> None:
         utterance_id = utterance_id or _new_utterance_id()
-        cancel_event = self._begin(utterance_id)
+        cancel_event = await self._begin_after_interrupt(utterance_id)
         try:
             if speaker == "avatar":
                 await self._send_ctrl(utterance_id, emotion, motion, ui, ui_data, cancel_event=cancel_event)
@@ -160,15 +199,124 @@ class AudioPipeline:
         audio: Mapping[str, str] | None = None,
     ) -> None:
         utterance_id = utterance_id or _new_utterance_id()
-        cancel_event = self._begin(utterance_id)
+        cancel_event = await self._begin_after_interrupt(utterance_id)
+        queue: asyncio.Queue[_PipelineItem] = asyncio.Queue(maxsize=16)
+        self._active_queue = queue
+        producer_task = asyncio.create_task(
+            self._produce_llm(
+                queue,
+                system_prompt=system_prompt,
+                user_text=user_text,
+                images=images,
+                audio=audio,
+                cancel_event=cancel_event,
+                utterance_id=utterance_id,
+            ),
+            name=f"llm-producer-{utterance_id}",
+        )
+        consumer_task = asyncio.create_task(
+            self._consume_llm_queue(utterance_id, queue, cancel_event),
+            name=f"tts-consumer-{utterance_id}",
+        )
+        cancel_task = asyncio.create_task(cancel_event.wait())
+        try:
+            while not cancel_event.is_set():
+                if producer_task.done() and consumer_task.done():
+                    for task in (producer_task, consumer_task):
+                        error = task.exception()
+                        if error is not None:
+                            raise error
+                    break
+                wait_tasks = [
+                    task
+                    for task in (producer_task, consumer_task, cancel_task)
+                    if not task.done()
+                ]
+                done, _ = await asyncio.wait(
+                    wait_tasks,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if cancel_task in done and cancel_task.result():
+                    break
+                for task in (producer_task, consumer_task):
+                    if task.done():
+                        error = task.exception()
+                        if error is not None:
+                            raise error
+        except _TTSFailure:
+            raise
+        except Exception:
+            if not cancel_event.is_set():
+                await self.interrupt(reason="llm_error", utterance_id=utterance_id)
+            raise
+        finally:
+            cancel_task.cancel()
+            await asyncio.gather(cancel_task, return_exceptions=True)
+            for task in (producer_task, consumer_task):
+                if cancel_event.is_set() or not task.done():
+                    if not task.done():
+                        task.cancel()
+            await asyncio.gather(producer_task, consumer_task, return_exceptions=True)
+            if self._active_queue is queue:
+                self._active_queue = None
+            self._end(utterance_id)
+
+    async def _produce_llm(
+        self,
+        queue: asyncio.Queue[_PipelineItem],
+        *,
+        system_prompt: str,
+        user_text: str,
+        images: list[Mapping[str, str]] | None,
+        audio: Mapping[str, str] | None,
+        cancel_event: asyncio.Event,
+        utterance_id: str,
+    ) -> None:
         parser = CtrlParser()
         splitter = SentenceSplitter()
-        spoken_text = ""
-        current_emotion = "neutral"
+        current_emotion: Emotion = "neutral"
         subtitle_seq = 0
-        audio_seq = 0
-        audio_offset_ms = 0.0
-        pending_audio: AudioChunk | None = None
+        spoken_text = ""
+
+        async def publish_segments(segments: list[str]) -> None:
+            nonlocal subtitle_seq, spoken_text
+            for segment in segments:
+                if cancel_event.is_set():
+                    return
+                filtered = self._compliance.filter_text(segment)
+                if not filtered:
+                    continue
+                subtitle_seq += 1
+                spoken_text += filtered
+                await self._send_message(
+                    "subtitle_delta",
+                    {
+                        "utterance_id": utterance_id,
+                        "seq": subtitle_seq,
+                        "text_delta": filtered,
+                        "full_text": spoken_text,
+                        "is_final": False,
+                        "speaker": "avatar",
+                    },
+                    cancel_event=cancel_event,
+                )
+                if not cancel_event.is_set():
+                    await queue.put(_TextItem(filtered, current_emotion))
+
+        async def publish_output(output: ParserOutput, *, final: bool = False) -> None:
+            nonlocal current_emotion
+            for part in output.parts:
+                if cancel_event.is_set():
+                    return
+                if isinstance(part, CtrlEvent):
+                    await publish_segments(splitter.flush())
+                    splitter.reset()
+                    if not cancel_event.is_set():
+                        await queue.put(_CtrlItem(part))
+                    current_emotion = part.emotion
+                else:
+                    await publish_segments(splitter.feed(part, final=final))
+
         try:
             async for chunk in self._llm.stream(
                 system_prompt=system_prompt,
@@ -179,47 +327,18 @@ class AudioPipeline:
             ):
                 if cancel_event.is_set():
                     break
-                if chunk.ttft_ms is not None:
-                    if self._ttft_callback is not None:
-                        try:
-                            result = self._ttft_callback(chunk.ttft_ms)
-                            if asyncio.iscoroutine(result):
-                                await result
-                        except Exception:
-                            LOGGER.exception("LLM TTFT metrics callback failed")
-                output = parser.feed(chunk.text)
-                subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms, current_emotion = await self._consume_output(
-                    utterance_id,
-                    output,
-                    splitter=splitter,
-                    cancel_event=cancel_event,
-                    emotion=current_emotion,
-                    subtitle_seq=subtitle_seq,
-                    audio_seq=audio_seq,
-                    spoken_text=spoken_text,
-                    pending_audio=pending_audio,
-                    audio_offset_ms=audio_offset_ms,
-                )
+                if chunk.ttft_ms is not None and self._ttft_callback is not None:
+                    try:
+                        result = self._ttft_callback(chunk.ttft_ms)
+                        if asyncio.iscoroutine(result):
+                            await result
+                    except Exception:
+                        LOGGER.exception("LLM TTFT metrics callback failed")
+                await publish_output(parser.feed(chunk.text))
 
             if not cancel_event.is_set():
-                output = parser.finish()
-                subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms, current_emotion = await self._consume_output(
-                    utterance_id,
-                    output,
-                    splitter=splitter,
-                    cancel_event=cancel_event,
-                    emotion=current_emotion,
-                    subtitle_seq=subtitle_seq,
-                    audio_seq=audio_seq,
-                    spoken_text=spoken_text,
-                    pending_audio=pending_audio,
-                    audio_offset_ms=audio_offset_ms,
-                    final=True,
-                )
-                if pending_audio is not None:
-                    await self._send_audio(
-                        utterance_id, audio_seq, pending_audio, final=True, cancel_event=cancel_event
-                    )
+                await publish_output(parser.finish(), final=True)
+                await publish_segments(splitter.flush())
                 if spoken_text:
                     await self._send_message(
                         "subtitle_delta",
@@ -233,80 +352,139 @@ class AudioPipeline:
                         },
                         cancel_event=cancel_event,
                     )
-        except _TTSFailure:
+        except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
             if not cancel_event.is_set():
-                await self.interrupt(reason="llm_error", utterance_id=utterance_id)
-            raise
+                await queue.put(_ProducerFailure(error))
         finally:
-            self._end(utterance_id)
+            if not cancel_event.is_set():
+                await queue.put(_PRODUCER_DONE)
 
-    async def _consume_output(
+    async def _consume_llm_queue(
         self,
         utterance_id: str,
-        output: ParserOutput,
-        *,
-        splitter: SentenceSplitter,
+        queue: asyncio.Queue[_PipelineItem],
         cancel_event: asyncio.Event,
-        emotion: Emotion,
-        subtitle_seq: int,
-        audio_seq: int,
-        spoken_text: str,
-        pending_audio: AudioChunk | None,
-        audio_offset_ms: float,
-        final: bool = False,
-    ) -> tuple[int, int, str, AudioChunk | None, float, Emotion]:
-        for part in output.parts:
-            if cancel_event.is_set():
+    ) -> None:
+        ready_items: deque[_PipelineItem] = deque()
+        audio_state = _AudioState()
+
+        while not cancel_event.is_set():
+            item = ready_items.popleft() if ready_items else await queue.get()
+            if isinstance(item, _ProducerDone):
                 break
-            if isinstance(part, CtrlEvent):
-                buffered_segments = splitter.flush()
-                subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms = await self._speak_segments(
-                    utterance_id,
-                    buffered_segments,
-                    cancel_event=cancel_event,
-                    emotion=emotion,
-                    subtitle_seq=subtitle_seq,
-                    audio_seq=audio_seq,
-                    spoken_text=spoken_text,
-                    pending_audio=pending_audio,
-                    audio_offset_ms=audio_offset_ms,
-                )
-                splitter.reset()
-                if cancel_event.is_set():
-                    break
+            if isinstance(item, _ProducerFailure):
+                raise item.error
+            if isinstance(item, _CtrlItem):
                 await self._send_ctrl(
-                    utterance_id, part.emotion, part.motion, part.ui, cancel_event=cancel_event
+                    utterance_id,
+                    item.event.emotion,
+                    item.event.motion,
+                    item.event.ui,
+                    cancel_event=cancel_event,
                 )
-                emotion = part.emotion
                 continue
-            segments = splitter.feed(part, final=final)
-            subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms = await self._speak_segments(
+
+            request_started = time.perf_counter()
+            measured_ttfb = False
+            try:
+                async for chunk in self._tts.synthesize_stream(
+                    self._text_group(item, queue, ready_items, cancel_event),
+                    emotion=item.emotion,
+                    cancel_event=cancel_event,
+                ):
+                    if cancel_event.is_set():
+                        break
+                    if not chunk.pcm:
+                        continue
+                    if not measured_ttfb:
+                        measured_ttfb = True
+                        if self._ttfb_callback is not None:
+                            try:
+                                result = self._ttfb_callback(
+                                    round((time.perf_counter() - request_started) * 1000)
+                                )
+                                if asyncio.iscoroutine(result):
+                                    await result
+                            except Exception:
+                                LOGGER.exception("TTS TTFB metrics callback failed")
+                    await self._hold_audio_chunk(
+                        utterance_id,
+                        chunk,
+                        audio_state,
+                        cancel_event=cancel_event,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if not cancel_event.is_set():
+                    await self.interrupt(reason="tts_error", utterance_id=utterance_id)
+                raise _TTSFailure("Text-to-speech failed") from error
+
+        if audio_state.pending is not None and not cancel_event.is_set():
+            await self._send_audio(
                 utterance_id,
-                segments,
+                audio_state.sequence,
+                audio_state.pending,
+                final=True,
                 cancel_event=cancel_event,
-                emotion=emotion,
-                subtitle_seq=subtitle_seq,
-                audio_seq=audio_seq,
-                spoken_text=spoken_text,
-                pending_audio=pending_audio,
-                audio_offset_ms=audio_offset_ms,
             )
-        if final and not cancel_event.is_set():
-            segments = splitter.feed("", final=True)
-            subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms = await self._speak_segments(
+
+    async def _text_group(
+        self,
+        first: _TextItem,
+        queue: asyncio.Queue[_PipelineItem],
+        ready_items: deque[_PipelineItem],
+        cancel_event: asyncio.Event,
+    ) -> AsyncIterator[str]:
+        yield first.text
+        while not cancel_event.is_set():
+            item = await queue.get()
+            if isinstance(item, _TextItem) and item.emotion == first.emotion:
+                yield item.text
+            else:
+                ready_items.append(item)
+                return
+
+    async def _hold_audio_chunk(
+        self,
+        utterance_id: str,
+        chunk: AudioChunk,
+        state: _AudioState,
+        *,
+        cancel_event: asyncio.Event,
+    ) -> None:
+        if cancel_event.is_set():
+            return
+        chunk = replace(
+            chunk,
+            timestamps=tuple(
+                replace(
+                    timestamp,
+                    start_ms=round(timestamp.start_ms + state.offset_ms),
+                    end_ms=round(timestamp.end_ms + state.offset_ms),
+                )
+                for timestamp in chunk.timestamps
+            ),
+        )
+        if state.pending is not None:
+            await self._send_audio(
                 utterance_id,
-                segments,
+                state.sequence,
+                state.pending,
+                final=False,
                 cancel_event=cancel_event,
-                emotion=emotion,
-                subtitle_seq=subtitle_seq,
-                audio_seq=audio_seq,
-                spoken_text=spoken_text,
-                pending_audio=pending_audio,
-                audio_offset_ms=audio_offset_ms,
             )
-        return subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms, emotion
+            state.sequence += 1
+        state.pending = chunk
+        state.offset_ms += len(chunk.pcm) / 48
+
+    async def close(self) -> None:
+        if self._active_cancel is not None:
+            await self.interrupt(reason="session_stop")
+            await self._active_done.wait()
+        await self._tts.close()
 
     def _begin(self, utterance_id: str) -> asyncio.Event:
         if self._active_id is not None:
@@ -314,17 +492,35 @@ class AudioPipeline:
         cancel_event = asyncio.Event()
         self._active_id = utterance_id
         self._active_cancel = cancel_event
+        self._active_done.clear()
         return cancel_event
+
+    async def _begin_after_interrupt(self, utterance_id: str) -> asyncio.Event:
+        async with self._start_lock:
+            if (
+                self._active_id is not None
+                and self._active_cancel is not None
+                and self._active_cancel.is_set()
+            ):
+                await self._active_done.wait()
+            return self._begin(utterance_id)
 
     def _end(self, utterance_id: str) -> None:
         if self._active_id == utterance_id:
             self._active_id = None
             self._active_cancel = None
+            self._active_done.set()
 
     async def interrupt(self, *, reason: str, utterance_id: str | None = None) -> None:
         active_id = self._active_id
         if self._active_cancel is not None:
             self._active_cancel.set()
+        if self._active_queue is not None:
+            while True:
+                try:
+                    self._active_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
         interrupted_id = utterance_id or active_id
         async with self._emit_lock:
             await self._clear_audio_queue(interrupted_id)

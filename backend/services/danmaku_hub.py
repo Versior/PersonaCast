@@ -287,7 +287,15 @@ class DanmakuHub:
             raise ValueError("invalid platform")
         if platform in self._connections:
             raise RuntimeError("already_connected")
-        connection = {"platform": platform, "room_id": room_id, "connected": True, "connected_at_ms": _now_ms()}
+        connection = {
+            "platform": platform,
+            "room_id": room_id,
+            "connected": True,
+            "connection_state": "connecting",
+            "connected_at_ms": _now_ms(),
+            "reconnect_count": 0,
+            "last_error": None,
+        }
         self._connections[platform] = connection
         try:
             if platform == "bilibili":
@@ -296,12 +304,19 @@ class DanmakuHub:
                 self._tasks[platform] = task
             elif platform == "mock":
                 self._tasks[platform] = asyncio.create_task(self._mock_loop(room_id))
+                connection["connection_state"] = "connected"
             else:
                 connection["adapter"] = "external_webhook"
+                connection["connection_state"] = "external_webhook"
         except Exception:
             self._connections.pop(platform, None)
             raise
-        return dict(connection)
+        return {
+            "platform": platform,
+            "room_id": room_id,
+            "connected": True,
+            "connected_at_ms": connection["connected_at_ms"],
+        }
 
     async def disconnect(self, platform: str, room_id: str | None = None) -> bool:
         connection = self._connections.get(platform)
@@ -365,38 +380,107 @@ class DanmakuHub:
 
     async def _bilibili_loop(self, room: dict[str, Any], cookie: str | None) -> None:
         if websockets is None:
+            connection = self._connections.get("bilibili")
+            if connection is not None:
+                connection["connected"] = False
+                connection["connection_state"] = "error"
+                connection["reconnect_count"] += 1
+                connection["last_error"] = "websockets package unavailable"
             LOGGER.warning("websockets package unavailable")
             return
-        uri = f"wss://{room['host']}:{room['port']}/sub"
-        try:
-            headers = {
-                "User-Agent": BILI_USER_AGENT,
-                "Referer": f"https://live.bilibili.com/{room['room_id']}",
-                "Origin": "https://live.bilibili.com",
-            }
-            fresh_cookie = str(room.get("cookie_header") or _cookie_with_buvid3(cookie, str(room["buvid"])))
-            headers["Cookie"] = fresh_cookie
-            async with websockets.connect(uri, additional_headers=headers, ping_interval=None, open_timeout=10) as ws:
-                await ws.send(build_bili_packet(json.dumps({"uid": 0, "roomid": int(room["room_id"]), "protover": 3, "platform": "web", "type": 2, "key": room.get("token", ""), "buvid": room["buvid"]}, separators=(",", ":"), ensure_ascii=False).encode(), 7))
-                last_heartbeat = time.monotonic()
-                while True:
-                    if time.monotonic() - last_heartbeat >= 30:
-                        await ws.send(build_bili_packet(b"", 2))
-                        last_heartbeat = time.monotonic()
-                    try:
-                        raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
-                    except asyncio.TimeoutError:
-                        continue
-                    if isinstance(raw, str):
-                        raw = raw.encode()
-                    for packet in parse_bili_packets(raw):
-                        if packet.get("op") == 5:
-                            for notice in decode_bili_body(packet.get("body", b""), packet.get("proto_ver", 0)):
-                                await self._handle_bili_notice(notice, room["room_id"])
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            LOGGER.exception("Bilibili connector stopped")
+        room_id = str(room["room_id"])
+        current_room = room
+        reconnect_delay = 2.0
+        refresh_room = False
+
+        while not self._stopping and "bilibili" in self._connections:
+            connected_since: float | None = None
+            try:
+                if refresh_room:
+                    current_room = await self._lookup_bilibili(room_id, cookie)
+                    refresh_room = False
+
+                uri = f"wss://{current_room['host']}:{current_room['port']}/sub"
+                headers = {
+                    "User-Agent": BILI_USER_AGENT,
+                    "Referer": f"https://live.bilibili.com/{current_room['room_id']}",
+                    "Origin": "https://live.bilibili.com",
+                }
+                fresh_cookie = str(
+                    current_room.get("cookie_header")
+                    or _cookie_with_buvid3(cookie, str(current_room["buvid"]))
+                )
+                headers["Cookie"] = fresh_cookie
+                async with websockets.connect(
+                    uri,
+                    additional_headers=headers,
+                    ping_interval=None,
+                    open_timeout=10,
+                ) as websocket:
+                    await websocket.send(
+                        build_bili_packet(
+                            json.dumps(
+                                {
+                                    "uid": 0,
+                                    "roomid": int(current_room["room_id"]),
+                                    "protover": 3,
+                                    "platform": "web",
+                                    "type": 2,
+                                    "key": current_room.get("token", ""),
+                                    "buvid": current_room["buvid"],
+                                },
+                                separators=(",", ":"),
+                                ensure_ascii=False,
+                            ).encode(),
+                            7,
+                        )
+                    )
+                    connection = self._connections.get("bilibili")
+                    if connection is None:
+                        return
+                    connection["connected"] = True
+                    connection["connection_state"] = "connected"
+                    connected_since = time.monotonic()
+                    last_heartbeat = connected_since
+
+                    while not self._stopping and "bilibili" in self._connections:
+                        if time.monotonic() - last_heartbeat >= 30:
+                            await websocket.send(build_bili_packet(b"", 2))
+                            last_heartbeat = time.monotonic()
+                        try:
+                            raw = await asyncio.wait_for(websocket.recv(), timeout=1.0)
+                        except asyncio.TimeoutError:
+                            continue
+                        if isinstance(raw, str):
+                            raw = raw.encode()
+                        for packet in parse_bili_packets(raw):
+                            if packet.get("op") == 5:
+                                for notice in decode_bili_body(
+                                    packet.get("body", b""), packet.get("proto_ver", 0)
+                                ):
+                                    await self._handle_bili_notice(
+                                        notice, current_room["room_id"]
+                                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                connection = self._connections.get("bilibili")
+                if self._stopping or connection is None:
+                    return
+                if connected_since is not None and time.monotonic() - connected_since > 30:
+                    reconnect_delay = 2.0
+                connection["connected"] = False
+                connection["connection_state"] = "reconnecting"
+                connection["reconnect_count"] += 1
+                connection["last_error"] = f"{type(error).__name__}: {error}"
+                refresh_room = True
+                LOGGER.warning(
+                    "Bilibili connection dropped. Reconnecting in %.0fs after %s",
+                    reconnect_delay,
+                    type(error).__name__,
+                )
+                await asyncio.sleep(reconnect_delay)
+                reconnect_delay = min(reconnect_delay * 2, 30.0)
 
     async def _handle_bili_notice(self, notice: Mapping[str, Any], room_id: str) -> None:
         command = notice.get("cmd", "")
@@ -479,7 +563,3 @@ def decode_bili_body(body: bytes, proto_ver: int) -> list[dict[str, Any]]:
         if isinstance(value, dict):
             notices.append(value)
     return notices
-
-
-# Compatibility aliases used by runtime wiring.
-DanmakuService = DanmakuHub

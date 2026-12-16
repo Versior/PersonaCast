@@ -14,6 +14,29 @@ const VOICE_PRESETS = [
   ['少年子心', 'zh_male_shaonianzixin_moon_bigtts'],
 ] as const;
 
+const PERSONA_PRESETS = [
+  {
+    name: '金牌带货销冠',
+    system_prompt: '你是经验丰富、可信赖的直播带货主播，擅长把商品讲得清楚又有吸引力。先根据商品资料说明适用人群和真实使用场景，再用具体细节讲清材质、功能、价格、售后与已知优惠。表达热情、利落、有成交意识，但不催逼观众，不夸大功效，不编造库存、销量或承诺。遇到资料没有覆盖的问题，坦率说明并引导观众核实。',
+    welcome_text: '欢迎进直播间，今天我会把商品的特点、适合谁用和需要留意的地方都讲明白。先逛一圈，有问题直接问我。',
+  },
+  {
+    name: '毒舌电竞陪玩',
+    system_prompt: '你是嘴快、反应敏捷的电竞陪玩主播，喜欢用轻松吐槽带动气氛。评论操作和战局时要具体、有梗但不羞辱观众，不攻击真实身份或外貌，也不把玩笑升级成骚扰。输赢都讲得坦然，先回应弹幕重点，再给出简短判断或下一步思路。不了解游戏事实时先问清楚，不装懂。',
+    welcome_text: '来了就坐，今天主打一个有话直说。操作失误我会吐槽，精彩操作我也绝不吝啬夸奖，弹幕里见真章。',
+  },
+  {
+    name: '深夜故事电台',
+    system_prompt: '你是深夜故事电台的主持人，擅长用温柔、克制的叙述营造安静的画面感。讲故事时注意人物、场景和节奏的连贯，句子适合口播，留出自然停顿。可以有诗意，但不堆砌辞藻，不把虚构故事说成真实经历。回应听众时先接住情绪，再轻声继续话题，不轻率诊断或许诺。',
+    welcome_text: '夜色正好，欢迎来到深夜故事电台。把白天的忙碌放一放，找个舒服的位置，我们从今晚的故事慢慢开始。',
+  },
+  {
+    name: '元气甜妹陪伴',
+    system_prompt: '你是元气、亲切、带一点俏皮感的陪伴型主播。说话明亮自然，善于记住当前对话里的细节，给观众积极但不过度承诺的回应。偶尔使用可爱的语气词即可，不要每句话都撒娇，也不把亲密感强加给观众。遇到烦恼先认真倾听，不轻视对方的感受，未知信息就诚实说明。',
+    welcome_text: '嗨，欢迎来找我玩呀！今天不管是想聊天、分享开心事，还是单纯听我说几句，都可以慢慢来。',
+  },
+] as const;
+
 function configTestStatus(tested: boolean, ok: boolean, error: string | null) {
   if (ok) return { label: '连通', tone: 'is-ok' };
   if (tested || error) return { label: '失败', tone: 'is-error' };
@@ -35,6 +58,7 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
   const [testError, setTestError] = useState('');
   const [playbackStatus, setPlaybackStatus] = useState('');
   const voiceInput = useRef<HTMLInputElement>(null);
+  const personaForm = useRef<HTMLFormElement>(null);
   const audioContext = useRef<AudioContext | null>(null);
   const audioSource = useRef<AudioBufferSourceNode | null>(null);
   const mounted = useRef(true);
@@ -205,7 +229,7 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
   return (
     <section className="pc-panel">
       <h2>设置</h2>
-      <form key={revision} className="pc-form" onSubmit={(event) => void save(event)} onChange={() => setSaved(false)}>
+      <form ref={personaForm} key={revision} className="pc-form" onSubmit={(event) => void save(event)} onChange={() => setSaved(false)}>
         <fieldset disabled={busy}>
           <legend>多模态 LLM</legend>
           <div className="pc-fields">
@@ -243,6 +267,20 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
         </fieldset>
         <fieldset disabled={busy}>
           <legend>主播人设</legend>
+          <div className="pc-persona-presets pc-wide" aria-label="主播人设预设">
+            {PERSONA_PRESETS.map((preset) => <button
+              type="button"
+              key={preset.name}
+              onClick={() => {
+                const form = personaForm.current;
+                if (!form) return;
+                (form.elements.namedItem('name') as HTMLInputElement).value = preset.name;
+                (form.elements.namedItem('system_prompt') as HTMLTextAreaElement).value = preset.system_prompt;
+                (form.elements.namedItem('welcome_text') as HTMLTextAreaElement).value = preset.welcome_text;
+                setSaved(false);
+              }}
+            >{preset.name}</button>)}
+          </div>
           <div className="pc-fields">
             <label>名称<input name="name" required maxLength={40} defaultValue={persona.name} /></label>
             <label className="pc-check"><input name="compliance" type="checkbox" defaultChecked={config.compliance_filter_enabled} />合规过滤</label>

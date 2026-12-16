@@ -816,6 +816,27 @@ export interface DanmakuInjectData {
 
 export type DanmakuInjectResponse = ApiResponse<DanmakuInjectData>;
 
+export interface DanmakuWebhookEventInput {
+  user: string;
+  text: string;
+  event_type?: DanmakuEventType;
+  gift_name?: string;
+  gift_value?: number;
+  room_id?: string;
+  priority?: DanmakuPriority;
+}
+
+export interface DanmakuWebhookRequest {
+  events: DanmakuWebhookEventInput[];
+}
+
+export interface DanmakuWebhookData {
+  platform: DanmakuPlatform;
+  accepted: number;
+  dropped: number;
+  danmaku_ids: string[];
+}
+
 export type OperatorTakeoverRequest =
   | {
       action: "speak_text";

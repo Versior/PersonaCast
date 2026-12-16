@@ -3,17 +3,23 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import logging
 import math
 import os
 import struct
 import uuid
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Mapping
+from enum import Enum, auto
+from typing import Any
 
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed
+from websockets.protocol import State
 
 _WS_URL = "wss://openspeech.bytedance.com/api/v3/tts/bidirection"
 _AUDIO_CHUNK_BYTES = 1920
+_CANCEL_DRAIN_TIMEOUT_SEC = 0.5
 _EMOTION_MAP = {
     "neutral": ("neutral", None, 1.0),
     "happy": ("happy", "[happy]", 1.2),
@@ -24,6 +30,7 @@ _EMOTION_MAP = {
     "thinking": ("neutral", "[thinking]", 1.0),
     "whisper": ("neutral", "[whispering]", 0.8),
 }
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -50,6 +57,19 @@ class _ServerMessage:
     event_id: int | None
     payload: bytes
     error_code: int | None = None
+
+
+class _TextStreamEnd(Enum):
+    END = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class _TextStreamError:
+    error: Exception
+
+
+_TEXT_STREAM_END = _TextStreamEnd.END
+_TextStreamItem = str | _TextStreamEnd | _TextStreamError
 
 
 class _StyleRejected(RuntimeError):
@@ -131,15 +151,6 @@ def _timestamps(payload: Any) -> list[WordTimestamp]:
     ]
 
 
-def _rms(pcm: bytes) -> float:
-    sample_bytes = pcm[:len(pcm) - len(pcm) % 2]
-    count = len(sample_bytes) // 2
-    if count == 0:
-        return 0.0
-    squared_total = sum(sample[0] ** 2 for sample in struct.iter_unpack("<h", sample_bytes))
-    return round(math.sqrt(squared_total / count) / 32768.0, 3)
-
-
 def _audio_timestamps(
     words: list[WordTimestamp], start_ms: int, end_ms: int
 ) -> tuple[WordTimestamp, ...]:
@@ -150,14 +161,63 @@ def _audio_timestamps(
     )
 
 
+def _is_style_rejection(detail: str) -> bool:
+    normalized = detail.casefold()
+    return any(
+        marker in normalized
+        for marker in (
+            "emotion",
+            "style",
+            "unsupported tag",
+            "invalid tag",
+            "[happy]",
+            "[whispering]",
+            "情绪",
+            "风格",
+        )
+    )
+
+
 class VolcengineTTS:
     def __init__(self, config: Mapping[str, Any] | object, *, websocket_url: str = _WS_URL) -> None:
         self._config = config.get("tts", config) if isinstance(config, Mapping) else getattr(config, "tts", config)
         self._websocket_url = websocket_url
+        self._connection_lock = asyncio.Lock()
+        self._websocket: ClientConnection | None = None
+        self._connection_fingerprint: tuple[str, ...] | None = None
+        self._rejected_styles: set[tuple[tuple[str, ...], str]] = set()
+
+    async def update_config(self, config: Mapping[str, Any] | object) -> None:
+        updated_config = config.get("tts", config) if isinstance(config, Mapping) else getattr(config, "tts", config)
+        async with self._connection_lock:
+            previous_fingerprint = self._current_fingerprint()
+            self._config = updated_config
+            if previous_fingerprint != self._current_fingerprint():
+                await self._close_connection(send_finish=True)
+
+    async def close(self) -> None:
+        async with self._connection_lock:
+            await self._close_connection(send_finish=True)
 
     async def synthesize(
         self,
         text: str,
+        *,
+        emotion: str,
+        cancel_event: asyncio.Event,
+    ) -> AsyncIterator[AudioChunk]:
+        async def single_text() -> AsyncIterator[str]:
+            if text.strip():
+                yield text
+
+        async for chunk in self.synthesize_stream(
+            single_text(), emotion=emotion, cancel_event=cancel_event
+        ):
+            yield chunk
+
+    async def synthesize_stream(
+        self,
+        text_stream: AsyncIterator[str],
         *,
         emotion: str,
         cancel_event: asyncio.Event,
@@ -167,152 +227,595 @@ class VolcengineTTS:
         if emotion not in _EMOTION_MAP:
             emotion = "neutral"
         tts_emotion, style_tag, emotion_scale = _EMOTION_MAP[emotion]
-        for attempt in range(2):
-            request_text = f"{style_tag}{text}" if style_tag and attempt == 0 else text
-            try:
-                async for audio_chunk in self._synthesize_once(
-                    text,
-                    request_text=request_text,
-                    tts_emotion=tts_emotion,
-                    emotion_scale=emotion_scale,
-                    cancel_event=cancel_event,
-                ):
-                    yield audio_chunk
+        async with self._connection_lock:
+            settings = self._connection_settings()
+            fingerprint = self._current_fingerprint(settings)
+            if not await self._ensure_connection(settings, fingerprint, cancel_event):
                 return
-            except _StyleRejected:
-                if attempt == 0 and style_tag:
-                    continue
-                raise
+            websocket = self._websocket
+            if websocket is None:
+                raise RuntimeError("Volcengine TTS connection is unavailable")
 
-    async def _synthesize_once(
+            input_queue: asyncio.Queue[_TextStreamItem] = asyncio.Queue(maxsize=16)
+            source_finished = asyncio.Event()
+            feeder_task: asyncio.Task[None] | None = None
+            sender_task: asyncio.Task[None] | None = None
+            receive_task: asyncio.Task[Any] | None = None
+            cancel_task = asyncio.create_task(cancel_event.wait())
+            session_id: str | None = None
+            active_finish_sent: asyncio.Event | None = None
+            session_finished = False
+            preserve_connection = False
+            cancellation_requested = False
+            audio_started = False
+            pcm_buffer = bytearray()
+            words: list[WordTimestamp] = []
+            pending_pcm: bytes | None = None
+            audio_offset_ms = 0
+            chunk_seq = 0
+
+            try:
+                replay_texts: list[str] = []
+                retry_without_style = bool(
+                    style_tag and (fingerprint, style_tag) in self._rejected_styles
+                )
+                feeder_task = asyncio.create_task(
+                    self._feed_text_stream(text_stream, input_queue, source_finished, cancel_event)
+                )
+
+                while not session_finished and not cancel_event.is_set():
+                    if cancel_event.is_set():
+                        break
+                    session_id = str(uuid.uuid4())
+                    try:
+                        await websocket.send(
+                            _encode_event(
+                                100,
+                                session_id=session_id,
+                                payload=self._session_payload(
+                                    settings,
+                                    tts_emotion=tts_emotion,
+                                    emotion_scale=emotion_scale,
+                                ),
+                            )
+                        )
+                        session_start = await self._receive_expected_or_cancel(
+                            websocket, {150}, cancel_event
+                        )
+                    except ConnectionClosed:
+                        session_id = None
+                        active_finish_sent = None
+                        await self._close_connection(send_finish=False)
+                        if not await self._ensure_connection(settings, fingerprint, cancel_event):
+                            break
+                        websocket = self._websocket
+                        if websocket is None:
+                            raise RuntimeError("Volcengine TTS connection is unavailable")
+                        continue
+                    if session_start is None:
+                        break
+
+                    sent_texts: list[str] = []
+                    finish_sent = asyncio.Event()
+                    active_finish_sent = finish_sent
+                    style_marker_sent = asyncio.Event()
+                    use_style = bool(style_tag and not retry_without_style)
+                    sender_task = asyncio.create_task(
+                        self._send_text_requests(
+                            websocket,
+                            session_id,
+                            input_queue,
+                            replay_texts,
+                            sent_texts,
+                            source_finished,
+                            finish_sent,
+                            style_marker_sent,
+                            style_tag if use_style else None,
+                        )
+                    )
+                    receive_task = asyncio.create_task(websocket.recv())
+                    style_rejected = False
+                    retry_session = False
+
+                    try:
+                        while not session_finished and not cancel_event.is_set():
+                            wait_for: set[asyncio.Task[Any]] = {receive_task, cancel_task}
+                            if sender_task is not None and not sender_task.done():
+                                wait_for.add(sender_task)
+                            done, _ = await asyncio.wait(
+                                wait_for, return_when=asyncio.FIRST_COMPLETED
+                            )
+                            if cancel_task in done and cancel_task.result():
+                                cancellation_requested = True
+                                break
+                            if sender_task is not None and sender_task in done:
+                                sender_error = sender_task.exception()
+                                if sender_error is not None:
+                                    raise sender_error
+                                sender_task = None
+                            if receive_task not in done:
+                                continue
+
+                            frame = receive_task.result()
+                            receive_task = asyncio.create_task(websocket.recv())
+                            if not isinstance(frame, bytes):
+                                continue
+                            message = _decode_server_message(frame)
+                            if message.message_type == 0x0F or message.event_id in {51, 153}:
+                                try:
+                                    raise self._session_error(
+                                        message,
+                                        use_style=use_style,
+                                        style_marker_sent=style_marker_sent.is_set(),
+                                        audio_started=audio_started,
+                                    )
+                                except _StyleRejected:
+                                    style_rejected = True
+                                    break
+                            if message.event_id in {350, 351, 352}:
+                                if message.payload.startswith(b"{"):
+                                    response = json.loads(message.payload.decode("utf-8"))
+                                    words.extend(_timestamps(response.get("result", response)))
+                                elif message.event_id == 352:
+                                    audio_started = audio_started or bool(message.payload)
+                                    pcm_buffer.extend(message.payload)
+                            elif message.message_type == 0x0B:
+                                audio_started = audio_started or bool(message.payload)
+                                pcm_buffer.extend(message.payload)
+                            elif message.event_id == 152:
+                                session_finished = True
+
+                            if message.event_id == 352 or message.message_type == 0x0B:
+                                if message.payload:
+                                    while len(pcm_buffer) >= _AUDIO_CHUNK_BYTES:
+                                        pcm = bytes(pcm_buffer[:_AUDIO_CHUNK_BYTES])
+                                        del pcm_buffer[:_AUDIO_CHUNK_BYTES]
+                                        if pending_pcm is not None:
+                                            yield self._make_chunk(
+                                                pending_pcm,
+                                                chunk_seq,
+                                                words,
+                                                audio_offset_ms,
+                                                final=False,
+                                            )
+                                            chunk_seq += 1
+                                            audio_offset_ms += 40
+                                        pending_pcm = pcm
+                    except ConnectionClosed:
+                        if audio_started:
+                            raise
+                        await self._cancel_task(sender_task)
+                        sender_task = None
+                        await self._cancel_task(receive_task)
+                        receive_task = None
+                        replay_texts = sent_texts
+                        words.clear()
+                        await self._close_connection(send_finish=False)
+                        session_id = None
+                        active_finish_sent = None
+                        if cancel_event.is_set():
+                            cancellation_requested = True
+                        elif await self._ensure_connection(settings, fingerprint, cancel_event):
+                            websocket = self._websocket
+                            if websocket is None:
+                                raise RuntimeError("Volcengine TTS connection is unavailable")
+                            retry_session = True
+                        if not retry_session:
+                            break
+
+                    if retry_session:
+                        session_id = None
+                        active_finish_sent = None
+                        continue
+
+                    if cancellation_requested or cancel_event.is_set():
+                        break
+                    if style_rejected:
+                        await self._cancel_task(sender_task)
+                        sender_task = None
+                        await self._cancel_task(receive_task)
+                        receive_task = None
+                        if style_tag is not None:
+                            self._rejected_styles.add((fingerprint, style_tag))
+                        retry_without_style = True
+                        replay_texts = sent_texts
+                        words.clear()
+                        clean_session = await self._finish_and_drain_session(
+                            websocket, session_id, finish_sent.is_set()
+                        )
+                        session_id = None
+                        if not clean_session:
+                            await self._close_connection(send_finish=False)
+                            if not await self._ensure_connection(settings, fingerprint, cancel_event):
+                                break
+                            websocket = self._websocket
+                            if websocket is None:
+                                raise RuntimeError("Volcengine TTS connection is unavailable")
+                        active_finish_sent = None
+                        continue
+
+                    await self._cancel_task(sender_task)
+                    sender_task = None
+                    await self._cancel_task(receive_task)
+                    receive_task = None
+
+                if cancellation_requested or cancel_event.is_set():
+                    await self._cancel_task(feeder_task)
+                    feeder_task = None
+                    await self._cancel_task(sender_task)
+                    sender_task = None
+                    await self._cancel_task(receive_task)
+                    receive_task = None
+                    clean_session = (
+                        session_id is None
+                        or session_finished
+                        or await self._finish_and_drain_session(
+                            websocket,
+                            session_id,
+                            active_finish_sent.is_set()
+                            if active_finish_sent is not None
+                            else False,
+                        )
+                    )
+                    session_id = None
+                    active_finish_sent = None
+                    preserve_connection = clean_session
+                    return
+
+                if not session_finished:
+                    raise RuntimeError("Volcengine TTS session ended without FINISH_SESSION")
+                session_id = None
+                active_finish_sent = None
+                await self._cancel_task(feeder_task)
+                feeder_task = None
+                preserve_connection = True
+                if pcm_buffer:
+                    if pending_pcm is not None:
+                        yield self._make_chunk(
+                            pending_pcm,
+                            chunk_seq,
+                            words,
+                            audio_offset_ms,
+                            final=False,
+                        )
+                        chunk_seq += 1
+                        audio_offset_ms += 40
+                    pending_pcm = bytes(pcm_buffer)
+                if pending_pcm is not None:
+                    yield self._make_chunk(
+                        pending_pcm,
+                        chunk_seq,
+                        words,
+                        audio_offset_ms,
+                        final=True,
+                    )
+            except asyncio.CancelledError:
+                cancellation_requested = True
+                raise
+            finally:
+                cancel_task.cancel()
+                await asyncio.gather(cancel_task, return_exceptions=True)
+                await self._cancel_task(feeder_task)
+                await self._cancel_task(sender_task)
+                await self._cancel_task(receive_task)
+                if session_id is not None and (cancel_event.is_set() or cancellation_requested):
+                    clean_session = await self._finish_and_drain_session(
+                        websocket,
+                        session_id,
+                        active_finish_sent.is_set() if active_finish_sent is not None else False,
+                    )
+                    preserve_connection = preserve_connection or clean_session
+                if not preserve_connection:
+                    await self._close_connection(send_finish=False)
+
+    async def _feed_text_stream(
         self,
-        text: str,
-        *,
-        request_text: str,
-        tts_emotion: str,
-        emotion_scale: float,
+        text_stream: AsyncIterator[str],
+        input_queue: asyncio.Queue[_TextStreamItem],
+        source_finished: asyncio.Event,
         cancel_event: asyncio.Event,
-    ) -> AsyncIterator[AudioChunk]:
-        app_id = _read_config(self._config, "app_id", "VOLCENGINE_TTS_APP_ID")
-        access_token = _read_config(self._config, "access_token", "VOLCENGINE_TTS_ACCESS_TOKEN")
-        resource_id = _read_config(self._config, "resource_id", "VOLCENGINE_TTS_RESOURCE_ID")
-        voice_type = _read_config(self._config, "voice_type", "VOLCENGINE_TTS_VOICE_TYPE")
-        cluster = _read_config(self._config, "cluster", "VOLCENGINE_TTS_CLUSTER")
-        headers = {
-            "X-Api-App-Key": app_id,
-            "X-Api-Access-Key": access_token,
-            "X-Api-Resource-Id": resource_id,
-            "X-Api-Connect-Id": str(uuid.uuid4()),
+    ) -> None:
+        try:
+            async for text in text_stream:
+                if cancel_event.is_set():
+                    return
+                if text.strip():
+                    await input_queue.put(text)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if not cancel_event.is_set():
+                await input_queue.put(_TextStreamError(error))
+        finally:
+            source_finished.set()
+            if not cancel_event.is_set():
+                await input_queue.put(_TEXT_STREAM_END)
+
+    async def _send_text_requests(
+        self,
+        websocket: ClientConnection,
+        session_id: str,
+        input_queue: asyncio.Queue[_TextStreamItem],
+        replay_texts: list[str],
+        sent_texts: list[str],
+        source_finished: asyncio.Event,
+        finish_sent: asyncio.Event,
+        style_marker_sent: asyncio.Event,
+        style_tag: str | None,
+    ) -> None:
+        for index, text in enumerate(replay_texts):
+            request_text = f"{style_tag}{text}" if style_tag is not None and index == 0 else text
+            sent_texts.append(text)
+            if style_tag is not None and index == 0:
+                style_marker_sent.set()
+            await websocket.send(
+                _encode_event(
+                    200,
+                    session_id=session_id,
+                    payload=self._request_payload(request_text),
+                )
+            )
+
+        if source_finished.is_set() and input_queue.empty():
+            await self._finish_session(websocket, session_id, finish_sent)
+            return
+
+        while True:
+            item = await input_queue.get()
+            if isinstance(item, _TextStreamEnd):
+                await self._finish_session(websocket, session_id, finish_sent)
+                return
+            if isinstance(item, _TextStreamError):
+                raise item.error
+            request_text = f"{style_tag}{item}" if style_tag is not None and not sent_texts else item
+            is_styled_request = style_tag is not None and not sent_texts
+            sent_texts.append(item)
+            if is_styled_request:
+                style_marker_sent.set()
+            await websocket.send(
+                _encode_event(
+                    200,
+                    session_id=session_id,
+                    payload=self._request_payload(request_text),
+                )
+            )
+
+    @staticmethod
+    async def _finish_session(
+        websocket: ClientConnection,
+        session_id: str,
+        finish_sent: asyncio.Event,
+    ) -> None:
+        finish_sent.set()
+        await websocket.send(_encode_event(102, session_id=session_id))
+
+    @staticmethod
+    def _request_payload(text: str) -> dict[str, Any]:
+        return {
+            "reqid": str(uuid.uuid4()),
+            "text": text,
+            "text_type": "plain",
+            "operation": "submit",
+            "with_timestamp": "word",
         }
-        session_payload = {
-            "app": {"appid": app_id, "token": access_token, "cluster": cluster},
+
+    @staticmethod
+    def _session_error(
+        message: _ServerMessage,
+        *,
+        use_style: bool,
+        style_marker_sent: bool,
+        audio_started: bool,
+    ) -> RuntimeError:
+        detail = message.payload.decode("utf-8", errors="replace")
+        if (
+            use_style
+            and style_marker_sent
+            and not audio_started
+            and _is_style_rejection(detail)
+        ):
+            return _StyleRejected(detail)
+        if message.message_type == 0x0F:
+            return RuntimeError(
+                f"Volcengine TTS server error {message.error_code}: {detail}"
+            )
+        return RuntimeError(f"Volcengine TTS session failed: {detail}")
+
+    @staticmethod
+    def _session_payload(
+        settings: Mapping[str, Any], *, tts_emotion: str, emotion_scale: float
+    ) -> dict[str, Any]:
+        return {
+            "app": {
+                "appid": settings["app_id"],
+                "token": settings["access_token"],
+                "cluster": settings["cluster"],
+            },
             "user": {"uid": "personacast"},
             "audio": {
-                "voice_type": voice_type,
+                "voice_type": settings["voice_type"],
                 "encoding": "pcm",
                 "sample_rate": 24000,
-                "speed_ratio": _config_number(self._config, "speed_ratio", 1.0),
-                "loudness_ratio": _config_number(self._config, "loudness_ratio", 1.0),
+                "speed_ratio": settings["speed_ratio"],
+                "loudness_ratio": settings["loudness_ratio"],
                 "emotion": tts_emotion,
                 "emotion_scale": emotion_scale,
                 "with_timestamp": "word",
                 "enable_timestamp": True,
             },
         }
-        request_payload = {
-            "reqid": str(uuid.uuid4()),
-            "text": request_text,
-            "text_type": "plain",
-            "operation": "submit",
-            "with_timestamp": "word",
+
+    def _connection_settings(self) -> dict[str, Any]:
+        app_id = _read_config(self._config, "app_id", "VOLCENGINE_TTS_APP_ID")
+        access_token = _read_config(self._config, "access_token", "VOLCENGINE_TTS_ACCESS_TOKEN")
+        resource_id = _read_config(self._config, "resource_id", "VOLCENGINE_TTS_RESOURCE_ID")
+        voice_type = _read_config(self._config, "voice_type", "VOLCENGINE_TTS_VOICE_TYPE")
+        cluster = _read_config(self._config, "cluster", "VOLCENGINE_TTS_CLUSTER")
+        return {
+            "app_id": app_id,
+            "access_token": access_token,
+            "resource_id": resource_id,
+            "voice_type": voice_type,
+            "cluster": cluster,
+            "speed_ratio": _config_number(self._config, "speed_ratio", 1.0),
+            "loudness_ratio": _config_number(self._config, "loudness_ratio", 1.0),
         }
-        session_id = str(uuid.uuid4())
-        pcm_buffer = bytearray()
-        words: list[WordTimestamp] = []
-        pending_pcm: bytes | None = None
-        audio_offset_ms = 0
-        chunk_seq = 0
 
-        async with connect(
+    def _current_fingerprint(
+        self, settings: Mapping[str, Any] | None = None
+    ) -> tuple[str, ...]:
+        current = settings or self._connection_settings()
+        return (
             self._websocket_url,
-            additional_headers=headers,
-            open_timeout=10,
-            ping_interval=20,
-            ping_timeout=20,
-            max_size=None,
-        ) as websocket:
+            str(current["app_id"]),
+            str(current["access_token"]),
+            str(current["resource_id"]),
+            str(current["cluster"]),
+            str(current["voice_type"]),
+            str(current["speed_ratio"]),
+            str(current["loudness_ratio"]),
+            "24000",
+        )
+
+    async def _ensure_connection(
+        self,
+        settings: Mapping[str, Any],
+        fingerprint: tuple[str, ...],
+        cancel_event: asyncio.Event,
+    ) -> bool:
+        websocket = self._websocket
+        if websocket is not None:
+            if self._connection_fingerprint == fingerprint and websocket.state is State.OPEN:
+                return not cancel_event.is_set()
+            await self._close_connection(send_finish=websocket.state is State.OPEN)
+        if cancel_event.is_set():
+            return False
+
+        headers = {
+            "X-Api-App-Key": settings["app_id"],
+            "X-Api-Access-Key": settings["access_token"],
+            "X-Api-Resource-Id": settings["resource_id"],
+            "X-Api-Connect-Id": str(uuid.uuid4()),
+        }
+        connection_task = asyncio.create_task(
+            connect(
+                self._websocket_url,
+                additional_headers=headers,
+                open_timeout=10,
+                ping_interval=20,
+                ping_timeout=20,
+                close_timeout=0.25,
+                max_size=None,
+            )
+        )
+        cancel_task = asyncio.create_task(cancel_event.wait())
+        done, _ = await asyncio.wait(
+            (connection_task, cancel_task), return_when=asyncio.FIRST_COMPLETED
+        )
+        if cancel_task in done and cancel_task.result():
+            connection_task.cancel()
+            result = await asyncio.gather(connection_task, return_exceptions=True)
+            if result and isinstance(result[0], ClientConnection):
+                await self._close_websocket(result[0])
+            cancel_task.cancel()
+            await asyncio.gather(cancel_task, return_exceptions=True)
+            return False
+        cancel_task.cancel()
+        await asyncio.gather(cancel_task, return_exceptions=True)
+        websocket = connection_task.result()
+        self._websocket = websocket
+        try:
             await websocket.send(_encode_event(1))
-            await self._receive_expected(websocket, {50})
-            await websocket.send(_encode_event(100, session_id=session_id, payload=session_payload))
-            await self._receive_expected(websocket, {150})
-            await websocket.send(_encode_event(200, session_id=session_id, payload=request_payload))
+            acknowledgement = await self._receive_expected_or_cancel(
+                websocket, {50}, cancel_event
+            )
+            if acknowledgement is None:
+                await self._close_connection(send_finish=False)
+                return False
+            self._connection_fingerprint = fingerprint
+            return True
+        except BaseException:
+            await self._close_connection(send_finish=False)
+            raise
 
-            receive_task = asyncio.create_task(websocket.recv())
-            cancel_task = asyncio.create_task(cancel_event.wait())
-            session_finished = False
-            cancelled = False
+    async def _receive_expected_or_cancel(
+        self,
+        websocket: ClientConnection,
+        expected_events: set[int],
+        cancel_event: asyncio.Event,
+    ) -> _ServerMessage | None:
+        receive_task = asyncio.create_task(self._receive_expected(websocket, expected_events))
+        cancel_task = asyncio.create_task(cancel_event.wait())
+        done, _ = await asyncio.wait(
+            (receive_task, cancel_task), return_when=asyncio.FIRST_COMPLETED
+        )
+        if cancel_task in done and cancel_task.result():
+            receive_task.cancel()
+            await asyncio.gather(receive_task, return_exceptions=True)
+            cancel_task.cancel()
+            await asyncio.gather(cancel_task, return_exceptions=True)
+            return None
+        cancel_task.cancel()
+        await asyncio.gather(cancel_task, return_exceptions=True)
+        return receive_task.result()
+
+    async def _close_connection(self, *, send_finish: bool) -> None:
+        websocket = self._websocket
+        self._websocket = None
+        self._connection_fingerprint = None
+        if websocket is None:
+            return
+        if send_finish and websocket.state is State.OPEN:
             try:
-                while not session_finished:
-                    done, _ = await asyncio.wait((receive_task, cancel_task), return_when=asyncio.FIRST_COMPLETED)
-                    if cancel_task in done and cancel_task.result():
-                        cancelled = True
-                        break
+                async with asyncio.timeout(_CANCEL_DRAIN_TIMEOUT_SEC):
+                    await websocket.send(_encode_event(2))
+                    await self._receive_expected(websocket, {52})
+            except Exception:
+                LOGGER.debug("Volcengine TTS connection finish did not complete cleanly", exc_info=True)
+        await self._close_websocket(websocket)
 
-                    frame = receive_task.result()
-                    receive_task = asyncio.create_task(websocket.recv())
+    @staticmethod
+    async def _close_websocket(websocket: ClientConnection) -> None:
+        try:
+            await asyncio.wait_for(websocket.close(), timeout=0.5)
+        except Exception:
+            LOGGER.debug("Volcengine TTS WebSocket close did not complete cleanly", exc_info=True)
+
+    async def _finish_and_drain_session(
+        self,
+        websocket: ClientConnection,
+        session_id: str,
+        finish_sent: bool,
+    ) -> bool:
+        if websocket.state is not State.OPEN:
+            return False
+        try:
+            async with asyncio.timeout(_CANCEL_DRAIN_TIMEOUT_SEC):
+                if not finish_sent:
+                    await websocket.send(_encode_event(102, session_id=session_id))
+                while True:
+                    frame = await websocket.recv()
                     if not isinstance(frame, bytes):
                         continue
                     message = _decode_server_message(frame)
-                    if message.message_type == 0x0F:
-                        detail = message.payload.decode("utf-8", errors="replace")
-                        raise RuntimeError(f"Volcengine TTS server error {message.error_code}: {detail}")
-                    if message.event_id in {51, 153}:
-                        detail = message.payload.decode("utf-8", errors="replace")
-                        if any(marker in detail.lower() for marker in ("emotion", "style")) or "情绪" in detail or "风格" in detail:
-                            raise _StyleRejected(f"Volcengine TTS rejected style tag: {detail}")
-                        raise RuntimeError(f"Volcengine TTS session failed: {detail}")
-                    if message.event_id in {350, 351, 352}:
-                        if message.payload.startswith(b"{"):
-                            response = json.loads(message.payload.decode("utf-8"))
-                            words.extend(_timestamps(response.get("result", response)))
-                        elif message.event_id == 352:
-                            pcm_buffer.extend(message.payload)
-                    elif message.message_type == 0x0B:
-                        pcm_buffer.extend(message.payload)
-                    elif message.event_id == 152:
-                        session_finished = True
-
-                    while len(pcm_buffer) >= _AUDIO_CHUNK_BYTES:
-                        pcm = bytes(pcm_buffer[:_AUDIO_CHUNK_BYTES])
-                        del pcm_buffer[:_AUDIO_CHUNK_BYTES]
-                        if pending_pcm is not None:
-                            yield self._make_chunk(pending_pcm, chunk_seq, words, audio_offset_ms, final=False)
-                            chunk_seq += 1
-                            audio_offset_ms += 40
-                        pending_pcm = pcm
-            finally:
-                cancel_task.cancel()
-                receive_task.cancel()
-                await asyncio.gather(cancel_task, receive_task, return_exceptions=True)
-
-            if cancelled:
-                await websocket.send(_encode_event(102, session_id=session_id))
-                await self._receive_expected(websocket, {152})
-            await websocket.send(_encode_event(2))
-            await self._receive_expected(websocket, {52})
-            if cancelled:
-                return
-            if pcm_buffer:
-                if pending_pcm is not None:
-                    yield self._make_chunk(pending_pcm, chunk_seq, words, audio_offset_ms, final=False)
-                    chunk_seq += 1
-                    audio_offset_ms += 40
-                pending_pcm = bytes(pcm_buffer)
-            if pending_pcm is not None:
-                yield self._make_chunk(pending_pcm, chunk_seq, words, audio_offset_ms, final=True)
+                    if message.event_id == 152:
+                        return True
+                    if message.message_type == 0x0F or message.event_id in {51, 153}:
+                        return False
+        except Exception:
+            return False
 
     @staticmethod
-    async def _receive_expected(websocket: Any, expected_events: set[int]) -> _ServerMessage:
+    async def _cancel_task(task: asyncio.Task[Any] | None) -> None:
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    @staticmethod
+    async def _receive_expected(
+        websocket: ClientConnection, expected_events: set[int]
+    ) -> _ServerMessage:
         while True:
             frame = await websocket.recv()
             if not isinstance(frame, bytes):
@@ -320,7 +823,9 @@ class VolcengineTTS:
             message = _decode_server_message(frame)
             if message.message_type == 0x0F:
                 detail = message.payload.decode("utf-8", errors="replace")
-                raise RuntimeError(f"Volcengine TTS connection error {message.error_code}: {detail}")
+                raise RuntimeError(
+                    f"Volcengine TTS connection error {message.error_code}: {detail}"
+                )
             if message.event_id in expected_events:
                 return message
             if message.event_id in {51, 153}:
@@ -372,4 +877,3 @@ class VolcengineTTS:
             openness=openness,
             is_final=final,
         )
-

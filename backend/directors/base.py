@@ -105,6 +105,17 @@ class BaseDirector(ABC):
         if self.runtime.audio_pipeline is not None:
             await self.runtime.audio_pipeline.speak_llm(system_prompt=system_prompt, user_text=user_text, images=images, audio=audio)
 
+    def build_system_prompt(self, scene_rules: str = "") -> str:
+        persona = self.runtime._runtime_config.get("persona", {})
+        parts = [
+            f"主播身份：{persona.get('name', '')}",
+            f"人设设定：{persona.get('system_prompt', '')}",
+        ]
+        if scene_rules.strip():
+            parts.append(scene_rules.strip())
+        parts.append(SYSTEM_PROMPT_CONSTRAINT)
+        return "\n".join(parts)
+
     def viewer_context(self, user: str) -> str:
         return str(self.runtime.viewer_memory.prompt_context(user))
 

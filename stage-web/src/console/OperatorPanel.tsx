@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '@/lib/api';
 import { encodeBase64 } from '@/lib/base64';
@@ -22,6 +22,47 @@ interface OperatorPanelProps {
 
 const OUTPUT_SAMPLE_RATE = 16_000;
 const PCM_CHUNK_SAMPLES = 640;
+interface QuickPhrase {
+  id: string;
+  label: string;
+  text: string;
+  emotion: Emotion;
+  motion: Motion;
+  ui?: UI;
+  custom?: boolean;
+}
+
+const QUICK_PHRASES = [
+  { id: 'welcome-new-fans', label: '欢迎新粉', text: '欢迎刚进来的新朋友，来啦就先坐一会儿，一起看看今天的内容。', emotion: 'happy', motion: 'wave' },
+  { id: 'product-link', label: '321上链接', text: '大家准备好了吗？三、二、一，上链接！有需要的朋友可以点开看看详情。', emotion: 'excited', motion: 'point_card', ui: 'highlight_price' },
+  { id: 'thank-gift', label: '感谢打赏', text: '谢谢这位朋友的支持和打赏，心意我收到啦，真的非常感谢。', emotion: 'happy', motion: 'nod' },
+  { id: 'follow-reminder', label: '提醒点关注', text: '如果觉得今天的分享有帮助，记得点一下关注，下次开播就不容易错过啦。', emotion: 'happy', motion: 'talk' },
+  { id: 'read-danmaku', label: '稍等看弹幕', text: '稍等我看一下弹幕，刚才的问题我记下了，马上就来回答。', emotion: 'thinking', motion: 'listen' },
+  { id: 'stream-ending', label: '下播预告', text: '今天的直播快要结束啦，感谢大家陪伴，我们下次开播再见。', emotion: 'happy', motion: 'wave' },
+] satisfies readonly QuickPhrase[];
+const CUSTOM_PHRASES_KEY = 'personacast.' + 'quick_phrases.v1';
+
+function isQuickPhrase(value: unknown): value is QuickPhrase {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const phrase = value as Record<string, unknown>;
+  return typeof phrase.id === 'string' && phrase.id.length <= 100
+    && typeof phrase.label === 'string' && phrase.label.trim().length > 0 && phrase.label.length <= 40
+    && typeof phrase.text === 'string' && phrase.text.trim().length > 0 && phrase.text.length <= 200
+    && typeof phrase.emotion === 'string' && EMOTIONS.includes(phrase.emotion as Emotion)
+    && typeof phrase.motion === 'string' && MOTIONS.includes(phrase.motion as Motion)
+    && (phrase.ui === undefined || (typeof phrase.ui === 'string' && UIS.includes(phrase.ui as UI)))
+    && phrase.custom === true;
+}
+
+function readCustomPhrases(): QuickPhrase[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(CUSTOM_PHRASES_KEY) ?? '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isQuickPhrase).slice(0, 30);
+  } catch {
+    return [];
+  }
+}
 
 export function OperatorPanel({
   takeover,
@@ -38,6 +79,13 @@ export function OperatorPanel({
   const [mic, setMic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [meterLevel, setMeterLevel] = useState(0);
+  const [meterPeak, setMeterPeak] = useState(0);
+  const [customPhrases, setCustomPhrases] = useState<QuickPhrase[]>(readCustomPhrases);
+  const [newPhraseLabel, setNewPhraseLabel] = useState('');
+  const [newPhraseText, setNewPhraseText] = useState('');
+  const [newPhraseEmotion, setNewPhraseEmotion] = useState<Emotion>('neutral');
+  const [newPhraseMotion, setNewPhraseMotion] = useState<Motion>('talk');
   const recorder = useRef<{ close: () => void; finish: () => void } | null>(null);
 
   useEffect(() => () => recorder.current?.close(), []);
@@ -64,7 +112,7 @@ export function OperatorPanel({
     onChanged();
   }
 
-  async function action(run: () => Promise<void>) {
+  const action = useCallback(async (run: () => Promise<void>) => {
     setBusy(true);
     setError('');
     try {
@@ -74,7 +122,71 @@ export function OperatorPanel({
     } finally {
       setBusy(false);
     }
+  }, []);
+
+  const interrupt = useCallback(async () => {
+    await api.operatorInterrupt({ reason: 'operator_manual', play_filler: true });
+    onChanged();
+  }, [onChanged]);
+
+  function speakPhrase(phrase: QuickPhrase) {
+    if (!sessionActive || busy || takeover.action === 'mic') return;
+    void action(async () => {
+      await operate({
+        action: 'speak_text',
+        text: phrase.text,
+        emotion: phrase.emotion,
+        motion: phrase.motion,
+        ui: phrase.ui ?? 'none',
+        interrupt: priority === 'P0',
+      });
+    });
   }
+
+  function addCustomPhrase() {
+    const label = newPhraseLabel.trim();
+    const phraseText = newPhraseText.trim();
+    if (!label || label.length > 40 || !phraseText || phraseText.length > 200 || customPhrases.length >= 30) return;
+    const phrase: QuickPhrase = {
+      id: crypto.randomUUID(),
+      label,
+      text: phraseText,
+      emotion: newPhraseEmotion,
+      motion: newPhraseMotion,
+      custom: true,
+    };
+    const next = [...customPhrases, phrase];
+    try {
+      localStorage.setItem(CUSTOM_PHRASES_KEY, JSON.stringify(next));
+    } catch (cause) {
+      setError(String(cause));
+      return;
+    }
+    setCustomPhrases(next);
+    setNewPhraseLabel('');
+    setNewPhraseText('');
+  }
+
+  function removeCustomPhrase(index: number) {
+    const next = customPhrases.filter((_, phraseIndex) => phraseIndex !== index);
+    try {
+      localStorage.setItem(CUSTOM_PHRASES_KEY, JSON.stringify(next));
+      setCustomPhrases(next);
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.key.toLowerCase() !== 'x') return;
+      if (!sessionActive || busy || event.repeat) return;
+      event.preventDefault();
+      void action(interrupt);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [action, busy, interrupt, sessionActive]);
 
   function speak(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -118,6 +230,25 @@ export function OperatorPanel({
       });
 
       const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const waveform = new Float32Array(analyser.fftSize);
+      let animationFrame = 0;
+      let smoothedLevel = 0;
+      let peakLevel = 0;
+      const updateMeter = () => {
+        analyser.getFloatTimeDomainData(waveform);
+        let squareSum = 0;
+        for (const sample of waveform) squareSum += sample * sample;
+        const rms = Math.sqrt(squareSum / waveform.length);
+        smoothedLevel += (rms - smoothedLevel) * 0.22;
+        const level = Math.min(1, smoothedLevel * 4);
+        peakLevel = Math.max(level, peakLevel * 0.985);
+        setMeterLevel(level);
+        setMeterPeak(peakLevel);
+        animationFrame = requestAnimationFrame(updateMeter);
+      };
       const processor = context.createScriptProcessor(1024, 1, 1);
       const silentOutput = context.createGain();
       silentOutput.gain.value = 0;
@@ -178,9 +309,7 @@ export function OperatorPanel({
         sourcePosition -= consumedSamples;
       };
 
-      await operate({ action: 'mic_start', interrupt: priority === 'P0' });
-
-      processor.onaudioprocess = (event) => {
+      const processAudio = (event: AudioProcessingEvent) => {
         if (stopped) return;
         appendResampledAudio(event.inputBuffer.getChannelData(0));
 
@@ -220,14 +349,23 @@ export function OperatorPanel({
         close: () => {
           processor.onaudioprocess = null;
           source.disconnect();
+          cancelAnimationFrame(animationFrame);
+          analyser.disconnect();
           processor.disconnect();
           silentOutput.disconnect();
           stream?.getTracks().forEach((track) => track.stop());
+          setMeterLevel(0);
+          setMeterPeak(0);
           void context.close().catch((cause: unknown) => setError(String(cause)));
         },
       };
+      animationFrame = requestAnimationFrame(updateMeter);
+      await operate({ action: 'mic_start', interrupt: priority === 'P0' });
+      processor.onaudioprocess = processAudio;
       setMic(true);
     } catch (cause) {
+      recorder.current?.close();
+      recorder.current = null;
       stream?.getTracks().forEach((track) => track.stop());
       await context.close();
       throw cause;
@@ -241,6 +379,7 @@ export function OperatorPanel({
       : takeover.active
         ? 'AI 已暂停'
         : 'AI 主播';
+  const meterStatus = !mic ? '待机' : meterLevel >= 0.08 ? '正在说话' : '安静';
 
   return (
     <section className="pc-panel">
@@ -289,6 +428,36 @@ export function OperatorPanel({
             </select>
           </label>
         </div>
+        <div className="pc-quick-phrases" aria-label="快捷话术">
+          <h3>快捷话术</h3>
+          <div className="pc-phrase-list">
+            {QUICK_PHRASES.map((phrase) => <button
+              type="button"
+              key={phrase.id}
+              disabled={busy || !sessionActive || takeover.action === 'mic'}
+              onClick={() => speakPhrase(phrase)}
+            >{phrase.label}</button>)}
+            {customPhrases.map((phrase, index) => <div className="pc-custom-phrase" key={phrase.id}>
+              <button type="button" disabled={busy || !sessionActive || takeover.action === 'mic'} onClick={() => speakPhrase(phrase)}>{phrase.label}</button>
+              <button type="button" aria-label={`删除快捷话术：${phrase.label}`} disabled={busy} onClick={() => removeCustomPhrase(index)}>删除</button>
+            </div>)}
+          </div>
+          <div className="pc-custom-phrase-form">
+            <label>话术名称<input value={newPhraseLabel} onChange={(event) => setNewPhraseLabel(event.target.value)} maxLength={40} /></label>
+            <label>播报内容<input value={newPhraseText} onChange={(event) => setNewPhraseText(event.target.value)} maxLength={200} /></label>
+            <label>情绪<select value={newPhraseEmotion} onChange={(event) => setNewPhraseEmotion(event.target.value as Emotion)}>
+              {EMOTIONS.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select></label>
+            <label>动作<select value={newPhraseMotion} onChange={(event) => setNewPhraseMotion(event.target.value as Motion)}>
+              {MOTIONS.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select></label>
+            <button type="button" disabled={busy || !newPhraseLabel.trim() || !newPhraseText.trim() || customPhrases.length >= 30} onClick={addCustomPhrase}>添加</button>
+          </div>
+        </div>
+        <div className={`pc-vu-meter ${mic ? 'is-active' : ''}`} role="meter" aria-label={`麦克风输入电平：${meterStatus}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meterLevel * 100)}>
+          <span>麦克风电平 · <b role="status" aria-live="polite">{meterStatus}</b></span>
+          <div><i style={{ width: `${meterLevel * 100}%` }} /><em style={{ left: `${meterPeak * 100}%` }} /></div>
+        </div>
         <div className="pc-actions">
           <button className="pc-primary" type="submit" disabled={busy || !sessionActive || takeover.action === 'mic'}>
             代说
@@ -309,12 +478,9 @@ export function OperatorPanel({
             type="button"
             className="pc-danger"
             disabled={busy || !sessionActive}
-            onClick={() => void action(async () => {
-              await api.operatorInterrupt({ reason: 'operator_manual', play_filler: true });
-              onChanged();
-            })}
+            onClick={() => void action(interrupt)}
           >
-            P0 立即打断
+            P0 立即打断 <kbd>⌘/Ctrl + Shift + X</kbd>
           </button>
         </div>
       </form>

@@ -1,7 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '@/lib/api';
-import type { DanmakuEvent, DanmakuPlatform, DanmakuPriority, ViewerProfile } from '@/types/contract';
+import type { DanmakuEvent, DanmakuPlatform, DanmakuPriority, DanmakuWebhookEventInput, ViewerProfile } from '@/types/contract';
+
+const WEBHOOK_ENDPOINT = 'http://127.0.0.1:8765/api/danmaku/webhook/douyin';
+const WEBHOOK_SAMPLE_EVENTS: DanmakuWebhookEventInput[] = [
+  {
+    user: '夜航星',
+    text: '主播，这件外套适合春天通勤穿吗？',
+    event_type: 'chat',
+    room_id: 'douyin-room-1234567890',
+    priority: 'P1',
+  },
+  {
+    user: '橘子汽水',
+    text: '送出小心心',
+    event_type: 'gift',
+    room_id: 'douyin-room-1234567890',
+    priority: 'P0',
+    gift_name: '小心心',
+    gift_value: 1,
+  },
+];
 
 interface DanmakuPanelProps {
   events: DanmakuEvent[];
@@ -19,6 +39,8 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
   const [viewerTotal, setViewerTotal] = useState(0);
   const [viewerBusy, setViewerBusy] = useState(false);
   const [viewerError, setViewerError] = useState('');
+  const [webhookFeedback, setWebhookFeedback] = useState('');
+  const [webhookResult, setWebhookResult] = useState<{ accepted: number; dropped: number } | null>(null);
 
   const refreshViewers = useCallback(async () => {
     setViewerBusy(true);
@@ -92,6 +114,32 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
     }
   }
 
+  async function copyWebhookEndpoint() {
+    setWebhookFeedback('');
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('当前环境不支持剪贴板访问。');
+      await navigator.clipboard.writeText(WEBHOOK_ENDPOINT);
+      setWebhookFeedback('接入地址已复制。');
+    } catch (cause) {
+      setWebhookFeedback(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function testWebhook() {
+    setBusy(true);
+    setError('');
+    setWebhookResult(null);
+    try {
+      const result = await api.sendDanmakuWebhook('douyin', WEBHOOK_SAMPLE_EVENTS);
+      setWebhookResult({ accepted: result.accepted, dropped: result.dropped });
+      onChanged();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="pc-panel">
       <div className="pc-heading">
@@ -123,6 +171,17 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
       <button type="button" disabled={busy} onClick={() => void toggle()}>
         {connected ? '断开连接' : '连接弹幕'}
       </button>
+      <section className="pc-webhook">
+        <div className="pc-heading"><h3>外部弹幕 Webhook 接入（抖音 / 第三方转发器）</h3><button type="button" disabled={busy} onClick={() => void copyWebhookEndpoint()}>复制地址</button></div>
+        <code className="pc-webhook-endpoint">{WEBHOOK_ENDPOINT}</code>
+        {webhookFeedback && <p className="pc-muted" role="status">{webhookFeedback}</p>}
+        <details>
+          <summary>查看抖音批量请求示例</summary>
+          <pre>{JSON.stringify({ events: WEBHOOK_SAMPLE_EVENTS }, null, 2)}</pre>
+        </details>
+        <button type="button" disabled={busy} onClick={() => void testWebhook()}>{busy ? '测试中…' : '发送模拟抖音 Webhook'}</button>
+        {webhookResult && <p role="status">已接收 {webhookResult.accepted} 条，已丢弃 {webhookResult.dropped} 条。</p>}
+      </section>
       <form className="pc-inject" onSubmit={(event) => void inject(event)}>
         <h3>注入一条弹幕</h3>
         <div className="pc-fields">

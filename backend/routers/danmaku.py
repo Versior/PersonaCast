@@ -3,7 +3,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Query, Request
 
 from backend.routers import get_runtime, ok_response
-from backend.schemas import DanmakuConnectRequest, DanmakuDisconnectQuery, DanmakuInjectRequest, DanmakuPlatform
+from backend.schemas import (
+    DanmakuConnectRequest,
+    DanmakuDisconnectQuery,
+    DanmakuInjectRequest,
+    DanmakuPlatform,
+    DanmakuWebhookBatchRequest,
+    DanmakuWebhookEvent,
+)
 
 router = APIRouter()
 
@@ -12,6 +19,16 @@ router = APIRouter()
 async def inject(request: Request, body: DanmakuInjectRequest):
     runtime = get_runtime(request)
     return ok_response(await runtime.inject_danmaku(body))
+
+
+@router.post("/api/danmaku/webhook/{platform}")
+async def ingest_webhook(
+    request: Request,
+    platform: DanmakuPlatform,
+    body: DanmakuWebhookEvent | DanmakuWebhookBatchRequest,
+):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.ingest_webhook_danmaku(platform, body))
 
 
 @router.post("/api/danmaku/connect")

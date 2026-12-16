@@ -14,6 +14,9 @@ import type {
   DanmakuDisconnectRequest,
   DanmakuInjectData,
   DanmakuInjectRequest,
+  DanmakuWebhookData,
+  DanmakuWebhookEventInput,
+  DanmakuPlatform,
   DeletedProductData,
   DeletedStoryData,
   HardwareProfile,
@@ -165,6 +168,10 @@ export interface PersonaCastApi {
   deleteStory(storyId: string): Promise<DeletedStoryData>;
   voteStory(request: StoryVoteRequest): Promise<StoryVoteData>;
   injectDanmaku(request: DanmakuInjectRequest): Promise<DanmakuInjectData>;
+  sendDanmakuWebhook(
+    platform: DanmakuPlatform,
+    events: DanmakuWebhookEventInput[],
+  ): Promise<DanmakuWebhookData>;
   operatorTakeover(
     request: OperatorTakeoverRequest,
   ): Promise<OperatorTakeoverData>;
@@ -399,6 +406,16 @@ export const api: PersonaCastApi = {
       method: "POST",
       body: danmaku,
     });
+  },
+
+  sendDanmakuWebhook(
+    platform: DanmakuPlatform,
+    events: DanmakuWebhookEventInput[],
+  ): Promise<DanmakuWebhookData> {
+    return request<DanmakuWebhookData>(
+      `/api/danmaku/webhook/${encodeURIComponent(platform)}`,
+      { method: "POST", body: { events } },
+    );
   },
 
   operatorTakeover(

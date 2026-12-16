@@ -8,9 +8,6 @@ from typing import Any, AsyncIterator, Mapping
 
 import httpx
 
-SYSTEM_PROMPT_CONSTRAINT = '你是 PersonaCast 的直播数字人。每次回复必须以 <ctrl emotion="..." motion="..." ui="..."/> 开头，标签后紧接口语台词。不得输出 Markdown、JSON、括号说明或舞台指令。emotion、motion、ui 只能使用系统给定的枚举值。'
-
-
 @dataclass(frozen=True)
 class LLMChunk:
     text: str
@@ -80,7 +77,7 @@ class LLMClient:
         api_key = str(_config_value(self._config, "api_key"))
         timeout_sec = float(_config_value(self._config, "timeout_sec", 30))
         request_messages: list[dict[str, Any]] = [
-            {"role": "system", "content": f"{system_prompt.rstrip()}\n{SYSTEM_PROMPT_CONSTRAINT}"}
+            {"role": "system", "content": system_prompt.rstrip()}
         ]
         user_content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
         user_content.extend(_image_part(image) for image in images or [])

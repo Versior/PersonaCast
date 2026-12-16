@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 from urllib.parse import urlparse
 
 from backend.schemas import Product
-from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT
+from backend.directors.base import BaseDirector
 
 if TYPE_CHECKING:
     from backend.runtime import AppRuntime
@@ -99,7 +99,9 @@ class EcommerceDirector(BaseDirector):
 
     def _system_prompt(self) -> str:
         repeated = "、".join(self._recent_points[-8:]) or "无"
-        return f"{SYSTEM_PROMPT_CONSTRAINT}\n最近讲过的表述：{repeated}。请换一种说法，避免重复。仅用当前商品资料回答具体事实。"
+        return self.build_system_prompt(
+            f"最近讲过的表述：{repeated}。请换一种说法，避免重复。仅用当前商品资料回答具体事实。"
+        )
 
     def _direct_answer(self, question: str) -> str:
         product = self.active_product or {}

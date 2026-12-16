@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V2.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V3.0 Delivery Baseline**
 
 > 冻结日期：2026-12-16
 >
@@ -694,6 +694,53 @@ subtitle_delta(seq=m, is_final=true)
 
 导演可以在其后追加场景话术、商品信息、剧情节拍与合规要求，但不得删除或弱化上述约束。
 
+### 3.10 火山引擎 TTS V3 持久连接与 LLM→TTS 流水线
+
+#### 3.10.1 WebSocket 连接复用
+
+`backend/services/volcengine_tts.py` 的 `VolcengineTTS` 负责连接生命周期，规则固定：
+
+1. 首次合成由 `_ensure_connection()` 建立到 `wss://openspeech.bytedance.com/api/v3/tts/bidirection` 的 WebSocket，发送 `StartConnection(1)` 并等待 `ConnectionStarted(50)`。
+2. 连接指纹由 WebSocket URL、`app_id`、`access_token`、`resource_id`、`cluster`、`voice_type`、`speed_ratio`、`loudness_ratio` 与固定 `24000` 采样率组成。指纹不变且连接为 `OPEN` 时，后续合成直接复用同一连接。
+3. `update_config()` 只在指纹变化时发送 `FinishConnection(2)` 并关闭旧连接；配置未变化时保留现有连接。`PUT /api/config` 在指纹变化时立即关闭旧连接，但不在保存阶段新建连接；下一次合成按新指纹重建。
+4. `_connection_lock` 串行化整段合成，同一时刻最多一个活动 TTS session。并发调用必须等待当前合成释放锁。
+5. 连接异常、异常断开或会话未能干净排空时关闭；下一次 `synthesize_stream()` 重新建连。会话停止只清除 `tts_connected` 会话标志，正常路径不主动关闭复用的 WebSocket；取消排空失败时按 3.10.2 关闭。应用退出时由 `AudioPipeline.close()` 或 `AppRuntime.shutdown()` 关闭。
+6. 建连参数固定为 `open_timeout=10s`、`ping_interval=20s`、`ping_timeout=20s`、`close_timeout=0.25s`，接收帧不设大小上限。
+
+#### 3.10.2 单会话多片段双向流
+
+1. `synthesize_stream(text_stream, *, emotion, cancel_event)` 每次调用以一条活动 TTS session 为单位：生成 `session_id`，发送 `StartSession(100)`，等待 `SessionStarted(150)`。异常重连或风格标签重试会在同一调用内结束旧 session 并新建 session。
+2. `_feed_text_stream()` 将 `text_stream` 的每个非空片段写入内部队列；`_send_text_requests()` 按顺序为每个片段发送 `SubmitText(200)`。同一条 session 可连续提交多个片段，不按片段重新建连或重新 `StartSession`。
+3. 文本流结束后只发送一次 `FinishSession(102)`，收到 `SessionFinished(152)` 后结束会话。会话内 PCM 与字级时间戳连续累计，音频按 `1920` 字节切块；`24kHz` 单声道下每块为 `40ms`，最后一块标记 `is_final=true`。
+4. `350`、`351`、`352` 帧中的 JSON 载荷解析为字级时间戳；`352` 的非 JSON 载荷与 `0x0B` 音频帧追加 PCM。音频块结构为 `AudioChunk(pcm, seq, timestamps, rms, viseme, openness, is_final)`。
+5. 风格标签只附加在会话首个 `SubmitText(200)`。服务端拒绝 `(连接指纹, 风格标签)` 时记录该组合，并在新 session 中剥离标签重放已发送片段一次；文本内容不得改变。
+6. 取消时停止文本生产与接收，发送 `FinishSession(102)` 并最多等待 `500ms` 排空。排空成功保留连接，否则关闭连接。`synthesize()` 是单文本适配器，内部调用 `synthesize_stream()`。
+
+#### 3.10.3 并发 LLM→TTS 生产者消费者流水线
+
+1. `AudioPipeline.speak_llm()` 为一个 utterance 创建容量为 `16` 的 `asyncio.Queue` 与两个并发任务：`llm-producer-{utterance_id}` 执行 `_produce_llm()`，`tts-consumer-{utterance_id}` 执行 `_consume_llm_queue()`。
+2. 生产者读取 LLM 流，`CtrlParser` 解析 `<ctrl>`，`SentenceSplitter` 切句，合规过滤后广播 `subtitle_delta`，并把 `_CtrlItem` 或 `_TextItem(text, emotion)` 放入队列；未取消时，正常结束放入 `_PRODUCER_DONE`，异常先放入 `_ProducerFailure`，`finally` 再放入 `_PRODUCER_DONE`。
+3. 消费者遇到 `_CtrlItem` 立即广播 `ctrl_event`；把连续同情绪 `_TextItem` 通过 `_text_group()` 合并为一个文本流，交给一次 `synthesize_stream()`。音频块经 `_hold_audio_chunk()` 延迟一块发送，以便最后一块正确标记 `is_final=true`。
+4. 生产与合成并行：LLM 生成后续句子时，TTS 消费已入队句子；队列满 `16` 时生产者等待，形成背压，不丢弃文本。
+5. 生产者异常触发 `interrupt(reason="llm_error")`；TTS 异常触发 `interrupt(reason="tts_error")` 并以 `_TTSFailure` 向上抛出，不归类为 LLM 错误。取消或打断时清空队列、取消两个任务，旧 utterance 不得再输出音频。
+6. 同一时刻最多一个活动 utterance；`speak_llm()` 结束、失败或取消后释放 utterance 状态。
+
+### 3.11 导演人设注入与自动欢迎
+
+1. `BaseDirector.build_system_prompt(scene_rules="")` 每次调用都读取 `AppRuntime._runtime_config["persona"]`，不缓存人设。`PUT /api/config` 更新 `persona.name` 或 `persona.system_prompt` 后，下一次 LLM 调用立即使用新值。
+2. 系统提示词按固定顺序拼接：`主播身份：{persona.name}`、`人设设定：{persona.system_prompt}`、可选的 `scene_rules.strip()`，最后追加 3.9 的 `SYSTEM_PROMPT_CONSTRAINT` 原文。场景导演只能通过 `scene_rules` 追加约束，不得绕过该拼接。
+3. `AppRuntime.start_session()` 在设置会话状态、调用 `current_director.on_enter()` 并广播 `state_snapshot` 后读取 `persona.welcome_text`。文本非空且 `audio_pipeline` 存在时，创建名为 `session-welcome` 的异步任务执行 `_speak_welcome()`。
+4. `_speak_welcome()` 调用 `audio_pipeline.speak_direct(welcome_text, emotion="happy", motion="wave", ui="none")`，`speaker` 使用默认值 `"avatar"`。欢迎播报异步进行，`POST /api/session/start` 不等待播报完成；播报异常通过 `record_upstream_error()` 记录。
+5. `AppRuntime.stop_session()` 先中断音频，再通过 `_cancel_welcome_task()` 取消并等待未完成的欢迎任务，之后调用 `current_director.on_exit()`。`welcome_text` 为空时不创建任务。
+
+### 3.12 Bilibili 弹幕自动重连
+
+1. `DanmakuHub._bilibili_loop()` 首次连接后维护 `reconnect_delay=2.0`。连接异常且停止标志未置位、平台仍处于连接状态时，设置 `connected=false`、`connection_state="reconnecting"`，递增 `reconnect_count`，写入 `last_error`，并标记下次重连前刷新房间信息。
+2. 每次失败后等待当前 `reconnect_delay`，再执行 `reconnect_delay = min(reconnect_delay * 2, 30.0)`。退避序列为 `2s`、`4s`、`8s`、`16s`、`30s`、`30s`……，不得低于 `2s` 或高于 `30s`。
+3. 刷新房间信息时重新调用 `_lookup_bilibili()` 获取真实房间号、Token 与弹幕服务器地址，再建立新的 `wss://` 连接并发送 `protover=3` 认证包。
+4. 连接稳定存活超过 `30s` 后再次断开时，重置 `reconnect_delay=2.0`。连接期间每 `30s` 发送一次心跳包。
+5. `DELETE /api/danmaku/connect` 或应用停止会移除连接并结束重连循环；不得在用户主动断开后继续后台重连。
+
 ---
 
 ## 4. REST API 精确规范
@@ -1067,7 +1114,7 @@ subtitle_delta(seq=m, is_final=true)
 | `uptime_sec` | integer | Sidecar 运行秒数 |
 | `session_active` | boolean | 是否有活动会话 |
 | `ws_clients` | integer | 当前 WebSocket 连接总数 |
-| `tts_connected` | boolean | 最近一次 TTS 连接状态 |
+| `tts_connected` | boolean | 会话级 TTS 标志；会话启动时置为 `true`，停止时置为 `false` |
 | `llm_configured` | boolean | LLM 必填字段是否齐全 |
 
 健康检查不得主动请求外部 API。进程存活时始终返回 `200`。
@@ -1223,7 +1270,7 @@ subtitle_delta(seq=m, is_final=true)
 
 错误：`400 INVALID_ARGUMENT`、`500 INTERNAL_ERROR`。
 
-会话运行中允许修改配置。TTS/LLM 连接参数在下一次会话启动时生效；`compliance_filter_enabled`、`persona.system_prompt`、`persona.welcome_text`、`audio` 增益立即生效。
+会话运行中允许修改配置。TTS 连接参数保存后立即参与连接指纹比较：指纹变化时关闭旧连接，下一次合成按新配置重建；新的 LLM 参数在 Sidecar 重启后生效。`compliance_filter_enabled`、`persona.system_prompt`、`persona.welcome_text` 立即生效。
 
 #### 4.3.4 `POST /api/session/start`
 
@@ -1242,7 +1289,7 @@ subtitle_delta(seq=m, is_final=true)
 1. `llm.base_url`、`llm.model`、`llm.api_key` 非空。
 2. `tts.app_id`、`tts.access_token`、`tts.resource_id`、`tts.voice_type`、`tts.cluster` 非空。
 3. 当前状态不是 `STARTING` 或 `RUNNING`。
-4. TTS WebSocket V3 建连成功。
+4. `tts_client` 已装配；启动响应中的 `tts_connected` 是会话级标志，实际 WebSocket 由首次合成按 3.10.1 懒建连。
 
 响应 `200`：
 
@@ -1269,7 +1316,7 @@ subtitle_delta(seq=m, is_final=true)
 副作用：
 
 1. 广播 `state_snapshot`。
-2. `persona.welcome_text` 非空时，创建一个 `speaker="avatar"` 的欢迎 utterance。
+2. `persona.welcome_text` 非空时，创建 `session-welcome` 异步任务，以 `emotion="happy"`、`motion="wave"`、`ui="none"`、`speaker="avatar"` 播报欢迎词；启动响应不等待播报完成。
 
 #### 4.3.5 `POST /api/session/stop`
 
@@ -1290,7 +1337,7 @@ subtitle_delta(seq=m, is_final=true)
 
 空闲态调用返回 `session_id=null`、`stopped=false`、`stopped_at_ms=null`，HTTP 仍为 `200`。
 
-副作用：活动会话时清空音频队列，发送 `interrupt(reason="session_stop")`，关闭 TTS 连接，广播 `state_snapshot`。空闲态不发送 `interrupt`。弹幕连接与屏幕采集配置保留。
+副作用：活动会话时清空音频队列，发送 `interrupt(reason="session_stop")`，取消未完成的欢迎任务，将 `tts_connected` 置为 `false`，广播 `state_snapshot`。复用的 TTS WebSocket 在正常停止路径不关闭；取消排空失败时按 3.10.2 关闭。空闲态不发送 `interrupt`。弹幕连接与屏幕采集配置保留。
 
 #### 4.3.6 `PUT /api/mode`
 
@@ -1766,7 +1813,7 @@ subtitle_delta(seq=m, is_final=true)
 1. 每个平台最多一个活动连接。
 2. 同一平台已连接时再次 `POST` 返回 `409 DANMAKU_ALREADY_CONNECTED`。
 3. `mock` 忽略 `cookie`。
-4. 连接成功后广播 `state_snapshot`，`danmaku_connected=true`。
+4. 连接状态写入 `DanmakuHub._connections`；后续生成的 `state_snapshot` 通过 `danmaku_connected` 反映该状态，`connect` 与 `disconnect` 路由本身不主动广播快照。
 
 `DELETE` 使用查询参数，不使用请求体：
 
@@ -1791,7 +1838,102 @@ DELETE /api/danmaku/connect?platform=bilibili&room_id=123456
 
 无匹配连接时 `disconnected=false`，HTTP 仍为 `200`。错误：`400 INVALID_ARGUMENT`、`502 PLATFORM_CONNECT_FAILED`。
 
-#### 4.3.14 `PUT /api/screen/capture-config`
+#### 4.3.14 `POST /api/danmaku/webhook/{platform}`
+
+路径参数 `platform` 为 `"bilibili" \| "douyin" \| "mock"`。请求体接受单条事件对象，或包含 `events` 数组的批量对象。抖音外部转发器固定使用：
+
+```text
+http://127.0.0.1:8765/api/danmaku/webhook/douyin
+```
+
+单条请求：
+
+```json
+{
+  "user": "夜航星",
+  "text": "主播，这件外套适合春天通勤穿吗？",
+  "event_type": "chat",
+  "priority": "P1",
+  "room_id": "douyin-room-1234567890"
+}
+```
+
+批量请求：
+
+```json
+{
+  "events": [
+    {
+      "user": "夜航星",
+      "text": "主播，这件外套适合春天通勤穿吗？",
+      "event_type": "chat",
+      "priority": "P1",
+      "room_id": "douyin-room-1234567890"
+    },
+    {
+      "user": "橘子汽水",
+      "text": "送出小心心",
+      "event_type": "gift",
+      "priority": "P0",
+      "gift_name": "小心心",
+      "gift_value": 1,
+      "room_id": "douyin-room-1234567890"
+    }
+  ]
+}
+```
+
+单条事件字段：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `user` | string | 1 到 64 字符；兼容别名 `nickname` |
+| `text` | string | 1 到 500 字符；兼容别名 `content`、`comment` |
+| `event_type` | `"chat" \| "gift" \| "superchat" \| "join"` | 可省略，默认 `"chat"`；兼容别名 `type` |
+| `priority` | `"P0" \| "P1" \| "P2"` \| null | 可省略；省略时 `gift`/`superchat` 为 `P0`，其他为 `P1` |
+| `gift_name` | string \| null | 可省略；0 到 64 字符 |
+| `gift_value` | number \| null | 可省略；`>= 0` |
+| `room_id` | string \| null | 可省略；0 到 64 字符；省略且平台已连接时回填该连接的房间号 |
+
+批量请求字段：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `events` | array | 每个元素遵循上方单条事件字段；空数组合法，返回全零计数 |
+
+未知字段返回 `400 INVALID_ARGUMENT`。单条请求直接提交事件对象；批量请求使用 `{"events": [...]}`。两种结构不得混用，未知顶层字段返回 `400 INVALID_ARGUMENT`。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "platform": "douyin",
+    "accepted": 2,
+    "dropped": 0,
+    "danmaku_ids": [
+      "dm_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "dm_01J8Z3K4M5N6P7Q8R9S0T1U2W4"
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `platform` | `DanmakuPlatform` | 回显路径参数 |
+| `accepted` | integer | `>= 0`；成功进入队列的事件数 |
+| `dropped` | integer | `>= 0`；入库阶段被去重、P2 聚合或 P2 队列满丢弃的事件数 |
+| `danmaku_ids` | string[] | `dm_` + ULID；每个输入事件一个 ID，顺序与输入一致，被丢弃事件同样返回 ID |
+
+`accepted + dropped` 必须等于 `danmaku_ids` 长度。事件逐条进入统一弹幕流水线，复用 P0/P1/P2 优先级、`1000ms` 去重、P2 聚合与 `8000ms` TTL 规则；`P0` 事件仍可触发立即打断。TTL 过期发生在出队阶段，会标记并广播 `drop_reason="ttl_expired"`，但不回溯修改本响应计数。全部事件在入库阶段被丢弃时 HTTP 仍为 `200`。
+
+该端点不要求先调用 `POST /api/danmaku/connect`。抖音平台连接只登记 `external_webhook` 适配器状态；外部转发器可直接向上述固定地址提交事件。
+
+错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`。
+
+#### 4.3.15 `PUT /api/screen/capture-config`
 
 请求：
 
@@ -1835,7 +1977,7 @@ DELETE /api/danmaku/connect?platform=bilibili&room_id=123456
 
 错误：`400 INVALID_ARGUMENT`、`403 SCREEN_PERMISSION_DENIED`。
 
-#### 4.3.15 `POST /api/assets/upload`
+#### 4.3.16 `POST /api/assets/upload`
 
 请求：`multipart/form-data`
 

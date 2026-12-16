@@ -4,7 +4,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING, Any, Mapping
 
-from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT
+from backend.directors.base import BaseDirector
 
 if TYPE_CHECKING:
     from backend.runtime import AppRuntime
@@ -63,7 +63,7 @@ class GamingDirector(BaseDirector):
         await self.speak_llm(
             f"请结合观众{user}的提问或互动直接回应：{text}。观众记忆：{memory or '无'}。"
             "使用最新捕获的游戏画面作为事实依据，不等待画面差分。只描述可以确认的内容。",
-            system_prompt=SYSTEM_PROMPT_CONSTRAINT,
+            system_prompt=self.build_system_prompt(),
             images=images,
         )
 
@@ -98,7 +98,7 @@ class GamingDirector(BaseDirector):
             return
         await self.speak_llm(
             f"根据当前游戏画面做简短实时解说。最近观众弹幕：{context}。只评论画面中可确认的内容。",
-            system_prompt=SYSTEM_PROMPT_CONSTRAINT,
+            system_prompt=self.build_system_prompt(),
             images=images,
         )
 
