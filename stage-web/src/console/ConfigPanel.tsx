@@ -99,7 +99,7 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
     }
 
     const buffer = context.createBuffer(1, samples.length, sampleRate || 24000);
-    buffer.copyToChannel(samples, 0);
+    buffer.getChannelData(0).set(samples);
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(context.destination);
