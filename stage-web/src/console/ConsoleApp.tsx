@@ -14,10 +14,11 @@ import { StoryPanel } from './StoryPanel';
 import { DanmakuPanel } from './DanmakuPanel';
 import { OperatorPanel } from './OperatorPanel';
 import { ScreenCapturePanel } from './ScreenCapturePanel';
+import { GuidePanel } from './GuidePanel';
 
 const sections = [
   ['overview', '总览'], ['avatar', '形象'], ['products', '商品'], ['story', '故事'],
-  ['gaming', '游戏采集'], ['danmaku', '平台与弹幕'], ['operator', '人工接管'], ['config', '设置'],
+  ['gaming', '游戏采集'], ['danmaku', '平台与弹幕'], ['operator', '人工接管'], ['config', '设置'], ['guide', '图解教程'],
 ] as const;
 type Section = (typeof sections)[number][0];
 
@@ -30,6 +31,7 @@ const sectionIcons: Record<Section, ReactNode> = {
   danmaku: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 3.5h12v8H7l-3.5 2v-2H2v-8Z" /><path d="M5 6.5h6M5 9h4" /></svg>,
   operator: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8V7a5 5 0 0 1 10 0v1" /><path d="M3 8h2v4H4a1 1 0 0 1-1-1V8ZM13 8h-2v4h1a1 1 0 0 0 1-1V8ZM11 13c-.7.7-1.7 1-3 1" /></svg>,
   config: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 4h4M9 4h5M2 8h1M6 8h8M2 12h6M11 12h3" /><circle cx="7.5" cy="4" r="1.5" /><circle cx="4.5" cy="8" r="1.5" /><circle cx="9.5" cy="12" r="1.5" /></svg>,
+  guide: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M8 4C6 2.6 3.9 2.5 1.75 3.25v9.5C4 12 6.1 12.2 8 13.75c1.9-1.55 4-1.75 6.25-1V8M8 4v9.75M3.75 6.25h2.5M3.75 8.5h2.5" /><path d="M10.5 2h3.75v4.5l-1.875-1.25L10.5 6.5V2Z" /></svg>,
 };
 
 const modeNames: Record<Mode, string> = { ECOMMERCE: '电商带货', GAMING: '游戏陪玩', STORY: '深夜故事', VOICE_CHAT: '语音连麦' };
@@ -470,8 +472,9 @@ export function ConsoleApp() {
     }
   }
 
-  async function copyStage() {
-    try { await navigator.clipboard.writeText(obsUrl); notify('已复制 OBS 地址'); }
+  async function copyStage(layout: PlatformLayout = stageLayout) {
+    const url = stageUrl({ transparent: true, layout, aiBadge: layout === 'portrait' ? true : undefined });
+    try { await navigator.clipboard.writeText(url); notify(`已复制 ${layout === 'portrait' ? '9:16 竖屏' : '16:9 横屏'} OBS 地址`); }
     catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
@@ -538,6 +541,7 @@ export function ConsoleApp() {
               <div><span>老粉记忆</span><strong>{audit?.metrics.viewer_count ?? '—'}</strong></div>
             </div>
             <div className="pc-readiness-actions">
+              <button type="button" className="pc-guide-cta pc-guide-cta--primary" onClick={() => setSection('guide')}>图解教程</button>
               <button type="button" aria-busy={seedBusy} disabled={seedBusy} onClick={() => void seedExamples()}>{seedBusy ? '正在载入示例…' : '一键载入示例商品与互动剧本'}</button>
               {window.personacast?.openStageWindow && <button type="button" onClick={() => void openDesktopStage()}>弹出桌面舞台窗口</button>}
               {window.personacast?.openDesktopPetWindow && <button type="button" onClick={() => void openDesktopPet()}>透明桌面挂件</button>}
@@ -676,6 +680,12 @@ export function ConsoleApp() {
           <HardwarePanel hardware={hardware} telemetry={telemetry} loading={hardwareLoading} error={hardwareError} refresh={refreshHardware} />
         </div>
         {section === 'config' && <ConfigPanel onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
+        {section === 'guide' && <GuidePanel
+          onNavigate={setSection}
+          onCopyObsUrl={(layout) => void copyStage(layout)}
+          onOpenDesktopPet={window.personacast?.openDesktopPetWindow ? () => void openDesktopPet() : undefined}
+          onOpenDesktopStage={window.personacast?.openStageWindow ? () => void openDesktopStage() : undefined}
+        />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
         {section === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}

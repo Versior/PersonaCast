@@ -8,10 +8,36 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Mapping
+from urllib.parse import urlsplit
 
 import httpx
 
 LOGGER = logging.getLogger(__name__)
+
+
+def normalize_openai_base_url(raw: str) -> str:
+    value = raw.strip().rstrip("/")
+    if not value:
+        return ""
+    lowered = value.lower()
+    for suffix in ("/chat/completions", "/models"):
+        if lowered.endswith(suffix):
+            value = value[: -len(suffix)].rstrip("/")
+            break
+    return value
+
+
+def is_local_llm_base_url(raw: str) -> bool:
+    try:
+        parsed = urlsplit(raw.strip())
+        hostname = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return parsed.scheme in {"http", "https"} and hostname in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }
 
 
 @dataclass(frozen=True)
@@ -130,7 +156,7 @@ class LLMClient:
     def _configuration_key(
         config: Mapping[str, Any] | object,
     ) -> tuple[str, float, str, tuple[tuple[str, str], ...]]:
-        base_url = str(_config_value(config, "base_url")).rstrip("/")
+        base_url = normalize_openai_base_url(str(_config_value(config, "base_url")))
         timeout_sec = float(_config_value(config, "timeout_sec", 30))
         api_key = str(_config_value(config, "api_key"))
         headers = (("Authorization", f"Bearer {api_key}"),) if api_key else ()
@@ -184,113 +210,213 @@ class LLMClient:
         if cancel_event.is_set():
             return
         client = await self._get_client()
-        base_url = str(_config_value(self._config, "base_url")).rstrip("/")
+        base_url = normalize_openai_base_url(
+            str(_config_value(self._config, "base_url"))
+        )
         model = str(_config_value(self._config, "model"))
         api_key = str(_config_value(self._config, "api_key"))
         timeout_sec = float(_config_value(self._config, "timeout_sec", 30))
-        request_messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt.rstrip()}
-        ]
-        for message in history or ():
-            role = message.get("role", "")
-            if role not in {"user", "assistant"}:
-                continue
-            content = message.get("content", "").strip()
-            if content:
-                request_messages.append({"role": role, "content": content})
-        user_content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
-        user_content.extend(_image_part(image) for image in images or [])
-        if audio is not None:
-            user_content.append(_audio_part(audio))
-        if len(user_content) == 1:
-            request_messages.append({"role": "user", "content": user_text})
-        else:
-            request_messages.append({"role": "user", "content": user_content})
-
-        request_started = time.perf_counter()
-        first_token_seen = False
-        request_payload = {
-            "model": model,
-            "messages": request_messages,
-            "temperature": float(_config_value(self._config, "temperature", 0.7)),
-            "max_tokens": int(_config_value(self._config, "max_tokens", 1024)),
-            "stream": True,
-        }
         headers = {"Accept": "text/event-stream", "Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        think_filter = _ThinkTagFilter()
+        attempt_images = list(images or [])
+        retried_text_only = False
 
-        async with client.stream(
-            "POST",
-            f"{base_url}/chat/completions",
-            json=request_payload,
+        def build_request_messages(
+            request_images: Sequence[Mapping[str, str]],
+        ) -> list[dict[str, Any]]:
+            request_messages: list[dict[str, Any]] = [
+                {"role": "system", "content": system_prompt.rstrip()}
+            ]
+            for message in history or ():
+                role = message.get("role", "")
+                if role not in {"user", "assistant"}:
+                    continue
+                content = message.get("content", "").strip()
+                if content:
+                    request_messages.append({"role": role, "content": content})
+            user_content: list[dict[str, Any]] = [
+                {"type": "text", "text": user_text}
+            ]
+            user_content.extend(_image_part(image) for image in request_images)
+            if audio is not None:
+                user_content.append(_audio_part(audio))
+            if len(user_content) == 1:
+                request_messages.append({"role": "user", "content": user_text})
+            else:
+                request_messages.append({"role": "user", "content": user_content})
+            return request_messages
+
+        while True:
+            if cancel_event.is_set():
+                return
+            request_started = time.perf_counter()
+            first_token_seen = False
+            think_filter = _ThinkTagFilter()
+            request_payload = {
+                "model": model,
+                "messages": build_request_messages(attempt_images),
+                "temperature": float(_config_value(self._config, "temperature", 0.7)),
+                "max_tokens": int(_config_value(self._config, "max_tokens", 1024)),
+                "stream": True,
+            }
+            try:
+                async with client.stream(
+                    "POST",
+                    f"{base_url}/chat/completions",
+                    json=request_payload,
+                    headers=headers,
+                    timeout=timeout_sec,
+                ) as response:
+                    response.raise_for_status()
+                    line_iterator = response.aiter_lines().__aiter__()
+                    while not cancel_event.is_set():
+                        line_task = asyncio.create_task(line_iterator.__anext__())
+                        cancel_task = asyncio.create_task(cancel_event.wait())
+                        try:
+                            done, _ = await asyncio.wait(
+                                (line_task, cancel_task), return_when=asyncio.FIRST_COMPLETED
+                            )
+                            if cancel_task in done and cancel_task.result():
+                                break
+                            try:
+                                line = line_task.result()
+                            except StopAsyncIteration:
+                                break
+                        finally:
+                            for task in (line_task, cancel_task):
+                                if not task.done():
+                                    task.cancel()
+                            await asyncio.gather(
+                                line_task, cancel_task, return_exceptions=True
+                            )
+                        if not line.startswith("data:"):
+                            if line.startswith(":"):
+                                LOGGER.debug("Skipping LLM SSE heartbeat")
+                            continue
+                        data = line[5:].strip()
+                        if not data:
+                            LOGGER.debug("Skipping empty LLM SSE data frame")
+                            continue
+                        if data == "[DONE]":
+                            break
+                        try:
+                            event = json.loads(data)
+                        except json.JSONDecodeError:
+                            LOGGER.debug("Skipping malformed LLM SSE data frame")
+                            continue
+                        if not isinstance(event, Mapping):
+                            LOGGER.debug("Skipping non-object LLM SSE data frame")
+                            continue
+                        choices = event.get("choices", [])
+                        if (
+                            not isinstance(choices, list)
+                            or not choices
+                            or not isinstance(choices[0], Mapping)
+                        ):
+                            continue
+                        delta_data = choices[0].get("delta", {})
+                        if not isinstance(delta_data, Mapping):
+                            continue
+                        delta = delta_data.get("content", "")
+                        if isinstance(delta, list):
+                            delta = "".join(
+                                part.get("text", "")
+                                for part in delta
+                                if isinstance(part, Mapping)
+                                and isinstance(part.get("text", ""), str)
+                            )
+                        if not isinstance(delta, str) or not delta:
+                            continue
+                        if cancel_event.is_set():
+                            break
+                        filtered = think_filter.feed(delta)
+                        if not filtered:
+                            continue
+                        ttft_ms = None
+                        if not first_token_seen:
+                            first_token_seen = True
+                            ttft_ms = round(
+                                (time.perf_counter() - request_started) * 1000
+                            )
+                        yield LLMChunk(text=filtered, ttft_ms=ttft_ms)
+                    trailing_text = think_filter.feed("", final=True)
+                    if trailing_text and not cancel_event.is_set():
+                        yield LLMChunk(text=trailing_text)
+            except httpx.HTTPStatusError as error:
+                status_code = error.response.status_code
+                if (
+                    images
+                    and not retried_text_only
+                    and not first_token_seen
+                    and status_code in {400, 422}
+                ):
+                    LOGGER.warning(
+                        "LLM vision request rejected with HTTP %s; retrying without images",
+                        status_code,
+                    )
+                    if cancel_event.is_set():
+                        return
+                    retried_text_only = True
+                    attempt_images = []
+                    continue
+                raise
+            return
+
+    async def list_models(
+        self,
+        *,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> list[str]:
+        target_base_url = normalize_openai_base_url(
+            base_url
+            if base_url is not None
+            else str(_config_value(self._config, "base_url", ""))
+        )
+        target_api_key = (
+            api_key
+            if api_key is not None
+            else str(_config_value(self._config, "api_key", ""))
+        ).strip()
+        headers = {"Accept": "application/json"}
+        if target_api_key:
+            headers["Authorization"] = f"Bearer {target_api_key}"
+        client = await self._get_client()
+        request = client.build_request(
+            "GET",
+            f"{target_base_url}/models",
             headers=headers,
-            timeout=timeout_sec,
-        ) as response:
-            response.raise_for_status()
-            line_iterator = response.aiter_lines().__aiter__()
-            while not cancel_event.is_set():
-                line_task = asyncio.create_task(line_iterator.__anext__())
-                cancel_task = asyncio.create_task(cancel_event.wait())
-                try:
-                    done, _ = await asyncio.wait(
-                        (line_task, cancel_task), return_when=asyncio.FIRST_COMPLETED
-                    )
-                    if cancel_task in done and cancel_task.result():
-                        break
-                    try:
-                        line = line_task.result()
-                    except StopAsyncIteration:
-                        break
-                finally:
-                    for task in (line_task, cancel_task):
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(line_task, cancel_task, return_exceptions=True)
-                if not line.startswith("data:"):
-                    if line.startswith(":"):
-                        LOGGER.debug("Skipping LLM SSE heartbeat")
+            timeout=10.0,
+        )
+        if not target_api_key and "Authorization" in request.headers:
+            del request.headers["Authorization"]
+        response = await client.send(request)
+        response.raise_for_status()
+        payload = response.json()
+
+        entries: list[Any] = []
+        if isinstance(payload, Mapping):
+            for key in ("data", "models"):
+                value = payload.get(key)
+                if isinstance(value, list):
+                    entries.extend(value)
+        elif isinstance(payload, list):
+            entries.extend(payload)
+
+        models: set[str] = set()
+        for entry in entries:
+            if isinstance(entry, str):
+                model_name = entry.strip()
+            elif isinstance(entry, Mapping):
+                model_name = entry.get("id", "")
+                if not isinstance(model_name, str) or not model_name.strip():
+                    model_name = entry.get("name", "")
+                if not isinstance(model_name, str):
                     continue
-                data = line[5:].strip()
-                if not data:
-                    LOGGER.debug("Skipping empty LLM SSE data frame")
-                    continue
-                if data == "[DONE]":
-                    break
-                try:
-                    event = json.loads(data)
-                except json.JSONDecodeError:
-                    LOGGER.debug("Skipping malformed LLM SSE data frame")
-                    continue
-                if not isinstance(event, Mapping):
-                    LOGGER.debug("Skipping non-object LLM SSE data frame")
-                    continue
-                choices = event.get("choices", [])
-                if not isinstance(choices, list) or not choices or not isinstance(choices[0], Mapping):
-                    continue
-                delta_data = choices[0].get("delta", {})
-                if not isinstance(delta_data, Mapping):
-                    continue
-                delta = delta_data.get("content", "")
-                if isinstance(delta, list):
-                    delta = "".join(
-                        part.get("text", "")
-                        for part in delta
-                        if isinstance(part, Mapping) and isinstance(part.get("text", ""), str)
-                    )
-                if not isinstance(delta, str) or not delta:
-                    continue
-                if cancel_event.is_set():
-                    break
-                filtered = think_filter.feed(delta)
-                if not filtered:
-                    continue
-                ttft_ms = None
-                if not first_token_seen:
-                    first_token_seen = True
-                    ttft_ms = round((time.perf_counter() - request_started) * 1000)
-                yield LLMChunk(text=filtered, ttft_ms=ttft_ms)
-            trailing_text = think_filter.feed("", final=True)
-            if trailing_text and not cancel_event.is_set():
-                yield LLMChunk(text=trailing_text)
+                model_name = model_name.strip()
+            else:
+                continue
+            if model_name:
+                models.add(model_name)
+        return sorted(models)

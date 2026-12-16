@@ -7,15 +7,24 @@ import logging
 import time
 from collections.abc import Coroutine, Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
+import httpx
 from fastapi import UploadFile
 
-from backend.config_store import ConfigStore, ProductsStore, StoriesStore
+from backend.config_store import (
+    MASKED_SECRET_PREFIX,
+    ConfigStore,
+    ProductsStore,
+    StoriesStore,
+)
 from backend.schemas import (
     AssetCategory,
     ComplianceAuditData,
     ComplianceAuditMetrics,
     ComplianceAuditRecord,
+    ConfigModelsData,
+    ConfigModelsRequest,
     ConfigPatch,
     ConfigTestData,
     ConfigTestLLMData,
@@ -68,7 +77,11 @@ from backend.services.audio_pipeline import AudioPipeline
 from backend.services.compliance_filter import ComplianceFilter
 from backend.services.danmaku_hub import DanmakuHub
 from backend.services.hardware_detector import HardwareDetector
-from backend.services.llm_client import LLMClient
+from backend.services.llm_client import (
+    LLMClient,
+    is_local_llm_base_url,
+    normalize_openai_base_url,
+)
 from backend.services.platform_catalog import (
     build_platform_metadata_list,
     generate_bridge_script,
@@ -84,6 +97,35 @@ LOGGER = logging.getLogger(__name__)
 _CONFIG_TEST_TIMEOUT_SEC = 12
 _CONVERSATION_MAX_TURNS = 6
 _TTS_SAMPLE_RATE = 24000
+
+
+def _format_config_test_error(service: str, error: Exception) -> str:
+    response = getattr(error, "response", None)
+    status_code = getattr(response, "status_code", None)
+    if status_code is None:
+        status_code = getattr(error, "status_code", None)
+    if isinstance(status_code, int):
+        if status_code in {401, 403}:
+            message = "鉴权失败（HTTP 401/403），请检查 API Key"
+        elif status_code == 404:
+            message = "接口或模型不存在（HTTP 404），请核对 API 地址与模型名"
+        elif status_code == 429:
+            message = "请求限流或余额不足（HTTP 429）"
+        elif status_code == 400:
+            message = "请求参数被上游拒绝（HTTP 400），请检查模型名或兼容性"
+        elif 500 <= status_code < 600:
+            message = "上游服务异常（HTTP 5xx）"
+        else:
+            message = f"上游返回异常状态（HTTP {status_code}）"
+        return message[:200]
+    if isinstance(
+        error,
+        (httpx.ConnectError, httpx.TimeoutException, TimeoutError, ConnectionError, OSError),
+    ):
+        return "无法连接到 API 地址，请检查网络或代理设置"
+    return f"{service} 连接测试失败"[:200]
+
+
 _SEED_PRODUCTS: tuple[dict[str, Any], ...] = (
     {
         "name": "极光 Pro 主动降噪蓝牙耳机",
@@ -693,6 +735,84 @@ class AppRuntime:
             tts = await self._test_tts_config(config, payload.sample_text)
         return ConfigTestData(llm=llm, tts=tts)
 
+    async def list_llm_models(self, payload: ConfigModelsRequest) -> ConfigModelsData:
+        if self.config_store is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        raw = await self.config_store.get_raw()
+        raw_llm = raw.get("llm", {})
+        if not isinstance(raw_llm, Mapping):
+            raw_llm = {}
+        stored_base_url = str(raw_llm.get("base_url", "") or "")
+        normalized_stored_base_url = normalize_openai_base_url(stored_base_url)
+        stored_api_key = str(raw_llm.get("api_key", "") or "").strip()
+
+        requested_base_url = payload.base_url
+        if not isinstance(requested_base_url, str) or not requested_base_url.strip():
+            requested_base_url = str(raw_llm.get("base_url", "") or "")
+        normalized_base_url = normalize_openai_base_url(requested_base_url)
+        try:
+            parsed_base_url = urlsplit(normalized_base_url)
+            hostname = parsed_base_url.hostname
+            parsed_base_url.port
+        except ValueError as error:
+            raise ValueError("INVALID_ARGUMENT") from error
+        if (
+            parsed_base_url.scheme not in {"http", "https"}
+            or not hostname
+        ):
+            raise ValueError("INVALID_ARGUMENT")
+
+        same_base_url = normalized_base_url == normalized_stored_base_url
+        if payload.api_key is not None:
+            stripped_api_key = payload.api_key.strip()
+            if payload.api_key == "" or stripped_api_key == "":
+                resolved_api_key = ""
+            elif payload.api_key.startswith(MASKED_SECRET_PREFIX) or stripped_api_key.startswith(
+                MASKED_SECRET_PREFIX
+            ):
+                resolved_api_key = stored_api_key if same_base_url else ""
+            else:
+                resolved_api_key = stripped_api_key
+        else:
+            resolved_api_key = (
+                stored_api_key if (payload.base_url is None or same_base_url) else ""
+            )
+
+        client = LLMClient(
+            {
+                "llm": {
+                    "base_url": normalized_base_url,
+                    "api_key": resolved_api_key,
+                    "timeout_sec": 10,
+                }
+            }
+        )
+        try:
+            try:
+                models = await client.list_models(
+                    base_url=normalized_base_url,
+                    api_key=resolved_api_key,
+                )
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code in {401, 403}:
+                    raise RuntimeError("UPSTREAM_AUTH_FAILED") from error
+                raise RuntimeError("UPSTREAM_UNAVAILABLE") from error
+            except (
+                httpx.HTTPError,
+                TimeoutError,
+                ConnectionError,
+                OSError,
+                ValueError,
+            ) as error:
+                raise RuntimeError("UPSTREAM_UNAVAILABLE") from error
+        finally:
+            await client.close()
+        return ConfigModelsData(
+            base_url=normalized_base_url,
+            models=models,
+            count=len(models),
+        )
+
     async def _test_llm_config(
         self, config: Mapping[str, Any], sample_text: str
     ) -> ConfigTestLLMData:
@@ -731,10 +851,8 @@ class AppRuntime:
                 preview=preview,
                 error=None,
             )
-        except TimeoutError:
-            return self._failed_llm_test("LLM 测试超时（12 秒）")
-        except Exception:
-            return self._failed_llm_test("LLM 连接测试失败")
+        except Exception as error:
+            return self._failed_llm_test(_format_config_test_error("LLM", error))
         finally:
             await client.close()
 
@@ -769,10 +887,8 @@ class AppRuntime:
                 duration_ms=round(len(pcm) / (_TTS_SAMPLE_RATE * 2) * 1000),
                 error=None,
             )
-        except TimeoutError:
-            return self._failed_tts_test("TTS 测试超时（12 秒）")
-        except Exception:
-            return self._failed_tts_test("TTS 连接测试失败")
+        except Exception as error:
+            return self._failed_tts_test(_format_config_test_error("TTS", error))
         finally:
             await client.close()
 
@@ -1400,12 +1516,21 @@ class AppRuntime:
     def is_llm_configured(self, config: Mapping[str, Any] | None = None) -> bool:
         current = config or self._runtime_config
         llm = current.get("llm", {})
-        return all(llm.get(key) for key in ("base_url", "model", "api_key"))
+        base_url = str(llm.get("base_url") or "")
+        required_fields = ("base_url", "model")
+        if not is_local_llm_base_url(base_url):
+            required_fields = (*required_fields, "api_key")
+        return all(llm.get(key) for key in required_fields)
 
     @staticmethod
     def _missing_session_config(config: Mapping[str, Any]) -> list[str]:
         missing: list[str] = []
-        for section, fields in (("llm", ("base_url", "model", "api_key")), ("tts", ("app_id", "access_token", "resource_id", "voice_type", "cluster"))):
+        llm = config.get("llm", {})
+        llm_base_url = str(llm.get("base_url") or "")
+        llm_fields = ("base_url", "model")
+        if not is_local_llm_base_url(llm_base_url):
+            llm_fields = (*llm_fields, "api_key")
+        for section, fields in (("llm", llm_fields), ("tts", ("app_id", "access_token", "resource_id", "voice_type", "cluster"))):
             values = config.get(section, {})
             missing.extend(f"{section}.{field}" for field in fields if not values.get(field))
         return missing

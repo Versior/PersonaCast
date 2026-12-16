@@ -662,6 +662,17 @@ export interface ConfigTestData {
   };
 }
 
+export interface ConfigModelsRequest {
+  base_url?: string | null;
+  api_key?: string | null;
+}
+
+export interface ConfigModelsData {
+  base_url: string;
+  models: string[];
+  count: number;
+}
+
 export interface ComplianceAuditRecord {
   ts_ms: number;
   original_masked: string;
@@ -682,6 +693,7 @@ export interface ComplianceAuditData {
 
 export type GetConfigResponse = ApiResponse<ConfigResponseData>;
 export type UpdateConfigResponse = ApiResponse<ConfigResponseData>;
+export type ConfigModelsResponse = ApiResponse<ConfigModelsData>;
 
 export interface SessionStartRequest {
   mode?: Mode;

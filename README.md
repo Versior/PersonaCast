@@ -19,7 +19,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 ## 两项云 API · Two Cloud APIs
 
 1. **火山引擎豆包 TTS WebSocket V3 双向流式**：`24kHz Int16 PCM`、字级时间戳、80+ 情绪标签、ICL 声音复刻。
-2. **多模态 LLM API**：OpenAI-compatible，支持 `doubao-1.5-vision-pro`、`qwen-vl`、`gemini` 等。
+2. **多模态 LLM API**：完整兼容 OpenAI API 生态，支持多模态模型与本地 Ollama，并内置 8 个服务商预设和实时模型发现。
 
 除此之外没有云 GPU 租金、数字人按分钟授权费或推流服务器订阅费。本地 VRM、Live2D、`realtime-video-canvas` 渲染与可选 MLX/CoreML/CUDA/DirectML 神经驱动都在用户电脑上运行。
 
@@ -35,6 +35,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V5.0 导播工作台**：4 模式分段顶部导播条、实时开播计时器与常驻紧急硬打断，内置实时 AI 对话与多轮记忆面板，支持弹幕筛选与一键回复、全中文形象调节及定时暖场轮播。
 - **V6.0 多平台直播**：9 平台统一弹幕接入、原生 / 外部 WebSocket / 官方中控台桥接三轨并行，新增 `order` 实时播报、`like` 聚合与 `product_name` 商品关联，以及 `1080×1920` 竖屏电商舞台和 AI 合规角标。
 - **V7.0 音视频与桌面体验**：系统音频输出可路由至 `BlackHole` / `VB-Cable`，总览舞台支持监听静音与语音连麦麦克风输入，`GamingDirector` 可在无画面时回复弹幕，macOS Dock 图标遵循 HIG `824/1024` 规范。
+- **V8.0 OpenAI 全兼容生态**：8 个服务商一键预设、实时 `/models` 发现、基础地址自动规范化与本机回环免密模式；非视觉模型在 HTTP `400/422` 后自动改用纯文本重试，连接测试提供脱敏中文诊断。控制台内置 `GuidePanel` 交互式图解教程。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -162,6 +163,17 @@ V7.0 在 Contract `v1.0.0` 内完善本机音频路由、舞台交互、无画�
 | 舞台互动 | 总览页直播舞台提供监听静音/取消静音开关，并支持直达语音连麦的麦克风输入。 |
 | 游戏互动 | `GamingDirector` 在屏幕采集没有活动画面帧时仍可响应弹幕并生成回复。 |
 | 桌面图标 | macOS 按 HIG `824/1024` 内容比例生成 Dock 图标，保留透明安全边距与轻微投影；Windows ICO 使用 `0.92` 内容比例且不添加投影。 |
+
+## V8.0 OpenAI 兼容生态与内置图解教程 · OpenAI Compatibility & Visual Guide
+
+V8.0 在 Contract `v1.0.0` 内完善 OpenAI API 兼容服务接入，并在控制台加入内置图解教程中心，本地服务仍只监听 `127.0.0.1:8765`。
+
+| 范围 | 升级 |
+| :--- | :--- |
+| 服务商预设 | 完整兼容 OpenAI API，内置 OpenAI、DeepSeek、阿里云百炼 DashScope、火山方舟 Volcengine Ark、硅基流动 SiliconFlow、智谱 BigModel、OpenRouter 与本地 Ollama 共 8 个一键预设。 |
+| 模型发现与连接 | 通过 `POST /api/config/models` 实时发现模型；自动去除基础地址尾部 `/` 及误填的 `/chat/completions` 或 `/models` 后缀；`127.0.0.1` / `localhost` 上的 Ollama、LM Studio、vLLM 支持无密钥模式。 |
+| 兼容与诊断 | 非视觉模型收到 HTTP `400/422` 时自动改用纯文本重试一次；连接测试以脱敏中文说明区分无效密钥、模型不存在、速率限制、本机服务拒绝连接与超时。 |
+| 内置图解教程 | 控制台 `GuidePanel` 交互式图解教程中心涵盖开播流程、Live Companion / OBS 窗口采集与虚拟音频路由、`1080×1920` 竖屏电商安全区、三轨弹幕接入架构，以及快捷键速查表。 |
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

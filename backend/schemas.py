@@ -742,6 +742,26 @@ class OperatorTakeover(StrictSchema):
         return self
 
 
+def _is_valid_llm_base_url(value: str) -> bool:
+    if value == "":
+        return True
+    try:
+        parsed = urlsplit(value)
+        hostname = (parsed.hostname or "").lower()
+        parsed.port
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    if parsed.scheme == "https":
+        return True
+    return parsed.scheme == "http" and hostname in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }
+
+
 class LLMConfig(StrictSchema):
     base_url: Annotated[str, Field(max_length=500)] = ""
     model: Annotated[str, Field(max_length=120)] = ""
@@ -752,9 +772,7 @@ class LLMConfig(StrictSchema):
 
     @model_validator(mode="after")
     def validate_base_url(self) -> Self:
-        if self.base_url and not self.base_url.startswith(
-            ("https://", "http://127.0.0.1")
-        ):
+        if not _is_valid_llm_base_url(self.base_url):
             raise ValueError("llm.base_url 必须为空、HTTPS 或本机回环地址")
         return self
 
@@ -834,9 +852,7 @@ class LLMConfigPatch(StrictSchema):
 
     @model_validator(mode="after")
     def validate_base_url(self) -> Self:
-        if self.base_url and not self.base_url.startswith(
-            ("https://", "http://127.0.0.1")
-        ):
+        if self.base_url is not None and not _is_valid_llm_base_url(self.base_url):
             raise ValueError("llm.base_url 必须为空、HTTPS 或本机回环地址")
         return self
 
@@ -929,6 +945,20 @@ class ConfigTestRequest(StrictSchema):
     sample_text: Annotated[str, Field(min_length=1, max_length=500)] = (
         "你好，我是 PersonaCast，语音和模型链路已经就绪啦！"
     )
+
+
+class ConfigModelsRequest(StrictSchema):
+    base_url: Annotated[str, Field(max_length=500)] | None = None
+    api_key: Annotated[str, Field(max_length=512)] | None = None
+
+
+class ConfigModelsData(StrictSchema):
+    base_url: str
+    models: list[str]
+    count: Annotated[int, Field(ge=0)]
+
+
+ConfigModelsResponse: TypeAlias = ApiResponse[ConfigModelsData]
 
 
 class ConfigTestLLMData(StrictSchema):

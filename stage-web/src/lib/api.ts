@@ -3,6 +3,8 @@ import type {
   AssetUploadData,
   AssetUploadRequest,
   ComplianceAuditData,
+  ConfigModelsData,
+  ConfigModelsRequest,
   ConfigPatch,
   ConfigResponseData,
   ConfigTestData,
@@ -155,6 +157,7 @@ export interface PersonaCastApi {
     target: "llm" | "tts" | "all";
     sample_text?: string;
   }): Promise<ConfigTestData>;
+  fetchConfigModels(payload?: ConfigModelsRequest): Promise<ConfigModelsData>;
   getComplianceAudit(): Promise<ComplianceAuditData>;
   seedTemplates(kind: "ecommerce" | "story" | "all"): Promise<TemplateSeedData>;
   getViewers(): Promise<ViewersData>;
@@ -301,6 +304,15 @@ export const api: PersonaCastApi = {
     sample_text?: string;
   }): Promise<ConfigTestData> {
     return request<ConfigTestData>("/api/config/test", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  fetchConfigModels(
+    payload: ConfigModelsRequest = {},
+  ): Promise<ConfigModelsData> {
+    return request<ConfigModelsData>("/api/config/models", {
       method: "POST",
       body: payload,
     });

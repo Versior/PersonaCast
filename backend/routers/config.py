@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from backend.routers import get_runtime, ok_response
-from backend.schemas import ConfigPatch, ConfigTestRequest
+from backend.schemas import ConfigModelsRequest, ConfigPatch, ConfigTestRequest
 
 router = APIRouter()
 
@@ -24,3 +24,9 @@ async def update_config(request: Request, patch: ConfigPatch):
 async def test_config(request: Request, payload: ConfigTestRequest):
     runtime = get_runtime(request)
     return ok_response(await runtime.test_config(payload))
+
+
+@router.post("/api/config/models")
+async def list_config_models(request: Request, payload: ConfigModelsRequest):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.list_llm_models(payload))

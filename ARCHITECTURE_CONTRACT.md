@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V7.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V8.0 Delivery Baseline**
 
 > 冻结日期：2026-12-16
 >
@@ -1106,7 +1106,7 @@ subtitle_delta(seq=m, is_final=true)
 
 | 字段 | 类型 | 约束 |
 | :--- | :--- | :--- |
-| `llm.base_url` | string | 0 到 500 字符；非空时必须 `https://` 或 `http://127.0.0.1` 开头 |
+| `llm.base_url` | string | 0 到 500 字符；非空时必须 `https://`、`http://127.0.0.1` 或 `http://localhost` 开头；服务端自动去除尾部 `/` 及误填的 `/chat/completions` 或 `/models` 后缀 |
 | `llm.model` | string | 0 到 120 字符 |
 | `llm.api_key` | string | 0 到 512 字符；GET 时非空值脱敏；PUT 时见 4.3.3 |
 | `llm.temperature` | number | `0.0` 到 `2.0`，默认 `0.7` |
@@ -1333,6 +1333,50 @@ subtitle_delta(seq=m, is_final=true)
 错误：`400 INVALID_ARGUMENT`、`500 INTERNAL_ERROR`。
 
 会话运行中允许修改配置。TTS 连接参数保存后立即参与连接指纹比较：指纹变化时关闭旧连接，下一次合成按新配置重建；新的 LLM 参数在 Sidecar 重启后生效。`compliance_filter_enabled`、`persona.system_prompt`、`persona.welcome_text` 立即生效。
+
+#### 4.3.3.1 `POST /api/config/models`
+
+请求：
+
+```json
+{
+  "base_url": "https://api.openai.com/v1",
+  "api_key": "****a1b2"
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `base_url` | `string \| null` | 可省略；提供非空且不含 `****` 的值时使用请求值；省略、`null` 或包含 `****` 时回退已保存的 `config.llm.base_url`；规范化后须满足 4.2.7 的 `llm.base_url` 约束 |
+| `api_key` | `string \| null` | 可省略；提供且不含 `****` 的值时使用请求值，空字符串表示显式不提供密钥；省略、`null` 或包含 `****` 时回退已保存的 `config.llm.api_key` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "base_url": "https://api.openai.com/v1",
+    "models": ["gpt-4o", "gpt-4o-mini"],
+    "count": 2
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `base_url` | string | 规范化后实际请求的 API 基础地址 |
+| `models` | `string[]` | 上游返回的模型 ID 列表 |
+| `count` | integer | 发现到的模型数量，等于 `models.length` |
+
+V8.0 OpenAI-compatible 行为：
+
+- **URL 规范化**：请求 `{base_url}/models` 或 `{base_url}/chat/completions` 前，服务端统一去除尾部 `/` 与误填的 `/chat/completions` 或 `/models` 后缀。
+- **本机回环免密模式**：`127.0.0.1` 与 `localhost` 上的 OpenAI-compatible 服务（如 Ollama、LM Studio、vLLM）允许 `api_key` 为空；密钥为空时省略 `Authorization` 请求头。
+- **非视觉模型自动降级**：多模态请求包含图片负载且上游返回 HTTP `400` 或 `422` 时，LLM 客户端自动改用纯文本负载重试一次，使仅支持文本的 OpenAI-compatible 模型仍可工作。
+- **脱敏错误**：失败统一返回脱敏中文说明，不得暴露 API Key、上游原始错误或堆栈。
+
+错误：`400 INVALID_ARGUMENT`、`502 UPSTREAM_ERROR`、`504 UPSTREAM_TIMEOUT`、`500 INTERNAL_ERROR`。
 
 #### 4.3.4 `POST /api/session/start`
 
@@ -2441,7 +2485,7 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 | `tts.duration_ms` | integer \| null | 样本时长，`>= 0` |
 | `tts.error` | string \| null | 最多 200 字符的脱敏失败说明 |
 
-未执行的分支返回 `tested=false`、`ok=false`，其余结果字段为 `null`；TTS 的 `sample_rate` 仍为 `24000`。上游鉴权、超时或连接失败属于测试结果，返回 HTTP `200` 且在对应分支设置 `ok=false`，不得把密钥或上游原始错误写入 `error`。成功测试会刷新合规审计中的最近 LLM/TTS 延迟指标。
+未执行的分支返回 `tested=false`、`ok=false`，其余结果字段为 `null`；TTS 的 `sample_rate` 仍为 `24000`。上游鉴权、超时或连接失败属于测试结果，返回 HTTP `200` 且在对应分支设置 `ok=false`，不得把密钥或上游原始错误写入 `error`。连接测试返回脱敏中文诊断，可区分无效密钥（`401`）、模型不存在（`404`）、速率限制（`429`）、本机服务拒绝连接与超时，且不得暴露原始密钥或堆栈。成功测试会刷新合规审计中的最近 LLM/TTS 延迟指标。
 
 错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
 
@@ -3742,3 +3786,25 @@ V7.0 在 Contract `v1.0.0` 内补齐本机音频路由、舞台交互、无画�
 
 - `deploy/scripts/generate-icons.mjs` 按 macOS HIG 以 `824/1024` 内容比例生成 Dock 图标，保留四边透明安全边距与轻微投影；macOS 主图用于生成 `icon.icns` 与 `512×512` 的 `icon.png`。
 - Windows ICO 主图使用 `0.92` 内容比例且不添加投影，再缩放输出 `256`、`48`、`32`、`16` 四种尺寸。
+
+## 11. V8.0 OpenAI 全兼容生态增强与内置图解教程
+
+V8.0 在 Contract `v1.0.0` 内增强 OpenAI-compatible 服务接入与内置图解教程，不引入字段别名、兼容 Shim 或第二套执行入口。
+
+### 11.1 OpenAI 全兼容服务商预设与实时模型发现
+
+- 提供 8 个一键服务商预设：`OpenAI`、`DeepSeek`、`阿里云百炼 DashScope`、`火山方舟 Volcengine Ark`、`硅基流动 SiliconFlow`、`智谱 BigModel`、`OpenRouter`、`本地 Ollama`。
+- 通过 `POST /api/config/models` 实时发现可用模型；调用 `/models` 或 `/chat/completions` 前自动去除基础地址尾部 `/` 与误填的 `/chat/completions` 或 `/models` 后缀。
+- `127.0.0.1` 与 `localhost` 上的 Ollama、LM Studio、vLLM 等本机 OpenAI-compatible 服务支持无密钥运行；密钥为空时省略 `Authorization` 头。
+- 含图片负载的多模态请求收到 HTTP `400` 或 `422` 时，自动改用纯文本负载重试一次，兼容非视觉模型。
+- `POST /api/config/test` 返回脱敏中文诊断，区分无效密钥、模型不存在、速率限制、本机服务拒绝连接与超时，不暴露原始密钥或堆栈。
+
+### 11.2 内置交互式图解教程中心（GuidePanel）
+
+控制台内置 `GuidePanel` 图解教程中心，以可交互图示说明开播链路与关键配置：
+
+1. 5 步端到端开播流程图：配置 API → 选形象 → 选模式开播 → 接入平台/OBS → 实时互动。
+2. Live Companion / OBS 窗口采集与虚拟音频路由图，标明 `BlackHole` / `VB-Cable` 的音频走向。
+3. `9:16` 竖屏电商安全区图，标出 `1080×1920` 画幅中顶部状态与 AI 角标、中部数字人与字幕及商品卡、底部弹幕与购物车避让区域。
+4. 三轨弹幕接入架构图：原生直连、外部 WS 采集器、官方中控台桥接脚本 Webhook。
+5. 交互式按键速查表，覆盖 `Cmd/Ctrl+Shift+X`、`Cmd/Ctrl+Shift+T`、`Cmd/Ctrl+Shift+A` 等快捷键。
