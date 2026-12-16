@@ -7,8 +7,9 @@ import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, 
 import { useStageSocket, type StageSocketStatus } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
+import type { ConfigTab } from './ConfigPanel';
 import { HardwarePanel } from './HardwarePanel';
-import { AvatarPanel } from './AvatarPanel';
+import { AvatarPanel, avatarDisplayName } from './AvatarPanel';
 import { ProductPanel } from './ProductPanel';
 import { StoryPanel } from './StoryPanel';
 import { DanmakuPanel } from './DanmakuPanel';
@@ -21,6 +22,21 @@ const sections = [
   ['gaming', '游戏采集'], ['danmaku', '平台与弹幕'], ['operator', '人工接管'], ['config', '设置'], ['guide', '图解教程'],
 ] as const;
 type Section = (typeof sections)[number][0];
+
+const navigationGroups = [
+  {
+    label: '演播室',
+    items: [['overview', '总览'], ['avatar', '形象'], ['danmaku', '平台与弹幕'], ['operator', '人工接管']] as const,
+  },
+  {
+    label: '内容玩法',
+    items: [['products', '商品'], ['story', '故事'], ['gaming', '游戏采集']] as const,
+  },
+  {
+    label: '系统与帮助',
+    items: [['config', '设置'], ['guide', '图解教程']] as const,
+  },
+] as const;
 
 const sectionIcons: Record<Section, ReactNode> = {
   overview: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>,
@@ -47,6 +63,7 @@ function formatElapsedTime(totalSeconds: number): string {
 
 export function ConsoleApp() {
   const [section, setSection] = useState<Section>('overview');
+  const [configInitialTab, setConfigInitialTab] = useState<ConfigTab>('llm');
   const [health, setHealth] = useState<HealthData | null>(null);
   const [healthError, setHealthError] = useState('');
   const [audit, setAudit] = useState<ComplianceAuditData | null>(null);
@@ -478,25 +495,43 @@ export function ConsoleApp() {
     catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
+  function openConfigTab(tab: ConfigTab) {
+    setConfigInitialTab(tab);
+    setSection('config');
+  }
+
+  function handleGuideNavigate(target: 'overview' | 'config' | 'avatar' | 'danmaku' | 'operator', configTab?: ConfigTab) {
+    if (configTab !== undefined) {
+      openConfigTab(configTab);
+      return;
+    }
+    setSection(target);
+  }
+
   return <div className="pc-console">
     <aside className="pc-sidebar">
       <button type="button" className="pc-brand" onClick={() => setSection('overview')} aria-label="PersonaCast 总览"><span className="pc-brand-mark">P</span><span>PersonaCast</span></button>
       <nav aria-label="控制台">
-        {sections.map(([id, label]) => <button
-          type="button"
-          className={section === id ? 'is-active' : ''}
-          aria-current={section === id ? 'page' : undefined}
-          aria-label={label}
-          title={label}
-          key={id}
-          onClick={() => setSection(id)}
-        >
-          <span className="pc-nav-svg" aria-hidden="true">{sectionIcons[id]}</span>
-          <span className="pc-nav-label">{label}</span>
-          {id === 'config' && !health?.llm_configured && <span className="pc-nav-dot pc-nav-dot-amber" title="LLM 未配置" />}
-          {id === 'danmaku' && events.length > 0 && <span className="pc-nav-pill">{events.length > 99 ? '99+' : events.length}</span>}
-          {id === 'operator' && snapshot?.operator_takeover.active && <span className="pc-nav-pill pc-nav-pill-danger">接管</span>}
-        </button>)}
+        {navigationGroups.map((group) => <div className="pc-nav-group" key={group.label}>
+          <span className="pc-nav-group-label">{group.label}</span>
+          <div className="pc-nav-group-items">
+            {group.items.map(([id, label]) => <button
+              type="button"
+              className={section === id ? 'is-active' : ''}
+              aria-current={section === id ? 'page' : undefined}
+              aria-label={label}
+              title={label}
+              key={id}
+              onClick={() => setSection(id)}
+            >
+              <span className="pc-nav-svg" aria-hidden="true">{sectionIcons[id]}</span>
+              <span className="pc-nav-label">{label}</span>
+              {id === 'config' && !health?.llm_configured && <span className="pc-nav-dot pc-nav-dot-amber" title="LLM 未配置" />}
+              {id === 'danmaku' && events.length > 0 && <span className="pc-nav-pill">{events.length > 99 ? '99+' : events.length}</span>}
+              {id === 'operator' && snapshot?.operator_takeover.active && <span className="pc-nav-pill pc-nav-pill-danger">接管</span>}
+            </button>)}
+          </div>
+        </div>)}
       </nav>
       <div className="pc-side-bottom">
         <span className={`pc-connection-dot ${status === 'open' ? 'is-live' : ''}`} />
@@ -527,7 +562,7 @@ export function ConsoleApp() {
       <div className="pc-content">
         {health && !compatible && <p className="pc-error" role="alert">服务协议 {health.contract_version} 与本控制台不兼容，开播已停用。</p>}
         {healthError && <p className="pc-error" role="alert">健康检查失败 · {healthError} <button type="button" onClick={() => void refreshHealth()}>重新检查</button></p>}
-        {actionError && <div className="pc-error pc-action-error" role="alert"><span>{actionError}</span>{/(缺少配置|CONFIG_INCOMPLETE)/.test(actionError) && <button type="button" onClick={() => { setActionError(''); setSection('config'); }}>前往设置</button>}<button type="button" onClick={() => setActionError('')}>关闭</button></div>}
+        {actionError && <div className="pc-error pc-action-error" role="alert"><span>{actionError}</span>{/(缺少配置|CONFIG_INCOMPLETE)/.test(actionError) && <button type="button" onClick={() => { setActionError(''); openConfigTab('llm'); }}>前往设置</button>}<button type="button" onClick={() => setActionError('')}>关闭</button></div>}
         <div className="pc-section-stack" hidden={section !== 'overview'}>
           <section className="pc-readiness-bar" aria-label="开播准备与延迟遥测">
             <div className="pc-readiness-status">
@@ -535,6 +570,20 @@ export function ConsoleApp() {
               <span className={`pc-ready-badge ${health?.llm_configured ? 'is-ready' : ''}`}><i />LLM {llmReadiness}</span>
               <span className={`pc-ready-badge ${health?.tts_connected ? 'is-ready' : ''}`}><i />TTS {ttsReadiness}</span>
             </div>
+            <ol className="pc-readiness-steps" aria-label="开播就绪进度条">
+              <li className={health?.llm_configured ? 'is-ready' : undefined}>
+                {health?.llm_configured ? <span className="pc-readiness-step">✓</span> : <button type="button" className="pc-readiness-step" onClick={() => openConfigTab('llm')}>1</button>}
+                <span><strong>大模型 API</strong><small>{health?.llm_configured ? '已连接' : '去设置'}</small></span>
+              </li>
+              <li className={health?.tts_connected ? 'is-ready' : undefined}>
+                {health?.tts_connected ? <span className="pc-readiness-step">✓</span> : <button type="button" className="pc-readiness-step" onClick={() => openConfigTab('tts')}>2</button>}
+                <span><strong>火山语音 TTS</strong><small>{health?.tts_connected ? '已连接' : '去设置'}</small></span>
+              </li>
+              <li>
+                <button type="button" className="pc-readiness-step" onClick={() => setSection('avatar')}>3</button>
+                <span><strong>选择形象开播</strong><small>{snapshot ? avatarDisplayName(snapshot.avatar) : '等待形象'}</small></span>
+              </li>
+            </ol>
             <div className="pc-readiness-metrics">
               <div><span>LLM TTFT</span><strong>{audit?.metrics.last_llm_ttft_ms === null || audit?.metrics.last_llm_ttft_ms === undefined ? '—' : `${audit.metrics.last_llm_ttft_ms} ms`}</strong></div>
               <div><span>TTS TTFB</span><strong>{audit?.metrics.last_tts_ttfb_ms === null || audit?.metrics.last_tts_ttfb_ms === undefined ? '—' : `${audit.metrics.last_tts_ttfb_ms} ms`}</strong></div>
@@ -679,9 +728,9 @@ export function ConsoleApp() {
           </section>
           <HardwarePanel hardware={hardware} telemetry={telemetry} loading={hardwareLoading} error={hardwareError} refresh={refreshHardware} />
         </div>
-        {section === 'config' && <ConfigPanel onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
+        {section === 'config' && <ConfigPanel initialTab={configInitialTab} onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
         {section === 'guide' && <GuidePanel
-          onNavigate={setSection}
+          onNavigate={handleGuideNavigate}
           onCopyObsUrl={(layout) => void copyStage(layout)}
           onOpenDesktopPet={window.personacast?.openDesktopPetWindow ? () => void openDesktopPet() : undefined}
           onOpenDesktopStage={window.personacast?.openStageWindow ? () => void openDesktopStage() : undefined}

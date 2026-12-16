@@ -36,6 +36,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V6.0 多平台直播**：9 平台统一弹幕接入、原生 / 外部 WebSocket / 官方中控台桥接三轨并行，新增 `order` 实时播报、`like` 聚合与 `product_name` 商品关联，以及 `1080×1920` 竖屏电商舞台和 AI 合规角标。
 - **V7.0 音视频与桌面体验**：系统音频输出可路由至 `BlackHole` / `VB-Cable`，总览舞台支持监听静音与语音连麦麦克风输入，`GamingDirector` 可在无画面时回复弹幕，macOS Dock 图标遵循 HIG `824/1024` 规范。
 - **V8.0 OpenAI 全兼容生态**：8 个服务商一键预设、实时 `/models` 发现、基础地址自动规范化与本机回环免密模式；非视觉模型在 HTTP `400/422` 后自动改用纯文本重试，连接测试提供脱敏中文诊断。控制台内置 `GuidePanel` 交互式图解教程。
+- **V9.0 极简设置与形象演播台**：Cherry Studio 风格 4 标签页设置中心与底部固定保存栏，支持保存前用 `POST /api/config/test` 实测草稿；OpenAI-compatible 中继支持 `/v1` 自动回退与同源密钥复用，火山 V3 TTS 仅凭 `App ID` + `Access Token` 自动探测资源与音色；内置 3 套即开即用的 3D VRM / 2D Live2D / 真人预置形象与 Amica / AIRI 风格双栏形象演播台。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -52,10 +53,10 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 
 1. **启动 PersonaCast。** 应用会在本机启动 sidecar，并打开控制台 `http://127.0.0.1:8765/console`。等待本地引擎就绪后再操作。
 2. **在「设置」中填入两项云 API。**
-   - **多模态 LLM**：`API 地址`、`模型`、`API Key`。
-   - **火山引擎 TTS**：`App ID`、`Access Token`、`Resource ID`、`音色`、`集群`。
-   - 点击「保存设置」。凭据只写入本机用户数据目录，下次开播时生效。
-3. **在「形象」选择数字人。** 类型可选 `VRM`（3D）、`Live2D` 或 `真人`（Photorealistic）。VRM 与 Live2D 内置程序化形象，也可上传自己的资产；真人默认使用内置示例，可替换为图片与状态视频。确认缩放、偏移后点击「应用形象」。
+   - **多模态 LLM**：`API 地址`、`模型`、`API Key`；可一键发现模型，基础地址省略 `/v1` 时会自动回退补全。
+   - **火山引擎 TTS**：`App ID`、`Access Token`；可点击「自动探测」发现已授权的 `Resource ID` 与音色。`集群` 为可选项，V3 双向流式由 `Resource ID` 路由，留空即可。
+   - 可先测试当前草稿确认链路，再点击「保存设置」。凭据只写入本机用户数据目录，下次开播时生效。
+3. **在「形象」选择数字人。** 类型可选 `VRM`（3D）、`Live2D` 或 `真人`（Photorealistic）。内置 3 套 3D VRM / 2D Live2D / 真人预置形象，无需上传即可选中即用，也可上传自己的资产；调整缩放、偏移后点击「应用构图」。
 4. **切换直播模式。** 在控制台顶部选择「电商带货」`ECOMMERCE`、「游戏陪玩」`GAMING`、「深夜故事」`STORY` 或「语音连麦」`VOICE_CHAT`，然后点击「开始直播」。
 5. **接入 OBS。** 添加「浏览器」源，URL 填：
    ```text
@@ -174,6 +175,18 @@ V8.0 在 Contract `v1.0.0` 内完善 OpenAI API 兼容服务接入，并在控�
 | 模型发现与连接 | 通过 `POST /api/config/models` 实时发现模型；自动去除基础地址尾部 `/` 及误填的 `/chat/completions` 或 `/models` 后缀；`127.0.0.1` / `localhost` 上的 Ollama、LM Studio、vLLM 支持无密钥模式。 |
 | 兼容与诊断 | 非视觉模型收到 HTTP `400/422` 时自动改用纯文本重试一次；连接测试以脱敏中文说明区分无效密钥、模型不存在、速率限制、本机服务拒绝连接与超时。 |
 | 内置图解教程 | 控制台 `GuidePanel` 交互式图解教程中心涵盖开播流程、Live Companion / OBS 窗口采集与虚拟音频路由、`1080×1920` 竖屏电商安全区、三轨弹幕接入架构，以及快捷键速查表。 |
+
+## V9.0 极简设置中心与预置形象演播台 · Streamlined Settings & Avatar Studio
+
+V9.0 在 Contract `v1.0.0` 内把设置与形象流程收敛为向导式界面，本地服务仍只监听 `127.0.0.1:8765`。
+
+| 范围 | 升级 |
+| :--- | :--- |
+| 极简设置中心 | Cherry Studio 风格 4 标签页（`LLM` / `语音 TTS` / `主播人设` / `系统与音频`），底部固定保存栏展示未保存修改（dirty state），并支持保存前用 `POST /api/config/test` 实测当前草稿。 |
+| OpenAI-compatible 自动发现 | `POST /api/config/models` 实时发现模型；基础地址省略 `/v1` 时自动回退补全；草稿地址与已保存地址同源且未填新密钥时复用已保存密钥，跨源时绝不复用。 |
+| 火山 V3 TTS 自动发现 | `POST /api/config/tts/probe` 仅凭 `App ID` 与 `Access Token` 自动探测已授权的 `Resource ID` 与可用音色；`集群` 可选可留空，双向流式使用官方 `BidirectionalTTS` `req_params`。 |
+| 预置形象演播台 | 内置 3 套无需手动上传即可测试的预置形象（3D VRM / 2D Live2D / Photorealistic 真人）；Amica / AIRI 风格双栏 `Avatar Studio` 提供左侧预置库、视觉控制、变换滑块与可折叠多状态视频槽位，右侧吸顶实时预览与情绪/动作测试器。 |
+| 草稿实测 | `POST /api/config/test` 支持可选的 `llm` / `tts` 草稿覆盖（含 `api_key`、`access_token` 等字段），仅用于本次测试，不写入 `config.json`。 |
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

@@ -30,6 +30,8 @@ from backend.schemas import (
     ConfigTestLLMData,
     ConfigTestRequest,
     ConfigTestTTSData,
+    ConfigTTSProbeData,
+    ConfigTTSProbeRequest,
     DanmakuBridgeScriptData,
     DanmakuConnectRequest,
     DanmakuInjectData,
@@ -81,6 +83,7 @@ from backend.services.llm_client import (
     LLMClient,
     is_local_llm_base_url,
     normalize_openai_base_url,
+    same_origin,
 )
 from backend.services.platform_catalog import (
     build_platform_metadata_list,
@@ -90,7 +93,11 @@ from backend.services.real_avatar_engine import RealAvatarEngine
 from backend.services.screen_capture import ScreenCaptureService
 from backend.services.stage_hub import StageHub
 from backend.services.viewer_memory import ViewerMemory
-from backend.services.volcengine_tts import VolcengineTTS
+from backend.services.volcengine_tts import (
+    VolcengineTTS,
+    VolcengineTTSHandshakeError,
+    probe_volcengine_resources,
+)
 from backend.directors.base import BaseDirector, model_data, new_ulid, timestamp_ms
 
 LOGGER = logging.getLogger(__name__)
@@ -104,6 +111,53 @@ def _format_config_test_error(service: str, error: Exception) -> str:
     status_code = getattr(response, "status_code", None)
     if status_code is None:
         status_code = getattr(error, "status_code", None)
+    if service == "TTS":
+        detail = str(error).casefold()
+        if isinstance(error, VolcengineTTSHandshakeError):
+            status_code = getattr(error, "status_code", status_code)
+        if status_code == 403 or any(
+            marker in detail
+            for marker in ("not granted", "permission", "resource denied")
+        ) or ("resource" in detail and "denied" in detail):
+            message = "火山控制台尚未开通该 Resource ID 权限，请点击「自动识别已开通版本」或在火山控制台开通对应语音模型"
+        elif status_code == 401 or any(
+            marker in detail
+            for marker in (
+                "unauthorized",
+                "auth",
+                "invalid token",
+                "access key",
+                "signature",
+                "app_key",
+                "appid",
+            )
+        ):
+            message = "App ID 或 Access Token 鉴权失败，请检查火山语音凭证"
+        elif any(
+            marker in detail
+            for marker in (
+                "speaker",
+                "voice_type",
+                "voice",
+                "uranus",
+                "moon",
+                "mars",
+                "not found",
+                "unsupported",
+            )
+        ) and any(
+            marker in detail
+            for marker in ("voice", "speaker", "resource", "model", "音色")
+        ):
+            message = "音色与当前 Resource ID 版本不匹配（2.0 需使用 _uranus_bigtts 音色）"
+        elif isinstance(
+            error,
+            (httpx.ConnectError, httpx.TimeoutException, TimeoutError, ConnectionError, OSError),
+        ):
+            message = "无法连接到火山语音服务，请检查网络或代理设置"
+        else:
+            message = "TTS 连接测试失败，请核对 App ID、Access Token、Resource ID 与音色"
+        return message[:200]
     if isinstance(status_code, int):
         if status_code in {401, 403}:
             message = "鉴权失败（HTTP 401/403），请检查 API Key"
@@ -123,7 +177,7 @@ def _format_config_test_error(service: str, error: Exception) -> str:
         (httpx.ConnectError, httpx.TimeoutException, TimeoutError, ConnectionError, OSError),
     ):
         return "无法连接到 API 地址，请检查网络或代理设置"
-    return f"{service} 连接测试失败"[:200]
+    return "LLM 连接测试失败"[:200]
 
 
 _SEED_PRODUCTS: tuple[dict[str, Any], ...] = (
@@ -726,13 +780,90 @@ class AppRuntime:
     async def test_config(self, payload: ConfigTestRequest) -> ConfigTestData:
         if self.config_store is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
-        config = await self.config_store.get_raw()
+        stored_config = await self.config_store.get_raw()
+        config = copy.deepcopy(stored_config)
+        if payload.llm is not None:
+            stored_llm = stored_config.get("llm", {})
+            if not isinstance(stored_llm, Mapping):
+                stored_llm = {}
+            effective_llm = config.setdefault("llm", {})
+            draft_llm = payload.llm.model_dump(mode="python", exclude_none=True)
+            effective_llm.update(draft_llm)
+            stored_base_url = normalize_openai_base_url(
+                str(stored_llm.get("base_url") or "")
+            )
+            effective_base_url = normalize_openai_base_url(
+                str(effective_llm.get("base_url") or "")
+            )
+            stored_api_key = str(stored_llm.get("api_key") or "").strip()
+            draft_api_key = payload.llm.api_key
+            if draft_api_key is None:
+                reuse_key = same_origin(effective_base_url, stored_base_url) or (
+                    payload.llm.base_url is None or effective_base_url == stored_base_url
+                )
+                effective_llm["api_key"] = stored_api_key if reuse_key else ""
+            elif not draft_api_key.strip():
+                effective_llm["api_key"] = ""
+            elif draft_api_key.strip().startswith(MASKED_SECRET_PREFIX):
+                effective_llm["api_key"] = (
+                    stored_api_key
+                    if same_origin(effective_base_url, stored_base_url)
+                    else ""
+                )
+            else:
+                effective_llm["api_key"] = draft_api_key.strip()
+
+        if payload.tts is not None:
+            stored_tts = stored_config.get("tts", {})
+            if not isinstance(stored_tts, Mapping):
+                stored_tts = {}
+            effective_tts = config.setdefault("tts", {})
+            draft_tts = payload.tts.model_dump(mode="python", exclude_none=True)
+            effective_tts.update(draft_tts)
+            stored_app_id = str(stored_tts.get("app_id") or "").strip()
+            effective_app_id = str(effective_tts.get("app_id") or "").strip()
+            same_app = (
+                not effective_app_id
+                or not stored_app_id
+                or effective_app_id == stored_app_id
+            )
+            stored_access_token = str(stored_tts.get("access_token") or "").strip()
+            draft_access_token = payload.tts.access_token
+            if draft_access_token is None:
+                effective_tts["access_token"] = stored_access_token if same_app else ""
+            elif not draft_access_token.strip():
+                effective_tts["access_token"] = ""
+            elif draft_access_token.strip().startswith(MASKED_SECRET_PREFIX):
+                effective_tts["access_token"] = stored_access_token if same_app else ""
+            else:
+                effective_tts["access_token"] = draft_access_token.strip()
+
         llm = self._skipped_llm_test()
         tts = self._skipped_tts_test()
         if payload.target in {"llm", "all"}:
-            llm = await self._test_llm_config(config, payload.sample_text)
+            llm_config = config.get("llm", {})
+            if not all(
+                llm_config.get(field) for field in ("base_url", "model")
+            ):
+                llm = self._failed_llm_test("LLM 配置不完整，请填写 API 地址与模型名")
+            elif (
+                not is_local_llm_base_url(str(llm_config.get("base_url") or ""))
+                and not llm_config.get("api_key")
+            ):
+                llm = self._failed_llm_test("LLM 配置不完整，请填写 API Key")
+            else:
+                llm = await self._test_llm_config(config, payload.sample_text)
         if payload.target in {"tts", "all"}:
-            tts = await self._test_tts_config(config, payload.sample_text)
+            tts_config = config.get("tts", {})
+            if not all(
+                tts_config.get(field)
+                for field in ("app_id", "access_token", "resource_id", "voice_type")
+            ):
+                tts = self._failed_tts_test(
+                    "TTS 配置不完整，请填写 App ID、Access Token、Resource ID 与音色"
+                )
+            else:
+                tts = await self._test_tts_config(config, payload.sample_text)
         return ConfigTestData(llm=llm, tts=tts)
 
     async def list_llm_models(self, payload: ConfigModelsRequest) -> ConfigModelsData:
@@ -762,7 +893,7 @@ class AppRuntime:
         ):
             raise ValueError("INVALID_ARGUMENT")
 
-        same_base_url = normalized_base_url == normalized_stored_base_url
+        same_base_url = same_origin(normalized_base_url, normalized_stored_base_url)
         if payload.api_key is not None:
             stripped_api_key = payload.api_key.strip()
             if payload.api_key == "" or stripped_api_key == "":
@@ -789,7 +920,7 @@ class AppRuntime:
         )
         try:
             try:
-                models = await client.list_models(
+                resolved_base_url, models = await client.list_models(
                     base_url=normalized_base_url,
                     api_key=resolved_api_key,
                 )
@@ -808,10 +939,44 @@ class AppRuntime:
         finally:
             await client.close()
         return ConfigModelsData(
-            base_url=normalized_base_url,
+            base_url=resolved_base_url,
             models=models,
             count=len(models),
         )
+
+    async def probe_tts_config(
+        self, payload: ConfigTTSProbeRequest
+    ) -> ConfigTTSProbeData:
+        if self.config_store is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        raw = await self.config_store.get_raw()
+        stored_tts = raw.get("tts", {})
+        if not isinstance(stored_tts, Mapping):
+            stored_tts = {}
+        stored_app_id = str(stored_tts.get("app_id") or "").strip()
+        app_id = (
+            payload.app_id.strip()
+            if payload.app_id is not None
+            else stored_app_id
+        )
+        stored_access_token = str(stored_tts.get("access_token") or "").strip()
+        same_app = not stored_app_id or stored_app_id == app_id
+        if payload.access_token is None:
+            access_token = (
+                stored_access_token
+                if payload.app_id is None or same_app
+                else ""
+            )
+        elif not payload.access_token.strip():
+            access_token = ""
+        elif payload.access_token.strip().startswith(MASKED_SECRET_PREFIX):
+            access_token = stored_access_token if same_app else ""
+        else:
+            access_token = payload.access_token.strip()
+        if not app_id or not access_token:
+            raise ValueError("INVALID_ARGUMENT")
+        result = await probe_volcengine_resources(app_id, access_token)
+        return ConfigTTSProbeData.model_validate(result)
 
     async def _test_llm_config(
         self, config: Mapping[str, Any], sample_text: str
@@ -1530,7 +1695,7 @@ class AppRuntime:
         llm_fields = ("base_url", "model")
         if not is_local_llm_base_url(llm_base_url):
             llm_fields = (*llm_fields, "api_key")
-        for section, fields in (("llm", llm_fields), ("tts", ("app_id", "access_token", "resource_id", "voice_type", "cluster"))):
+        for section, fields in (("llm", llm_fields), ("tts", ("app_id", "access_token", "resource_id", "voice_type"))):
             values = config.get(section, {})
             missing.extend(f"{section}.{field}" for field in fields if not values.get(field))
         return missing

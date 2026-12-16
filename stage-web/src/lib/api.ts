@@ -8,6 +8,9 @@ import type {
   ConfigPatch,
   ConfigResponseData,
   ConfigTestData,
+  ConfigTestRequest,
+  ConfigTTSProbeData,
+  ConfigTTSProbeRequest,
   CreateProductRequest,
   CreateStoryRequest,
   DanmakuConnectData,
@@ -153,10 +156,10 @@ export interface PersonaCastApi {
   getHardware(refresh?: boolean): Promise<HardwareProfile>;
   getConfig(): Promise<ConfigResponseData>;
   updateConfig(patch: ConfigPatch): Promise<ConfigResponseData>;
-  testConfig(payload: {
-    target: "llm" | "tts" | "all";
-    sample_text?: string;
-  }): Promise<ConfigTestData>;
+  testConfig(payload: ConfigTestRequest): Promise<ConfigTestData>;
+  probeTtsConfig(
+    payload?: ConfigTTSProbeRequest,
+  ): Promise<ConfigTTSProbeData>;
   fetchConfigModels(payload?: ConfigModelsRequest): Promise<ConfigModelsData>;
   getComplianceAudit(): Promise<ComplianceAuditData>;
   seedTemplates(kind: "ecommerce" | "story" | "all"): Promise<TemplateSeedData>;
@@ -299,13 +302,19 @@ export const api: PersonaCastApi = {
     });
   },
 
-  testConfig(payload: {
-    target: "llm" | "tts" | "all";
-    sample_text?: string;
-  }): Promise<ConfigTestData> {
+  testConfig(payload: ConfigTestRequest): Promise<ConfigTestData> {
     return request<ConfigTestData>("/api/config/test", {
       method: "POST",
       body: payload,
+    });
+  },
+
+  probeTtsConfig(
+    payload?: ConfigTTSProbeRequest,
+  ): Promise<ConfigTTSProbeData> {
+    return request<ConfigTTSProbeData>("/api/config/tts/probe", {
+      method: "POST",
+      body: payload ?? {},
     });
   },
 

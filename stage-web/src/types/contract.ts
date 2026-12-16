@@ -643,6 +643,15 @@ export interface ConfigResponseData {
   config: Config;
 }
 
+export type ConfigTestTarget = "llm" | "tts" | "all";
+
+export interface ConfigTestRequest {
+  target: ConfigTestTarget;
+  sample_text?: string;
+  llm?: ConfigPatch["llm"];
+  tts?: ConfigPatch["tts"];
+}
+
 export interface ConfigTestData {
   llm: {
     tested: boolean;
@@ -661,6 +670,35 @@ export interface ConfigTestData {
     error: string | null;
   };
 }
+
+export type ConfigTestResponse = ApiResponse<ConfigTestData>;
+
+export interface TTSVoiceOption {
+  label: string;
+  voice_type: string;
+}
+
+export interface TTSResourceProbeItem {
+  resource_id: string;
+  label: string;
+  granted: boolean;
+  reason: string | null;
+  recommended_voices: TTSVoiceOption[];
+}
+
+export interface ConfigTTSProbeRequest {
+  app_id?: string | null;
+  access_token?: string | null;
+}
+
+export interface ConfigTTSProbeData {
+  granted: TTSResourceProbeItem[];
+  denied: TTSResourceProbeItem[];
+  suggested_resource_id: string | null;
+  suggested_voice_type: string | null;
+}
+
+export type ConfigTTSProbeResponse = ApiResponse<ConfigTTSProbeData>;
 
 export interface ConfigModelsRequest {
   base_url?: string | null;

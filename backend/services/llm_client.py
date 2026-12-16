@@ -15,6 +15,44 @@ import httpx
 LOGGER = logging.getLogger(__name__)
 
 
+def same_origin(url_a: str, url_b: str) -> bool:
+    def origin(raw: str) -> tuple[str, str, int] | None:
+        try:
+            parsed = urlsplit(raw.strip())
+            scheme = parsed.scheme.lower()
+            hostname = parsed.hostname
+            port = parsed.port
+        except ValueError:
+            return None
+        if scheme not in {"http", "https"} or not hostname:
+            return None
+        effective_port = (
+            port if port is not None else (443 if scheme == "https" else 80)
+        )
+        return scheme, hostname.lower(), effective_port
+
+    first = origin(url_a)
+    return first is not None and first == origin(url_b)
+
+
+def _has_empty_path(url: str) -> bool:
+    try:
+        return urlsplit(url.strip()).path in {"", "/"}
+    except ValueError:
+        return False
+
+
+def _is_html_response(response: httpx.Response) -> bool:
+    content_type = response.headers.get("content-type", "").lower()
+    if "text/html" in content_type or "application/xhtml" in content_type:
+        return True
+    try:
+        body = response.content.lstrip().lower()
+    except httpx.ResponseNotRead:
+        return False
+    return body.startswith((b"<!doctype", b"<html"))
+
+
 def normalize_openai_base_url(raw: str) -> str:
     value = raw.strip().rstrip("/")
     if not value:
@@ -221,6 +259,8 @@ class LLMClient:
             headers["Authorization"] = f"Bearer {api_key}"
         attempt_images = list(images or [])
         retried_text_only = False
+        active_base_url = base_url
+        retried_v1_prefix = False
 
         def build_request_messages(
             request_images: Sequence[Mapping[str, str]],
@@ -263,11 +303,36 @@ class LLMClient:
             try:
                 async with client.stream(
                     "POST",
-                    f"{base_url}/chat/completions",
+                    f"{active_base_url}/chat/completions",
                     json=request_payload,
                     headers=headers,
                     timeout=timeout_sec,
                 ) as response:
+                    if (
+                        not retried_v1_prefix
+                        and _has_empty_path(active_base_url)
+                        and 200 <= response.status_code < 300
+                        and "text/event-stream"
+                        not in response.headers.get("content-type", "").lower()
+                        and not response.is_stream_consumed
+                    ):
+                        await response.aread()
+                    if (
+                        not first_token_seen
+                        and not retried_v1_prefix
+                        and _has_empty_path(active_base_url)
+                        and (
+                            response.status_code in {404, 405}
+                            or (
+                                200 <= response.status_code < 300
+                                and _is_html_response(response)
+                            )
+                        )
+                    ):
+                        LOGGER.info("LLM endpoint rejected base path; retrying with /v1")
+                        active_base_url = f"{active_base_url}/v1"
+                        retried_v1_prefix = True
+                        continue
                     response.raise_for_status()
                     line_iterator = response.aiter_lines().__aiter__()
                     while not cancel_event.is_set():
@@ -368,7 +433,7 @@ class LLMClient:
         *,
         base_url: str | None = None,
         api_key: str | None = None,
-    ) -> list[str]:
+    ) -> tuple[str, list[str]]:
         target_base_url = normalize_openai_base_url(
             base_url
             if base_url is not None
@@ -383,40 +448,81 @@ class LLMClient:
         if target_api_key:
             headers["Authorization"] = f"Bearer {target_api_key}"
         client = await self._get_client()
-        request = client.build_request(
-            "GET",
-            f"{target_base_url}/models",
-            headers=headers,
-            timeout=10.0,
-        )
-        if not target_api_key and "Authorization" in request.headers:
-            del request.headers["Authorization"]
-        response = await client.send(request)
-        response.raise_for_status()
-        payload = response.json()
-
-        entries: list[Any] = []
-        if isinstance(payload, Mapping):
-            for key in ("data", "models"):
-                value = payload.get(key)
-                if isinstance(value, list):
-                    entries.extend(value)
-        elif isinstance(payload, list):
-            entries.extend(payload)
-
-        models: set[str] = set()
-        for entry in entries:
-            if isinstance(entry, str):
-                model_name = entry.strip()
-            elif isinstance(entry, Mapping):
-                model_name = entry.get("id", "")
-                if not isinstance(model_name, str) or not model_name.strip():
-                    model_name = entry.get("name", "")
-                if not isinstance(model_name, str):
-                    continue
-                model_name = model_name.strip()
+        async def request_models(url: str) -> tuple[httpx.Response, list[str]]:
+            request = client.build_request(
+                "GET",
+                url,
+                headers=headers,
+                timeout=10.0,
+            )
+            if not target_api_key and "Authorization" in request.headers:
+                del request.headers["Authorization"]
+            response = await client.send(request)
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, Mapping):
+                if not any(key in payload for key in ("data", "models")):
+                    raise ValueError("LLM models response has no data or models field")
+                entries = [
+                    entry
+                    for key in ("data", "models")
+                    for entry in (
+                        payload.get(key)
+                        if isinstance(payload.get(key), list)
+                        else []
+                    )
+                ]
+            elif isinstance(payload, list):
+                entries = payload
             else:
-                continue
-            if model_name:
-                models.add(model_name)
-        return sorted(models)
+                raise ValueError("LLM models response must be an object or list")
+
+            models: set[str] = set()
+            for entry in entries:
+                if isinstance(entry, str):
+                    model_name = entry.strip()
+                elif isinstance(entry, Mapping):
+                    model_name = entry.get("id", "")
+                    if not isinstance(model_name, str) or not model_name.strip():
+                        model_name = entry.get("name", "")
+                    if not isinstance(model_name, str):
+                        continue
+                    model_name = model_name.strip()
+                else:
+                    continue
+                if model_name:
+                    models.add(model_name)
+            return response, sorted(models)
+
+        original_error: Exception | None = None
+        try:
+            response, models = await request_models(f"{target_base_url}/models")
+            if not _is_html_response(response):
+                return target_base_url, models
+            original_error = ValueError("LLM models endpoint returned a non-JSON response")
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code not in {404, 405} or not _has_empty_path(target_base_url):
+                raise
+            original_error = error
+        except ValueError as error:
+            original_error = error
+
+        if not _has_empty_path(target_base_url):
+            if original_error is not None:
+                raise original_error
+            raise ValueError("LLM models endpoint returned an invalid response")
+
+        try:
+            response, models = await request_models(f"{target_base_url}/v1/models")
+            if _is_html_response(response):
+                raise ValueError("LLM models endpoint returned a non-JSON response")
+            return f"{target_base_url}/v1", models
+        except Exception as error:
+            if (
+                isinstance(error, httpx.HTTPStatusError)
+                and error.response.status_code in {401, 403}
+            ):
+                raise
+            if original_error is not None:
+                raise original_error
+            raise

@@ -1,9 +1,10 @@
 import { useId, useState } from 'react';
+import type { ConfigTab } from './ConfigPanel';
 
 export type GuideTargetSection = 'overview' | 'config' | 'avatar' | 'danmaku' | 'operator';
 
 export interface GuidePanelProps {
-  onNavigate: (section: GuideTargetSection) => void;
+  onNavigate: (section: GuideTargetSection, configTab?: ConfigTab) => void;
   onCopyObsUrl: (layout: 'landscape' | 'portrait') => void;
   onOpenDesktopPet?: () => void;
   onOpenDesktopStage?: () => void;
@@ -194,7 +195,7 @@ export function GuidePanel({ onNavigate, onCopyObsUrl, onOpenDesktopPet, onOpenD
           <li>实时互动</li>
         </ol>
         <div className="pc-actions pc-guide-actions">
-          <button type="button" className="pc-guide-cta pc-guide-cta--primary" onClick={() => onNavigate('config')}>去配置模型与语音</button>
+          <button type="button" className="pc-guide-cta pc-guide-cta--primary" onClick={() => onNavigate('config', 'llm')}>去配置模型与语音</button>
           <button type="button" className="pc-guide-cta" onClick={() => onCopyObsUrl('portrait')}>复制 9:16 地址</button>
         </div>
       </article>}
@@ -208,7 +209,7 @@ export function GuidePanel({ onNavigate, onCopyObsUrl, onOpenDesktopPet, onOpenD
               <p>选服务商预设</p>
               <ul className="pc-guide-provider-list">{providerNames.map((name) => <li key={name}>{name}</li>)}</ul>
               <ul className="pc-guide-wire-fields"><li>API 地址</li><li>API Key <span aria-hidden="true">••••••••</span></li></ul>
-              <ol><li>拉取可用模型并选择模型</li><li><strong>保存设置</strong> → 测试大模型连通</li></ol>
+              <ol><li>拉取可用模型并选择模型</li><li>直接用草稿测试，确认后保存设置</li></ol>
             </div>
           </section>
           <section className="pc-guide-wireframe">
@@ -216,13 +217,13 @@ export function GuidePanel({ onNavigate, onCopyObsUrl, onOpenDesktopPet, onOpenD
             <div>
               <p>填写火山引擎凭据</p>
               <ul className="pc-guide-wire-fields"><li>App ID</li><li>Access Token <span aria-hidden="true">••••••••</span></li><li>Resource ID</li></ul>
-              <ol><li>选择常用音色预设，如爽快思思或灿灿</li><li><strong>保存设置</strong> → 测试火山语音并试听</li></ol>
+              <ol><li>一键探测已开通版本并选择音色</li><li>直接试听草稿配置，确认后保存设置</li></ol>
             </div>
           </section>
         </div>
-        <p className="pc-guide-note">连通性测试读取已生效的配置。请先保存，再测试。电商看商品和游戏看屏的图片请求被上游以 400 或 422 拒绝时，PersonaCast 会改用纯文本重试。</p>
+        <p className="pc-guide-note">连通测试与试听可直接使用当前草稿，满意后再保存。电商看商品和游戏看屏的图片请求被上游以 400 或 422 拒绝时，PersonaCast 会改用纯文本重试。</p>
         <div className="pc-actions pc-guide-actions">
-          <button type="button" className="pc-guide-cta pc-guide-cta--primary" onClick={() => onNavigate('config')}>前往设置配置模型与语音</button>
+          <button type="button" className="pc-guide-cta pc-guide-cta--primary" onClick={() => onNavigate('config', 'llm')}>前往设置配置模型与语音</button>
         </div>
       </article>}
 
@@ -237,7 +238,7 @@ export function GuidePanel({ onNavigate, onCopyObsUrl, onOpenDesktopPet, onOpenD
           {onOpenDesktopPet && <button type="button" className="pc-guide-cta" onClick={onOpenDesktopPet}>一键弹出透明桌面挂件</button>}
           {onOpenDesktopStage && <button type="button" className="pc-guide-cta" onClick={onOpenDesktopStage}>打开 1080p 独立舞台</button>}
           <button type="button" className="pc-guide-cta" onClick={() => onCopyObsUrl('portrait')}>复制 9:16 竖屏地址</button>
-          <button type="button" className="pc-guide-cta" onClick={() => onNavigate('config')}>前往音频设置选虚拟声卡</button>
+          <button type="button" className="pc-guide-cta" onClick={() => onNavigate('config', 'audio')}>前往音频设置选虚拟声卡</button>
         </div>
       </article>}
 

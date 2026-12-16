@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import struct
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Any
 
+import websockets.exceptions as websocket_exceptions
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
@@ -76,6 +78,34 @@ class _StyleRejected(RuntimeError):
     """The upstream rejected the optional textual emotion marker."""
 
 
+class VolcengineTTSHandshakeError(RuntimeError):
+    def __init__(self, status_code: int | None, detail: str) -> None:
+        self.status_code = status_code
+        self.detail = detail
+        status = f"HTTP {status_code}" if status_code is not None else "HTTP unknown"
+        super().__init__(f"Volcengine TTS handshake failed ({status}): {detail}")
+
+
+def _sanitize_handshake_detail(body: bytes | bytearray | str, credentials: tuple[str, ...]) -> str:
+    text = body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else str(body)
+    for credential in credentials:
+        if credential:
+            text = text.replace(credential, "[redacted]")
+    text = re.sub(
+        r'(?i)(authorization\s*[:=]\s*["\']?)[^"\'\r\n,}]+',
+        r"\1[redacted]",
+        text,
+    )
+    text = re.sub(
+        r'(?i)("?(?:x-api-)?(?:app[_-]?(?:id|key)|access[_-]?(?:key|token)|connect[_-]?id|token|authorization|cookie|secret|api[_-]?key)"?\s*[:=]\s*"?)[^",}\s]+',
+        r'\1[redacted]',
+        text,
+    )
+    text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[redacted]", text)
+    text = " ".join(text.split())
+    return text[:400] or "服务端拒绝 WebSocket 握手"
+
+
 def _read_config(config: Mapping[str, Any] | object, key: str, env_name: str) -> str:
     env_value = os.environ.get(env_name)
     if env_value:
@@ -96,10 +126,13 @@ def _encode_event(event_id: int, *, session_id: str = "", payload: dict[str, Any
         encoded_session = session_id.encode("utf-8")
         frame.extend(struct.pack(">I", len(encoded_session)))
         frame.extend(encoded_session)
-    if payload is not None:
-        encoded_payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        frame.extend(struct.pack(">I", len(encoded_payload)))
-        frame.extend(encoded_payload)
+    encoded_payload = json.dumps(
+        payload if payload is not None else {},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    frame.extend(struct.pack(">I", len(encoded_payload)))
+    frame.extend(encoded_payload)
     return bytes(frame)
 
 
@@ -110,24 +143,34 @@ def _decode_server_message(frame: bytes) -> _ServerMessage:
     flags = frame[1] & 0x0F
     offset = (frame[0] & 0x0F) * 4
     if message_type == 0x0F:
+        if offset + 8 > len(frame):
+            return _ServerMessage(message_type, None, b"")
         error_code, payload_size = struct.unpack_from(">II", frame, offset)
-        payload = frame[offset + 8:offset + 8 + payload_size]
+        payload = frame[offset + 8:min(len(frame), offset + 8 + payload_size)]
         return _ServerMessage(message_type, None, _decompress(frame, payload), error_code)
 
     event_id = None
     if flags & 0x04:
+        if offset + 4 > len(frame):
+            return _ServerMessage(message_type, None, b"")
         event_id = struct.unpack_from(">i", frame, offset)[0]
         offset += 4
-        if event_id in {150, 152, 153, 250, 350, 351, 352, 359, 362}:
-            session_size = struct.unpack_from(">I", frame, offset)[0]
-            offset += 4 + session_size
+        id_events = {50, 51, 52, 150, 152, 153, 250, 350, 351, 352, 359, 362}
+        if event_id in id_events:
+            if offset + 4 > len(frame):
+                return _ServerMessage(message_type, event_id, b"")
+            id_size = struct.unpack_from(">I", frame, offset)[0]
+            if offset + 4 + id_size <= len(frame):
+                offset += 4 + id_size
+            else:
+                return _ServerMessage(message_type, event_id, b"")
     elif flags in {0x1, 0x3}:
         offset += 4
 
-    if offset == len(frame):
+    if offset >= len(frame) or offset + 4 > len(frame):
         return _ServerMessage(message_type, event_id, b"")
     payload_size = struct.unpack_from(">I", frame, offset)[0]
-    payload = frame[offset + 4:offset + 4 + payload_size]
+    payload = frame[offset + 4:min(len(frame), offset + 4 + payload_size)]
     return _ServerMessage(message_type, event_id, _decompress(frame, payload))
 
 
@@ -276,14 +319,32 @@ class VolcengineTTS:
                                 session_id=session_id,
                                 payload=self._session_payload(
                                     settings,
-                                    tts_emotion=tts_emotion,
-                                    emotion_scale=emotion_scale,
+                                    tts_emotion="neutral" if retry_without_style else tts_emotion,
+                                    emotion_scale=1.0 if retry_without_style else emotion_scale,
                                 ),
                             )
                         )
                         session_start = await self._receive_expected_or_cancel(
                             websocket, {150}, cancel_event
                         )
+                    except RuntimeError as error:
+                        if (
+                            tts_emotion != "neutral"
+                            and not retry_without_style
+                            and _is_style_rejection(str(error))
+                        ):
+                            self._rejected_styles.add((fingerprint, style_tag or tts_emotion))
+                            retry_without_style = True
+                            session_id = None
+                            active_finish_sent = None
+                            await self._close_connection(send_finish=False)
+                            if not await self._ensure_connection(settings, fingerprint, cancel_event):
+                                break
+                            websocket = self._websocket
+                            if websocket is None:
+                                raise RuntimeError("Volcengine TTS connection is unavailable")
+                            continue
+                        raise
                     except ConnectionClosed:
                         session_id = None
                         active_finish_sent = None
@@ -313,6 +374,7 @@ class VolcengineTTS:
                             finish_sent,
                             style_marker_sent,
                             style_tag if use_style else None,
+                            settings,
                         )
                     )
                     receive_task = asyncio.create_task(websocket.recv())
@@ -560,6 +622,7 @@ class VolcengineTTS:
         finish_sent: asyncio.Event,
         style_marker_sent: asyncio.Event,
         style_tag: str | None,
+        settings: Mapping[str, Any],
     ) -> None:
         for index, text in enumerate(replay_texts):
             request_text = f"{style_tag}{text}" if style_tag is not None and index == 0 else text
@@ -570,7 +633,7 @@ class VolcengineTTS:
                 _encode_event(
                     200,
                     session_id=session_id,
-                    payload=self._request_payload(request_text),
+                    payload=self._request_payload(request_text, settings),
                 )
             )
 
@@ -594,7 +657,7 @@ class VolcengineTTS:
                 _encode_event(
                     200,
                     session_id=session_id,
-                    payload=self._request_payload(request_text),
+                    payload=self._request_payload(request_text, settings),
                 )
             )
 
@@ -608,13 +671,16 @@ class VolcengineTTS:
         await websocket.send(_encode_event(102, session_id=session_id))
 
     @staticmethod
-    def _request_payload(text: str) -> dict[str, Any]:
+    def _request_payload(text: str, settings: Mapping[str, Any]) -> dict[str, Any]:
         return {
-            "reqid": str(uuid.uuid4()),
-            "text": text,
-            "text_type": "plain",
-            "operation": "submit",
-            "with_timestamp": "word",
+            "user": {"uid": "personacast"},
+            "event": 200,
+            "namespace": "BidirectionalTTS",
+            "req_params": {
+                "text": text,
+                "speaker": settings["voice_type"],
+                "audio_params": {"format": "pcm", "sample_rate": 24000},
+            },
         }
 
     @staticmethod
@@ -643,25 +709,27 @@ class VolcengineTTS:
     def _session_payload(
         settings: Mapping[str, Any], *, tts_emotion: str, emotion_scale: float
     ) -> dict[str, Any]:
-        return {
-            "app": {
-                "appid": settings["app_id"],
-                "token": settings["access_token"],
-                "cluster": settings["cluster"],
-            },
-            "user": {"uid": "personacast"},
-            "audio": {
-                "voice_type": settings["voice_type"],
-                "encoding": "pcm",
-                "sample_rate": 24000,
-                "speed_ratio": settings["speed_ratio"],
-                "loudness_ratio": settings["loudness_ratio"],
-                "emotion": tts_emotion,
-                "emotion_scale": emotion_scale,
-                "with_timestamp": "word",
-                "enable_timestamp": True,
-            },
+        audio_params: dict[str, Any] = {
+            "format": "pcm",
+            "sample_rate": 24000,
+            "speech_rate": max(-50, min(100, round((float(settings["speed_ratio"]) - 1.0) * 100))),
+            "loudness_rate": max(-50, min(100, round((float(settings["loudness_ratio"]) - 1.0) * 100))),
+            "enable_timestamp": True,
         }
+        req_params: dict[str, Any] = {
+            "speaker": settings["voice_type"],
+            "audio_params": audio_params,
+        }
+        payload: dict[str, Any] = {
+            "user": {"uid": "personacast"},
+            "event": 100,
+            "namespace": "BidirectionalTTS",
+            "req_params": req_params,
+        }
+        if tts_emotion and tts_emotion != "neutral":
+            audio_params["emotion"] = tts_emotion
+            audio_params["emotion_scale"] = emotion_scale
+        return payload
 
     def _connection_settings(self) -> dict[str, Any]:
         app_id = _read_config(self._config, "app_id", "VOLCENGINE_TTS_APP_ID")
@@ -740,7 +808,28 @@ class VolcengineTTS:
             return False
         cancel_task.cancel()
         await asyncio.gather(cancel_task, return_exceptions=True)
-        websocket = connection_task.result()
+        invalid_status_types = tuple(
+            exception_type
+            for exception_type in (
+                getattr(websocket_exceptions, "InvalidStatus", None),
+                getattr(websocket_exceptions, "InvalidStatusCode", None),
+            )
+            if isinstance(exception_type, type)
+        )
+        try:
+            websocket = connection_task.result()
+        except invalid_status_types as error:
+            response = getattr(error, "response", None)
+            status_code = getattr(response, "status_code", getattr(error, "status_code", None))
+            body = getattr(response, "body", b"")
+            detail = _sanitize_handshake_detail(
+                body,
+                (str(settings.get("app_id", "")), str(settings.get("access_token", ""))),
+            )
+            raise VolcengineTTSHandshakeError(
+                status_code if isinstance(status_code, int) else None,
+                detail,
+            ) from None
         self._websocket = websocket
         try:
             await websocket.send(_encode_event(1))
@@ -895,3 +984,129 @@ class VolcengineTTS:
             openness=openness,
             is_final=final,
         )
+
+
+_TTS_RESOURCE_CATALOG = (
+    {
+        "resource_id": "seed-tts-2.0",
+        "label": "豆包语音合成大模型 2.0",
+        "recommended_voices": [
+            {"label": "Vivi 2.0", "voice_type": "zh_female_vv_uranus_bigtts"},
+            {"label": "知性灿灿 2.0", "voice_type": "zh_female_cancan_uranus_bigtts"},
+            {"label": "爽快思思 2.0", "voice_type": "zh_female_shuangkuaisisi_uranus_bigtts"},
+            {"label": "甜美小源 2.0", "voice_type": "zh_female_tianmeixiaoyuan_uranus_bigtts"},
+            {"label": "小何 2.0", "voice_type": "zh_female_xiaohe_uranus_bigtts"},
+            {"label": "云舟 2.0", "voice_type": "zh_male_m191_uranus_bigtts"},
+            {"label": "少年梓辛 2.0", "voice_type": "zh_male_shaonianzixin_uranus_bigtts"},
+        ],
+    },
+    {
+        "resource_id": "seed-tts-1.0",
+        "label": "豆包语音合成大模型 1.0",
+        "recommended_voices": [
+            {"label": "爽快思思", "voice_type": "zh_female_shuangkuaisisi_moon_bigtts"},
+            {"label": "灿灿", "voice_type": "zh_female_cancan_mars_bigtts"},
+            {"label": "甜美小源", "voice_type": "zh_female_tianmeixiaoyuan_moon_bigtts"},
+            {"label": "阳光青年", "voice_type": "zh_male_yangguangqingnian_moon_bigtts"},
+            {"label": "少年梓辛", "voice_type": "zh_male_shaonianzixin_moon_bigtts"},
+        ],
+    },
+    {
+        "resource_id": "volc.service_type.10029",
+        "label": "豆包语音大模型（通用 1.0）",
+        "recommended_voices": [
+            {"label": "爽快思思", "voice_type": "zh_female_shuangkuaisisi_moon_bigtts"},
+            {"label": "灿灿", "voice_type": "zh_female_cancan_mars_bigtts"},
+            {"label": "甜美小源", "voice_type": "zh_female_tianmeixiaoyuan_moon_bigtts"},
+            {"label": "阳光青年", "voice_type": "zh_male_yangguangqingnian_moon_bigtts"},
+            {"label": "少年梓辛", "voice_type": "zh_male_shaonianzixin_moon_bigtts"},
+        ],
+    },
+    {"resource_id": "seed-icl-2.0", "label": "豆包声音复刻 2.0", "recommended_voices": []},
+    {"resource_id": "seed-icl-1.0", "label": "豆包声音复刻 1.0", "recommended_voices": []},
+)
+
+
+async def probe_volcengine_resources(
+    app_id: str,
+    access_token: str,
+    websocket_url: str = _WS_URL,
+) -> dict[str, Any]:
+    async def probe(catalog_item: Mapping[str, Any]) -> dict[str, Any]:
+        websocket: ClientConnection | None = None
+        status_code: int | None = None
+        failure: Exception | None = None
+        headers = {
+            "X-Api-App-Key": app_id,
+            "X-Api-Access-Key": access_token,
+            "X-Api-Resource-Id": str(catalog_item["resource_id"]),
+            "X-Api-Connect-Id": str(uuid.uuid4()),
+        }
+        try:
+            async with asyncio.timeout(6.0):
+                websocket = await connect(
+                    websocket_url,
+                    additional_headers=headers,
+                    open_timeout=6,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=0.25,
+                    max_size=None,
+                )
+                await websocket.send(_encode_event(1))
+                await VolcengineTTS._receive_expected(websocket, {50})
+                try:
+                    await websocket.send(_encode_event(2))
+                    await VolcengineTTS._receive_expected(websocket, {52})
+                except Exception:
+                    pass
+        except Exception as error:
+            failure = error
+            response = getattr(error, "response", None)
+            response_status = getattr(response, "status_code", getattr(error, "status_code", None))
+            status_code = response_status if isinstance(response_status, int) else None
+        finally:
+            if websocket is not None:
+                await VolcengineTTS._close_websocket(websocket)
+
+        item = {
+            "resource_id": catalog_item["resource_id"],
+            "label": catalog_item["label"],
+            "granted": failure is None,
+            "reason": None,
+            "recommended_voices": catalog_item["recommended_voices"],
+        }
+        if failure is None:
+            return item
+        if isinstance(failure, (TimeoutError, asyncio.TimeoutError)):
+            reason = "连接火山语音服务超时"
+        elif status_code == 403 or any(
+            marker in str(failure).casefold()
+            for marker in ("permission", "not granted", "resource denied", "forbidden")
+        ):
+            reason = "未在火山控制台开通此资源权限"
+        elif status_code == 401 or any(
+            marker in str(failure).casefold()
+            for marker in ("auth", "signature", "token", "app_key", "appid", "unauthorized")
+        ):
+            reason = "App ID 或 Access Token 无效"
+        elif isinstance(failure, (OSError, ConnectionError, ConnectionClosed)):
+            reason = "无法连接到火山语音服务"
+        else:
+            code = getattr(failure, "error_code", None)
+            reason = f"火山语音服务错误 {code}" if isinstance(code, int) else "该资源暂不可用"
+        item["reason"] = reason
+        return item
+
+    results = await asyncio.gather(*(probe(item) for item in _TTS_RESOURCE_CATALOG))
+    granted = [item for item in results if item["granted"]]
+    denied = [item for item in results if not item["granted"]]
+    suggestion = next((item for item in granted if item["recommended_voices"]), None)
+    suggestion = suggestion or (granted[0] if granted else None)
+    first_voice = suggestion["recommended_voices"][0] if suggestion and suggestion["recommended_voices"] else None
+    return {
+        "granted": granted,
+        "denied": denied,
+        "suggested_resource_id": suggestion["resource_id"] if suggestion else None,
+        "suggested_voice_type": first_voice["voice_type"] if first_voice else None,
+    }

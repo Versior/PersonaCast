@@ -945,6 +945,8 @@ class ConfigTestRequest(StrictSchema):
     sample_text: Annotated[str, Field(min_length=1, max_length=500)] = (
         "你好，我是 PersonaCast，语音和模型链路已经就绪啦！"
     )
+    llm: LLMConfigPatch | None = None
+    tts: TTSConfigPatch | None = None
 
 
 class ConfigModelsRequest(StrictSchema):
@@ -985,6 +987,34 @@ class ConfigTestData(StrictSchema):
 
 
 ConfigTestResponse: TypeAlias = ApiResponse[ConfigTestData]
+
+
+class TTSVoiceOption(StrictSchema):
+    label: str
+    voice_type: str
+
+
+class TTSResourceProbeItem(StrictSchema):
+    resource_id: str
+    label: str
+    granted: bool
+    reason: str | None = None
+    recommended_voices: list[TTSVoiceOption] = Field(default_factory=list)
+
+
+class ConfigTTSProbeRequest(StrictSchema):
+    app_id: Annotated[str, Field(max_length=64)] | None = None
+    access_token: Annotated[str, Field(max_length=512)] | None = None
+
+
+class ConfigTTSProbeData(StrictSchema):
+    granted: list[TTSResourceProbeItem]
+    denied: list[TTSResourceProbeItem]
+    suggested_resource_id: str | None = None
+    suggested_voice_type: str | None = None
+
+
+ConfigTTSProbeResponse: TypeAlias = ApiResponse[ConfigTTSProbeData]
 
 
 class ComplianceAuditRecord(StrictSchema):

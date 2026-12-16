@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V8.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V9.0 Delivery Baseline**
 
 > 冻结日期：2026-12-16
 >
@@ -763,20 +763,45 @@ subtitle_delta(seq=m, is_final=true)
 `backend/services/volcengine_tts.py` 的 `VolcengineTTS` 负责连接生命周期，规则固定：
 
 1. 首次合成由 `_ensure_connection()` 建立到 `wss://openspeech.bytedance.com/api/v3/tts/bidirection` 的 WebSocket，发送 `StartConnection(1)` 并等待 `ConnectionStarted(50)`。
-2. 连接指纹由 WebSocket URL、`app_id`、`access_token`、`resource_id`、`cluster`、`voice_type`、`speed_ratio`、`loudness_ratio` 与固定 `24000` 采样率组成。指纹不变且连接为 `OPEN` 时，后续合成直接复用同一连接。
+2. 连接指纹由 WebSocket URL、`app_id`、`access_token`、`resource_id`、`cluster`（可选，可为空字符串）、`voice_type`、`speed_ratio`、`loudness_ratio` 与固定 `24000` 采样率组成。指纹不变且连接为 `OPEN` 时，后续合成直接复用同一连接。
 3. `update_config()` 只在指纹变化时发送 `FinishConnection(2)` 并关闭旧连接；配置未变化时保留现有连接。`PUT /api/config` 在指纹变化时立即关闭旧连接，但不在保存阶段新建连接；下一次合成按新指纹重建。
 4. `_connection_lock` 串行化整段合成，同一时刻最多一个活动 TTS session。并发调用必须等待当前合成释放锁。
 5. 连接异常、异常断开或会话未能干净排空时关闭；下一次 `synthesize_stream()` 重新建连。会话停止只清除 `tts_connected` 会话标志，正常路径不主动关闭复用的 WebSocket；取消排空失败时按 3.10.2 关闭。应用退出时由 `AudioPipeline.close()` 或 `AppRuntime.shutdown()` 关闭。
 6. 建连参数固定为 `open_timeout=10s`、`ping_interval=20s`、`ping_timeout=20s`、`close_timeout=0.25s`，接收帧不设大小上限。
+7. 建连请求头固定包含 `X-Api-App-Key`（`app_id`）、`X-Api-Access-Key`（`access_token`）、`X-Api-Resource-Id`（`resource_id`）与随机 `X-Api-Connect-Id`。V3 双向流式路由由 `X-Api-Resource-Id` 决定，`tts.cluster` 为可选字段，允许空字符串，不是路由或会话启动的必需条件。
 
 #### 3.10.2 单会话多片段双向流
 
 1. `synthesize_stream(text_stream, *, emotion, cancel_event)` 每次调用以一条活动 TTS session 为单位：生成 `session_id`，发送 `StartSession(100)`，等待 `SessionStarted(150)`。异常重连或风格标签重试会在同一调用内结束旧 session 并新建 session。
-2. `_feed_text_stream()` 将 `text_stream` 的每个非空片段写入内部队列；`_send_text_requests()` 按顺序为每个片段发送 `SubmitText(200)`。同一条 session 可连续提交多个片段，不按片段重新建连或重新 `StartSession`。
-3. 文本流结束后只发送一次 `FinishSession(102)`，收到 `SessionFinished(152)` 后结束会话。会话内 PCM 与字级时间戳连续累计，音频按 `1920` 字节切块；`24kHz` 单声道下每块为 `40ms`，最后一块标记 `is_final=true`。
-4. `350`、`351`、`352` 帧中的 JSON 载荷解析为字级时间戳；`352` 的非 JSON 载荷与 `0x0B` 音频帧追加 PCM。音频块结构为 `AudioChunk(pcm, seq, timestamps, rms, viseme, openness, is_final)`。
-5. 风格标签只附加在会话首个 `SubmitText(200)`。服务端拒绝 `(连接指纹, 风格标签)` 时记录该组合，并在新 session 中剥离标签重放已发送片段一次；文本内容不得改变。
-6. 取消时停止文本生产与接收，发送 `FinishSession(102)` 并最多等待 `500ms` 排空。排空成功保留连接，否则关闭连接。`synthesize()` 是单文本适配器，内部调用 `synthesize_stream()`。
+2. `StartSession(100)` 与 `SubmitText(200)` 的 JSON 载荷必须使用官方 `BidirectionalTTS` 结构：`namespace` 固定为 `"BidirectionalTTS"`，通过 `req_params` 承载参数。`req_params` 包含 `speaker`（取自 `voice_type`）与 `audio_params`（`format: "pcm"`、`sample_rate: 24000`、由 `speed_ratio` / `loudness_ratio` 派生的 `speech_rate` / `loudness_rate`）；`audio_params` 可附带 `enable_timestamp` 与可选的 `emotion`（3.7 的 `tts_emotion`）/ `emotion_scale`，`req_params` 可附带可选的 `additions`（JSON 字符串，如 `disable_markdown_filter`）；`SubmitText(200)` 另在 `req_params.text` 中携带片段文本。不得继续使用旧版 `app` / `audio` 载荷字段。
+3. `_feed_text_stream()` 将 `text_stream` 的每个非空片段写入内部队列；`_send_text_requests()` 按顺序为每个片段发送 `SubmitText(200)`。同一条 session 可连续提交多个片段，不按片段重新建连或重新 `StartSession`。
+4. 文本流结束后只发送一次 `FinishSession(102)`，收到 `SessionFinished(152)` 后结束会话。会话内 PCM 与字级时间戳连续累计，音频按 `1920` 字节切块；`24kHz` 单声道下每块为 `40ms`，最后一块标记 `is_final=true`。
+5. `350`、`351`、`352` 帧中的 JSON 载荷解析为字级时间戳；`352` 的非 JSON 载荷与 `0x0B` 音频帧追加 PCM。音频块结构为 `AudioChunk(pcm, seq, timestamps, rms, viseme, openness, is_final)`。
+6. 风格标签只附加在会话首个 `SubmitText(200)`。服务端拒绝 `(连接指纹, 风格标签)` 时记录该组合，并在新 session 中剥离标签重放已发送片段一次；文本内容不得改变。
+7. 取消时停止文本生产与接收，发送 `FinishSession(102)` 并最多等待 `500ms` 排空。排空成功保留连接，否则关闭连接。`synthesize()` 是单文本适配器，内部调用 `synthesize_stream()`。
+
+`StartSession(100)` 的 `req_params` 载荷结构如下；`SubmitText(200)` 复用同一 `req_params` 结构并在 `text` 字段中携带片段文本：
+
+```json
+{
+  "user": { "uid": "personacast" },
+  "namespace": "BidirectionalTTS",
+  "event": 100,
+  "req_params": {
+    "speaker": "zh_female_shuangkuaisisi_moon_bigtts",
+    "audio_params": {
+      "format": "pcm",
+      "sample_rate": 24000,
+      "speech_rate": 0,
+      "loudness_rate": 0,
+      "enable_timestamp": true,
+      "emotion": "happy",
+      "emotion_scale": 1.2
+    },
+    "additions": "{\"disable_markdown_filter\":true}"
+  }
+}
+```
 
 #### 3.10.3 并发 LLM→TTS 生产者消费者流水线
 
@@ -1076,7 +1101,7 @@ subtitle_delta(seq=m, is_final=true)
     "access_token": "****c3d4",
     "resource_id": "volc.service_type.10029",
     "voice_type": "zh_female_shuangkuaisisi_moon_bigtts",
-    "cluster": "volcano_tts",
+    "cluster": "",
     "sample_rate": 24000,
     "speed_ratio": 1.0,
     "loudness_ratio": 1.0
@@ -1106,7 +1131,7 @@ subtitle_delta(seq=m, is_final=true)
 
 | 字段 | 类型 | 约束 |
 | :--- | :--- | :--- |
-| `llm.base_url` | string | 0 到 500 字符；非空时必须 `https://`、`http://127.0.0.1` 或 `http://localhost` 开头；服务端自动去除尾部 `/` 及误填的 `/chat/completions` 或 `/models` 后缀 |
+| `llm.base_url` | string | 0 到 500 字符；非空时必须 `https://`、`http://127.0.0.1` 或 `http://localhost` 开头；服务端自动去除尾部 `/` 及误填的 `/chat/completions` 或 `/models` 后缀；省略 `/v1` 的根地址回退规则见 4.3.3.1 |
 | `llm.model` | string | 0 到 120 字符 |
 | `llm.api_key` | string | 0 到 512 字符；GET 时非空值脱敏；PUT 时见 4.3.3 |
 | `llm.temperature` | number | `0.0` 到 `2.0`，默认 `0.7` |
@@ -1116,7 +1141,7 @@ subtitle_delta(seq=m, is_final=true)
 | `tts.access_token` | string | 0 到 512 字符；GET 时非空值脱敏；PUT 时见 4.3.3 |
 | `tts.resource_id` | string | 0 到 120 字符 |
 | `tts.voice_type` | string | 0 到 120 字符 |
-| `tts.cluster` | string | 0 到 64 字符 |
+| `tts.cluster` | string | 可选，默认空字符串；0 到 64 字符；V3 双向流式由 `X-Api-Resource-Id`（`resource_id`）决定路由，`cluster` 可为空字符串，不参与会话启动必填校验 |
 | `tts.sample_rate` | integer | 固定 `24000`；传入其他值返回 `400 INVALID_ARGUMENT` |
 | `tts.speed_ratio` | number | `0.5` 到 `2.0`，默认 `1.0` |
 | `tts.loudness_ratio` | number | `0.5` 到 `2.0`，默认 `1.0` |
@@ -1238,7 +1263,7 @@ subtitle_delta(seq=m, is_final=true)
         "access_token": "****c3d4",
         "resource_id": "volc.service_type.10029",
         "voice_type": "zh_female_shuangkuaisisi_moon_bigtts",
-        "cluster": "volcano_tts",
+        "cluster": "",
         "sample_rate": 24000,
         "speed_ratio": 1.0,
         "loudness_ratio": 1.0
@@ -1301,7 +1326,7 @@ subtitle_delta(seq=m, is_final=true)
     "access_token": "****c3d4",
     "resource_id": "volc.service_type.10029",
     "voice_type": "zh_female_shuangkuaisisi_moon_bigtts",
-    "cluster": "volcano_tts",
+    "cluster": "",
     "sample_rate": 24000,
     "speed_ratio": 1.0,
     "loudness_ratio": 1.0
@@ -1348,7 +1373,7 @@ subtitle_delta(seq=m, is_final=true)
 | 字段 | 类型 | 约束 |
 | :--- | :--- | :--- |
 | `base_url` | `string \| null` | 可省略；提供非空且不含 `****` 的值时使用请求值；省略、`null` 或包含 `****` 时回退已保存的 `config.llm.base_url`；规范化后须满足 4.2.7 的 `llm.base_url` 约束 |
-| `api_key` | `string \| null` | 可省略；提供且不含 `****` 的值时使用请求值，空字符串表示显式不提供密钥；省略、`null` 或包含 `****` 时回退已保存的 `config.llm.api_key` |
+| `api_key` | `string \| null` | 可省略；提供且不含 `****` 的值时使用请求值，空字符串表示显式不提供密钥；省略、`null` 或包含 `****` 时，仅当本次生效的 `base_url` 与已保存的 `config.llm.base_url` 同源才复用已保存的 `config.llm.api_key`，跨源时视为空字符串，绝不复用已保存密钥 |
 
 响应 `200`：
 
@@ -1365,16 +1390,95 @@ subtitle_delta(seq=m, is_final=true)
 
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `base_url` | string | 规范化后实际请求的 API 基础地址 |
+| `base_url` | string | 规范化后实际请求成功的 API 基础地址；发生 `/v1` 回退时为追加 `/v1` 后的地址 |
 | `models` | `string[]` | 上游返回的模型 ID 列表 |
 | `count` | integer | 发现到的模型数量，等于 `models.length` |
 
-V8.0 OpenAI-compatible 行为：
+OpenAI-compatible 行为（V8.0 / V9.0）：
 
 - **URL 规范化**：请求 `{base_url}/models` 或 `{base_url}/chat/completions` 前，服务端统一去除尾部 `/` 与误填的 `/chat/completions` 或 `/models` 后缀。
+- **`/v1` 自动回退（V9.0）**：基础地址为站点根路径、省略 `/v1`（如 `https://api.deepseek.com`）时，若首次请求 `{base_url}/models` 或 `{base_url}/chat/completions` 返回 HTTP `404`/`405`，或返回 HTML 页面而非 API JSON/SSE，则自动改用 `{base_url}/v1/models` 或 `{base_url}/v1/chat/completions` 重试一次；`401`、`403`、`429`、超时与其他错误不触发回退。已有路径的地址（如 `/v1`、`/api/v3`）不追加 `/v1`。回退仅作用于本次请求，不改写 `config.json`；同一规则适用于 `POST /api/config/test`（4.4.1）与保存配置后的 LLM 请求。
+- **同源密钥复用（V9.0）**：同源指协议、主机与端口完全一致（省略端口按协议默认端口归一化）。`api_key` 省略、为 `null` 或包含 `****` 时，只有生效的 `base_url` 与已保存的 `config.llm.base_url` 同源才复用已保存密钥；跨源时视为空字符串，不得把已保存密钥发送给其他源。
 - **本机回环免密模式**：`127.0.0.1` 与 `localhost` 上的 OpenAI-compatible 服务（如 Ollama、LM Studio、vLLM）允许 `api_key` 为空；密钥为空时省略 `Authorization` 请求头。
 - **非视觉模型自动降级**：多模态请求包含图片负载且上游返回 HTTP `400` 或 `422` 时，LLM 客户端自动改用纯文本负载重试一次，使仅支持文本的 OpenAI-compatible 模型仍可工作。
 - **脱敏错误**：失败统一返回脱敏中文说明，不得暴露 API Key、上游原始错误或堆栈。
+
+错误：`400 INVALID_ARGUMENT`、`502 UPSTREAM_ERROR`、`504 UPSTREAM_TIMEOUT`、`500 INTERNAL_ERROR`。
+
+#### 4.3.3.2 `POST /api/config/tts/probe`
+
+`POST /api/config/tts/probe` 执行火山引擎 TTS V3 的 key-only 资源与音色库自动发现：仅需 `app_id` 与 `access_token` 即可探测候选 V3 资源的授权状态，返回已授权与未授权资源、推荐 `resource_id` 及可直接使用的 `voice_type`。探测不依赖已保存的 `resource_id`、`voice_type` 或 `cluster`，不创建持久 TTS 连接，也不写入 `config.json`。
+
+请求：
+
+```json
+{
+  "app_id": "1234567890",
+  "access_token": "****c3d4"
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `app_id` | `string \| null` | 可省略；省略、`null` 或包含 `****` 时回退已保存的 `config.tts.app_id`；显式空字符串不回退；最长 64 字符 |
+| `access_token` | `string \| null` | 可省略；省略、`null` 或包含 `****` 时回退已保存的 `config.tts.access_token`；显式空字符串不回退；最长 512 字符 |
+
+仅允许 `app_id` 与 `access_token`，未知字段返回 `400 INVALID_ARGUMENT`。回退后缺少 `app_id` 或 `access_token` 时返回 `400 INVALID_ARGUMENT`；若提交的 `app_id` 与已保存值不同，则不复用已保存的 `access_token`。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "granted": [
+      {
+        "resource_id": "seed-tts-2.0",
+        "label": "豆包语音合成大模型 2.0",
+        "granted": true,
+        "reason": null,
+        "recommended_voices": [
+          {
+            "label": "爽快思思 2.0",
+            "voice_type": "zh_female_shuangkuaisisi_uranus_bigtts"
+          }
+        ]
+      }
+    ],
+    "denied": [
+      {
+        "resource_id": "seed-tts-1.0",
+        "label": "豆包语音合成大模型 1.0",
+        "granted": false,
+        "reason": "未在火山控制台开通此资源权限",
+        "recommended_voices": [
+          {
+            "label": "爽快思思",
+            "voice_type": "zh_female_shuangkuaisisi_moon_bigtts"
+          }
+        ]
+      }
+    ],
+    "suggested_resource_id": "seed-tts-2.0",
+    "suggested_voice_type": "zh_female_shuangkuaisisi_uranus_bigtts"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `granted` | object[] | 已授权资源列表；每项含 `resource_id`（string）、`label`（string）、`granted`（固定 `true`）、`reason`（固定 `null`）与 `recommended_voices`（`{ label: string, voice_type: string }[]`） |
+| `denied` | object[] | 未授权资源列表；每项结构同 `granted`，`granted` 固定 `false`，`reason` 为脱敏中文原因（最多 200 字符），`recommended_voices` 仍可给出该资源的候选音色 |
+| `suggested_resource_id` | `string \| null` | 推荐已授权 V3 资源 ID；优先选择首个含推荐音色的已授权资源（按 `seed-tts-2.0`、`seed-tts-1.0`、`volc.service_type.10029` 顺序），否则取首个已授权资源；无已授权资源时为 `null` |
+| `suggested_voice_type` | `string \| null` | `suggested_resource_id` 对应资源的首个 `recommended_voices[].voice_type`；无推荐音色或资源时为 `null` |
+
+规则与错误处理：
+
+1. 探测遍历候选资源目录，至少覆盖 `seed-tts-2.0`、`seed-tts-1.0`、`volc.service_type.10029`、`seed-icl-2.0`、`seed-icl-1.0`，并以 `X-Api-Resource-Id` 指定候选资源、以 `X-Api-App-Key` 与 `X-Api-Access-Key` 携带凭据。每个候选独立探测并返回一条结果；单个资源未开通、无权限或超时只记入 `denied` 并附带脱敏 `reason`，不中断其余资源探测，部分或全部资源被拒时仍返回 `200`。
+2. `granted` 中每项的 `reason` 为 `null`，`denied` 中每项的 `granted` 为 `false` 且 `reason` 非空；声音复刻资源的 `recommended_voices` 可为空数组。
+3. 仅当凭据在服务层被整体拒绝、无法形成任何资源级结果时返回 `502 UPSTREAM_ERROR`，不得把单个资源的常规拒绝误判为接口失败。
+4. V3 双向流式路由由 `X-Api-Resource-Id`（`resource_id`）决定，`tts.cluster` 为可选字段且允许空字符串；探测结果中的 `suggested_resource_id` 与 `suggested_voice_type` 可直接用于保存配置与 `POST /api/config/test` 草稿。
+5. 所有拒绝原因与错误消息必须脱敏为中文说明，不得包含原始 `access_token`、请求头、上游原始错误正文或堆栈。缺少最终可用的 `app_id` / `access_token` 返回 `400 INVALID_ARGUMENT`；上游不可达、非预期响应或凭据被整体拒绝返回 `502 UPSTREAM_ERROR`；上游超时返回 `504 UPSTREAM_TIMEOUT`；未捕获异常返回 `500 INTERNAL_ERROR`。
 
 错误：`400 INVALID_ARGUMENT`、`502 UPSTREAM_ERROR`、`504 UPSTREAM_TIMEOUT`、`500 INTERNAL_ERROR`。
 
@@ -1393,7 +1497,7 @@ V8.0 OpenAI-compatible 行为：
 启动前置条件：
 
 1. `llm.base_url`、`llm.model`、`llm.api_key` 非空。
-2. `tts.app_id`、`tts.access_token`、`tts.resource_id`、`tts.voice_type`、`tts.cluster` 非空。
+2. `tts.app_id`、`tts.access_token`、`tts.resource_id`、`tts.voice_type` 非空。`tts.cluster` 为可选字段，允许空字符串，V3 双向流式由 `X-Api-Resource-Id`（`resource_id`）决定路由；缺失 `tts.cluster` 不得导致 `409 CONFIG_INCOMPLETE`。
 3. 当前状态不是 `STARTING` 或 `RUNNING`。
 4. `tts_client` 已装配；启动响应中的 `tts_connected` 是会话级标志，实际 WebSocket 由首次合成按 3.10.1 懒建连。
 
@@ -2420,7 +2524,7 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 
 | Method | Path | 用途 |
 | :--- | :--- | :--- |
-| `POST` | `/api/config/test` | 测试当前 LLM 与 TTS 链路 |
+| `POST` | `/api/config/test` | 测试 LLM 与 TTS 链路，支持未保存草稿覆盖 |
 | `GET` | `/api/compliance/audit` | 读取合规命中与延迟指标 |
 | `POST` | `/api/templates/seed` | 幂等写入商品与故事模板 |
 | `GET` | `/api/viewers` | 读取观看者记忆列表 |
@@ -2433,7 +2537,24 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 ```json
 {
   "target": "all",
-  "sample_text": "你好，我是 PersonaCast，语音和模型链路已经就绪啦！"
+  "sample_text": "你好，我是 PersonaCast，语音和模型链路已经就绪啦！",
+  "llm": {
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-chat",
+    "api_key": "****a1b2",
+    "temperature": 0.7,
+    "max_tokens": 1024,
+    "timeout_sec": 30
+  },
+  "tts": {
+    "app_id": "1234567890",
+    "access_token": "****c3d4",
+    "resource_id": "seed-tts-2.0",
+    "voice_type": "zh_female_shuangkuaisisi_uranus_bigtts",
+    "cluster": "",
+    "speed_ratio": 1.0,
+    "loudness_ratio": 1.0
+  }
 }
 ```
 
@@ -2441,8 +2562,16 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 | :--- | :--- | :--- |
 | `target` | `"llm" \| "tts" \| "all"` | 可省略，默认 `"all"` |
 | `sample_text` | string | 可省略；1 到 500 字符；默认见上方示例 |
+| `llm` | object \| null | 可选草稿覆盖；对象字段为 `base_url`、`model`、`api_key`、`temperature`、`max_tokens`、`timeout_sec`，约束同 4.2.7；仅本次测试生效 |
+| `tts` | object \| null | 可选草稿覆盖；对象字段为 `app_id`、`access_token`、`resource_id`、`voice_type`、`cluster`、`sample_rate`、`speed_ratio`、`loudness_ratio`，约束同 4.2.7；`cluster` 可为空字符串，`sample_rate` 仅允许 `24000`；仅本次测试生效 |
 
-测试使用当前已保存并已生效的配置，不接受请求内密钥覆盖。`target="llm"` 时仅测试 LLM，`target="tts"` 时仅测试 TTS，`target="all"` 时两项都测试。每项测试超时上限 `12000ms`；LLM 探测将 `max_tokens` 限制为 `64`；TTS 使用 `neutral` 情绪并请求 `24kHz` 单声道 signed 16-bit LE PCM。
+V9.0 草稿测试规则：
+
+1. 测试以已保存配置为基线，`llm` 与 `tts` 草稿对象按字段覆盖本次测试参数。草稿字段省略或为 `null` 时沿用已保存值；提供的非密钥字段覆盖本次测试值。草稿对象仅允许上表列出的字段，未知字段返回 `400 INVALID_ARGUMENT`。
+2. 草稿覆盖仅作用于本次请求，不写入 `config.json`，不调用 `PUT /api/config`，不改变运行时配置与 GET 配置的脱敏回显。
+3. 密钥字段回退：`llm.api_key` 省略、为 `null` 或包含 `****` 时，仅当本次生效的 `llm.base_url` 与已保存的 `config.llm.base_url` 同源（协议、主机与端口完全一致，省略端口按协议默认端口归一化）才复用已保存密钥，跨源时视为空字符串，绝不复用；`tts.access_token` 省略、为 `null` 或包含 `****` 时，在 `app_id` 未改动或与已保存 `config.tts.app_id` 一致时回退已保存 token，`app_id` 被改为不同值时视为空字符串。显式提供非掩码密钥时直接使用；显式空字符串表示本次不提供密钥，不回退。
+4. OpenAI-compatible 地址按 4.3.3.1 规范化并执行 `/v1` 自动回退：去除尾部 `/` 与误填的 `/chat/completions` 或 `/models` 后缀；站点根路径省略 `/v1` 且首次请求返回 HTTP `404`/`405` 或 HTML 页面时，自动追加 `/v1` 重试一次。回退仅作用于本次测试，不改写已保存配置。
+5. `target="llm"` 时仅测试 LLM，`target="tts"` 时仅测试 TTS，`target="all"` 时两项都测试；未选中的分支不执行。每项测试超时上限 `12000ms`；LLM 探测将 `max_tokens` 限制为 `64`；TTS 使用 `neutral` 情绪并请求 `24kHz` 单声道 signed 16-bit LE PCM。
 
 响应 `200`：
 
@@ -2485,7 +2614,7 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 | `tts.duration_ms` | integer \| null | 样本时长，`>= 0` |
 | `tts.error` | string \| null | 最多 200 字符的脱敏失败说明 |
 
-未执行的分支返回 `tested=false`、`ok=false`，其余结果字段为 `null`；TTS 的 `sample_rate` 仍为 `24000`。上游鉴权、超时或连接失败属于测试结果，返回 HTTP `200` 且在对应分支设置 `ok=false`，不得把密钥或上游原始错误写入 `error`。连接测试返回脱敏中文诊断，可区分无效密钥（`401`）、模型不存在（`404`）、速率限制（`429`）、本机服务拒绝连接与超时，且不得暴露原始密钥或堆栈。成功测试会刷新合规审计中的最近 LLM/TTS 延迟指标。
+未执行的分支返回 `tested=false`、`ok=false`，其余结果字段为 `null`；TTS 的 `sample_rate` 仍为 `24000`。草稿合并后缺少该链路必需的字段或密钥（本机回环 LLM 除外）时，对应分支返回 `tested=true`、`ok=false` 与脱敏中文提示，HTTP 仍为 `200`。上游鉴权、超时或连接失败同样属于测试结果，返回 HTTP `200` 且在对应分支设置 `ok=false`，不得把密钥或上游原始错误写入 `error`。连接测试返回脱敏中文诊断，可区分无效密钥（`401`）、模型不存在（`404`）、速率限制（`429`）、本机服务拒绝连接与超时，且不得暴露原始密钥或堆栈。成功测试会刷新合规审计中的最近 LLM/TTS 延迟指标。
 
 错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
 
@@ -3808,3 +3937,20 @@ V8.0 在 Contract `v1.0.0` 内增强 OpenAI-compatible 服务接入与内置图�
 3. `9:16` 竖屏电商安全区图，标出 `1080×1920` 画幅中顶部状态与 AI 角标、中部数字人与字幕及商品卡、底部弹幕与购物车避让区域。
 4. 三轨弹幕接入架构图：原生直连、外部 WS 采集器、官方中控台桥接脚本 Webhook。
 5. 交互式按键速查表，覆盖 `Cmd/Ctrl+Shift+X`、`Cmd/Ctrl+Shift+T`、`Cmd/Ctrl+Shift+A` 等快捷键。
+
+## 12. V9.0 极简向导式设置中心与预置形象演播台重构
+
+V9.0 在 Contract `v1.0.0` 内重构控制台设置中心与形象面板，不引入字段别名、兼容 Shim 或第二套执行入口；新增 `POST /api/config/tts/probe`（见 4.3.3.2），并让 `POST /api/config/test` 支持未保存草稿覆盖（见 4.4.1）。
+
+### 12.1 Cherry Studio 风格 4 标签页极简设置中心
+
+- 设置中心收敛为 4 个标签页：`LLM`、`语音 TTS`、`主播人设`、`系统与音频`；每页只呈现当前主题的字段与预设，不改变 4.2.7 的 `Config` 结构。
+- 底部固定（sticky）保存栏展示未保存修改（dirty state），提供「保存设置」（`PUT /api/config`）与「测试当前草稿」（`POST /api/config/test`）；草稿覆盖仅用于本次测试，不写入 `config.json`。
+- OpenAI-compatible 中继支持 key-only 自动发现：`POST /api/config/models` 实时发现模型，基础地址省略 `/v1` 时按 4.3.3.1 自动回退；草稿 `base_url` 与已保存地址同源且未提供新密钥时复用已保存 `llm.api_key`，跨源时不复用。
+- 火山引擎 TTS 通过 `POST /api/config/tts/probe` 仅凭 `app_id` 与 `access_token` 自动探测已授权的 `resource_id` 与可用 `voice_type`；`cluster` 可选且允许留空，V3 双向流式使用官方 `BidirectionalTTS` `req_params`（`speaker`、`audio_params`、可选 `emotion` / `additions`）。
+
+### 12.2 Amica / AIRI 风格双栏预置形象演播台
+
+- 形象面板重构为双栏 `Avatar Studio`：左栏为预置形象库、视觉控制、缩放/位置变换滑块与可折叠的高级多状态视频槽位；右栏为吸顶（sticky）的实时交互预览与情绪/动作测试器。
+- 内置 3 套开箱即用、无需手动上传即可测试的预置形象，分别覆盖 3D VRM、2D Live2D 与 Photorealistic 真人形象，沿用 2.4 至 2.7 的渲染驱动与零权重能力。
+- 情绪/动作测试器复用现有 `PUT /api/avatar` 与 WebSocket 舞台协议驱动预览，不新增第二套形象状态或旁路协议。

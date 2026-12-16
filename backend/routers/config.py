@@ -3,7 +3,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from backend.routers import get_runtime, ok_response
-from backend.schemas import ConfigModelsRequest, ConfigPatch, ConfigTestRequest
+from backend.schemas import (
+    ConfigModelsRequest,
+    ConfigPatch,
+    ConfigTestRequest,
+    ConfigTTSProbeRequest,
+)
 
 router = APIRouter()
 
@@ -30,3 +35,9 @@ async def test_config(request: Request, payload: ConfigTestRequest):
 async def list_config_models(request: Request, payload: ConfigModelsRequest):
     runtime = get_runtime(request)
     return ok_response(await runtime.list_llm_models(payload))
+
+
+@router.post("/api/config/tts/probe")
+async def probe_tts_config(request: Request, payload: ConfigTTSProbeRequest):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.probe_tts_config(payload))
