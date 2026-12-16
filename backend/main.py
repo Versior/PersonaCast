@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from backend.directors.base import AppRuntime
+from backend.runtime import AppRuntime
 from backend.routers import ApiRouterError, api_error, error_response, map_exception
 from backend.routers.assets import router as assets_router
 from backend.routers.avatar import router as avatar_router
@@ -49,12 +49,10 @@ def _static_root() -> Path:
     return Path(__file__).resolve().parent / "static"
 
 
-def _media_root(runtime: Any) -> Path:
-    asset_store = getattr(runtime, "asset_store", None)
-    assets_dir = getattr(asset_store, "assets_dir", None)
-    if not isinstance(assets_dir, (str, Path)):
+def _media_root(runtime: AppRuntime) -> Path:
+    if runtime.asset_store is None:
         raise api_error("SERVICE_UNAVAILABLE", "资产存储尚未就绪")
-    root = Path(assets_dir).resolve()
+    root = runtime.asset_store.assets_dir.resolve()
     if root.is_symlink() or not root.is_dir():
         raise api_error("SERVICE_UNAVAILABLE", "资产存储尚未就绪")
     return root
@@ -88,9 +86,8 @@ async def _parent_watchdog(app: FastAPI) -> None:
     while True:
         await asyncio.sleep(5)
         if not _parent_alive(parent_pid):
-            process = getattr(app.state, "runtime", None)
-            if process is not None:
-                await process.shutdown()
+            runtime: AppRuntime = app.state.runtime
+            await runtime.shutdown()
             os.kill(os.getpid(), signal.SIGTERM)
             return
 
@@ -182,9 +179,7 @@ def create_app() -> FastAPI:
 
     @app.get("/media/{relative_path:path}", include_in_schema=False)
     async def media(relative_path: str, request: Request) -> FileResponse:
-        runtime = getattr(request.app.state, "runtime", None)
-        if runtime is None:
-            raise api_error("SERVICE_UNAVAILABLE", "Sidecar 尚未完成启动")
+        runtime: AppRuntime = request.app.state.runtime
         root_dir = _media_root(runtime)
         file_path = (root_dir / relative_path).resolve()
         try:
@@ -197,15 +192,11 @@ def create_app() -> FastAPI:
 
     @app.websocket("/ws/stage")
     async def stage_socket(websocket: WebSocket) -> None:
-        runtime = getattr(websocket.app.state, "runtime", None)
-        if runtime is None:
+        runtime: AppRuntime = websocket.app.state.runtime
+        if runtime.stage_hub is None:
             await websocket.close(code=1013, reason="try_again_later")
             return
-        stage_hub = getattr(runtime, "stage_hub", None)
-        if stage_hub is None:
-            await websocket.close(code=1013, reason="try_again_later")
-            return
-        await stage_hub.handle_websocket(websocket)
+        await runtime.stage_hub.handle_websocket(websocket)
 
     @app.exception_handler(ApiRouterError)
     async def api_router_error_handler(_: Request, exc: ApiRouterError) -> JSONResponse:

@@ -3,17 +3,20 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
-from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT, model_data, new_ulid
+from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT, new_ulid
 from backend.schemas import StoryState, StoryVoteRequest
+
+if TYPE_CHECKING:
+    from backend.runtime import AppRuntime
 
 
 class StoryDirector(BaseDirector):
     mode = "STORY"
     VOTE_DURATION_SEC = 15
 
-    def __init__(self, runtime: Any) -> None:
+    def __init__(self, runtime: AppRuntime) -> None:
         super().__init__(runtime)
         self.story: dict[str, Any] | None = None
         self.chapter_index = 0
@@ -159,8 +162,8 @@ class StoryDirector(BaseDirector):
             return
         self._advance_chapter(None)
 
-    async def on_danmaku(self, event: Mapping[str, Any] | Any) -> None:
-        payload = model_data(event) if hasattr(event, "model_dump") else dict(event) if isinstance(event, Mapping) else vars(event)
+    async def on_danmaku(self, event: Mapping[str, Any]) -> None:
+        payload = dict(event)
         text = str(payload.get("text", "")).strip()
         if not text or not self.active:
             return

@@ -63,7 +63,7 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
     if (!file) return;
     setBusy(true); setError('');
     try {
-      const data = await api.uploadAsset(file, category);
+      const data = await api.uploadAsset({ file, category });
       if (category === 'real_video') {
         setVideos((current) => ({ ...current, [videoSlot]: data.url }));
         if (!modelUrl && !assetId) {

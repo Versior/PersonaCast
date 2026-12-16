@@ -8,6 +8,7 @@ const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "..", "..");
 const sourceDirectory = path.join(repositoryRoot, "stage-web", "dist");
 const targetDirectory = path.join(repositoryRoot, "backend", "static");
+const canonicalEntrypoints = ["stage.html", "console.html"];
 
 async function isFile(filePath) {
   try {
@@ -25,6 +26,20 @@ async function isDirectory(directoryPath) {
   }
 }
 
+async function assertCanonicalEntrypoints(directory) {
+  const missing = [];
+  for (const entrypoint of canonicalEntrypoints) {
+    if (!(await isFile(path.join(directory, entrypoint)))) {
+      missing.push(entrypoint);
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing canonical multi-page entrypoints in ${directory}: ${missing.join(", ")}. Both stage.html and console.html are required.`,
+    );
+  }
+}
+
 async function countFiles(directoryPath) {
   let count = 0;
   const entries = await fs.readdir(directoryPath, { withFileTypes: true });
@@ -39,38 +54,14 @@ async function countFiles(directoryPath) {
   return count;
 }
 
-async function writeCompatibilityIndex(target) {
-  const html = `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta http-equiv="refresh" content="0; url=/console">
-  <title>PersonaCast</title>
-  <script>location.replace("/console");</script>
-</head>
-<body></body>
-</html>
-`;
-  await fs.writeFile(path.join(target, "index.html"), html, "utf8");
-}
-
 async function main() {
   if (!(await isDirectory(sourceDirectory))) {
-    throw new Error(`缺少前端构建目录：${sourceDirectory}`);
-  }
-
-  const indexPath = path.join(sourceDirectory, "index.html");
-  const consolePath = path.join(sourceDirectory, "console.html");
-  const stagePath = path.join(sourceDirectory, "stage.html");
-  const hasIndex = await isFile(indexPath);
-  const hasContractEntrypoints =
-    (await isFile(consolePath)) && (await isFile(stagePath));
-
-  if (!hasIndex && !hasContractEntrypoints) {
     throw new Error(
-      `前端构建产物不完整：${sourceDirectory} 需要 index.html，或契约要求的 console.html 与 stage.html。`,
+      `Missing frontend build directory: ${sourceDirectory}. Run the Vite multi-page build first.`,
     );
   }
+
+  await assertCanonicalEntrypoints(sourceDirectory);
 
   await fs.rm(targetDirectory, { recursive: true, force: true });
   await fs.mkdir(targetDirectory, { recursive: true });
@@ -79,17 +70,10 @@ async function main() {
     force: true,
   });
 
-  let generatedIndex = false;
-  if (!(await isFile(path.join(targetDirectory, "index.html")))) {
-    await writeCompatibilityIndex(targetDirectory);
-    generatedIndex = true;
-  }
+  await assertCanonicalEntrypoints(targetDirectory);
 
   const fileCount = await countFiles(targetDirectory);
-  const indexNote = generatedIndex ? "（已生成兼容入口 index.html）" : "";
-  console.log(
-    `Prepared backend/static: ${fileCount} files${indexNote} -> ${targetDirectory}`,
-  );
+  console.log(`Prepared backend/static: ${fileCount} files -> ${targetDirectory}`);
 }
 
 main().catch((error) => {

@@ -214,6 +214,7 @@ export interface Product {
   id: string;
   name: string;
   price: number;
+  stock?: number | null;
   original_price: number;
   coupon_text: string;
   selling_points: string[];
@@ -659,7 +660,6 @@ export interface ComplianceAuditData {
 }
 
 export type GetConfigResponse = ApiResponse<ConfigResponseData>;
-export type UpdateConfigRequest = ConfigPatch;
 export type UpdateConfigResponse = ApiResponse<ConfigResponseData>;
 
 export interface SessionStartRequest {
@@ -745,7 +745,6 @@ export interface ProductData {
 
 export type CreateProductResponse = ApiResponse<ProductData>;
 
-export type UpdateProductRequest = ProductInput;
 export type UpdateProductResponse = ApiResponse<ProductData>;
 
 export interface DeletedProductData {
@@ -766,7 +765,6 @@ export interface StoryData {
 
 export type CreateStoryResponse = ApiResponse<StoryData>;
 
-export type UpdateStoryRequest = StoryInput;
 export type UpdateStoryResponse = ApiResponse<StoryData>;
 
 export interface DeletedStoryData {
@@ -817,12 +815,6 @@ export interface DanmakuInjectData {
 }
 
 export type DanmakuInjectResponse = ApiResponse<DanmakuInjectData>;
-
-export type OperatorTakeoverRequestAction =
-  | "speak_text"
-  | "mic_start"
-  | "mic_stop"
-  | "release";
 
 export type OperatorTakeoverRequest =
   | {

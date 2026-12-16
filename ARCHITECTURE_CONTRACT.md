@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0**
+**Single Source of Truth · Contract v1.0.0 · V2.0 Delivery Baseline**
 
 > 冻结日期：2026-12-16
 >
@@ -461,7 +461,7 @@ models/
 | `avatar_type` | 渲染技术 | `real_driver` | 权重 | 平台 |
 | :--- | :--- | :--- | :--- | :--- |
 | `vrm` | WebGL2 + Three.js + `@pixiv/three-vrm`，60fps | `null` | 内置程序化骨架或上传 `.vrm` | macOS / Windows |
-| `live2d` | WebGL2/Canvas + PixiJS + `pixi-live2d-display`，60fps | `null` | 内置程序化 2D 傀儡或上传 Live2D ZIP | macOS / Windows |
+| `live2d` | Canvas2D + `model3.json` 预合成图层，60fps | `null` | 内置程序化 2D 傀儡或上传 Live2D ZIP | macOS / Windows |
 | `real_human` | 视频状态机、单图 2.5D 网格、WASM/WebGL 口型 | `"realtime-video-canvas"` | 零权重 | macOS / Windows |
 | `real_human` | MLX 神经推理 | `"musetalk-mlx"` | `models/musetalk-mlx/` | macOS arm64 |
 | `real_human` | ONNX CoreMLExecutionProvider | `"onnx-coreml"` | `models/onnx-coreml/` | macOS arm64 |
@@ -518,7 +518,7 @@ models/
 | 能力 | 实现文件 | 说明 |
 | :--- | :--- | :--- |
 | 程序化 3D VRM 兼容形象 | `stage-web/src/stage/ProceduralAvatar.ts` | 代码生成骨架、头身、眼睛、嘴部与基础表情；音频 RMS 与 viseme 驱动 |
-| 程序化 2D Live2D 风格傀儡 | `stage-web/src/stage/ProceduralPuppet.ts` | PixiJS 绘制；眼睛、嘴部、头部摆动与呼吸动画 |
+| 程序化 2D Live2D 风格傀儡 | `stage-web/src/stage/ProceduralPuppet.ts` | Canvas2D 绘制；眼睛、嘴部、头部摆动与呼吸动画 |
 | 单图 2.5D 真人 | `stage-web/src/stage/RealtimeVideoCanvas.ts` | 内置演示肖像 + WebGL 网格；jaw/lip/eye/head 参数驱动 |
 | 多状态真人视频图 | `stage-web/src/stage/RealtimeVideoCanvas.ts` | `video_states` 状态机；缺失状态回退 `idle`；`talk` 循环 |
 
@@ -793,7 +793,8 @@ subtitle_delta(seq=m, is_final=true)
   "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
   "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
   "is_active": true,
-  "slot_index": 0
+  "slot_index": 0,
+  "stock": 320
 }
 ```
 
@@ -808,6 +809,7 @@ subtitle_delta(seq=m, is_final=true)
 | `image_url` | string | 本地 `/media` URL 或 `https://` URL |
 | `is_active` | boolean | 是否参与本轮带货 |
 | `slot_index` | integer | `0` 到 `99`；全局唯一，决定讲解顺序 |
+| `stock` | integer \| null | 可选，`>= 0`；`0` 表示无库存，`null` 表示未提供库存，不得推断为 0 |
 
 #### 4.2.4 `Story`
 
@@ -1403,7 +1405,8 @@ subtitle_delta(seq=m, is_final=true)
         "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
         "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
         "is_active": true,
-        "slot_index": 0
+        "slot_index": 0,
+        "stock": 320
       }
     ]
   }
@@ -1424,11 +1427,12 @@ subtitle_delta(seq=m, is_final=true)
   "coupon_text": "满 59 减 10",
   "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
   "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
-  "is_active": true
+  "is_active": true,
+  "stock": 320
 }
 ```
 
-`is_active` 可省略，默认 `true`。`slot_index` 可省略，服务端取当前最大值加一；无商品时为 `0`；超过 `99` 时返回 `400 INVALID_ARGUMENT`。
+`is_active` 可省略，默认 `true`。`slot_index` 可省略，服务端取当前最大值加一；无商品时为 `0`；超过 `99` 时返回 `400 INVALID_ARGUMENT`。`stock` 可省略或为 `null`，表示暂未提供库存信息；`0` 表示无库存。
 
 响应 `201`：
 
@@ -1445,7 +1449,8 @@ subtitle_delta(seq=m, is_final=true)
       "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
       "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
       "is_active": true,
-      "slot_index": 0
+      "slot_index": 0,
+      "stock": 320
     }
   }
 }
@@ -1453,7 +1458,7 @@ subtitle_delta(seq=m, is_final=true)
 
 ##### `PUT /api/products/{product_id}`
 
-请求为完整 `Product`（不含 `id`）。路径中的 `product_id` 为准。
+请求为完整 `Product`（不含 `id`）。路径中的 `product_id` 为准。`stock` 可省略；省略时保留该商品既有库存值。
 
 响应 `200`：`{"ok": true, "data": {"product": <Product>}}`。
 
@@ -1892,6 +1897,244 @@ DELETE /api/danmaku/connect?platform=bilibili&room_id=123456
 - `400 INVALID_ARGUMENT`：缺少字段、ZIP 结构非法、文件名非法
 - `413 PAYLOAD_TOO_LARGE`
 - `415 UNSUPPORTED_MEDIA_TYPE`
+
+---
+
+### 4.4 V2.0 增强端点
+
+以下端点属于 V2.0 功能基线，路径、字段与错误语义不得另设别名。
+
+| Method | Path | 用途 |
+| :--- | :--- | :--- |
+| `POST` | `/api/config/test` | 测试当前 LLM 与 TTS 链路 |
+| `GET` | `/api/compliance/audit` | 读取合规命中与延迟指标 |
+| `POST` | `/api/templates/seed` | 幂等写入商品与故事模板 |
+| `GET` | `/api/viewers` | 读取观看者记忆列表 |
+| `DELETE` | `/api/viewers/{user}` | 删除单个观看者记忆 |
+
+#### 4.4.1 `POST /api/config/test`
+
+请求：
+
+```json
+{
+  "target": "all",
+  "sample_text": "你好，我是 PersonaCast，语音和模型链路已经就绪啦！"
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `target` | `"llm" \| "tts" \| "all"` | 可省略，默认 `"all"` |
+| `sample_text` | string | 可省略；1 到 500 字符；默认见上方示例 |
+
+测试使用当前已保存并已生效的配置，不接受请求内密钥覆盖。`target="llm"` 时仅测试 LLM，`target="tts"` 时仅测试 TTS，`target="all"` 时两项都测试。每项测试超时上限 `12000ms`；LLM 探测将 `max_tokens` 限制为 `64`；TTS 使用 `neutral` 情绪并请求 `24kHz` 单声道 signed 16-bit LE PCM。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "llm": {
+      "tested": true,
+      "ok": true,
+      "ttft_ms": 380,
+      "preview": "语音和模型链路已经就绪。",
+      "error": null
+    },
+    "tts": {
+      "tested": true,
+      "ok": true,
+      "ttfb_ms": 260,
+      "sample_pcm_b64": "AAAAAAAAAAAAAAAA",
+      "sample_rate": 24000,
+      "duration_ms": 1180,
+      "error": null
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `llm.tested` | boolean | 本次是否执行 LLM 测试 |
+| `llm.ok` | boolean | LLM 是否通过 |
+| `llm.ttft_ms` | integer \| null | 首 token 延迟，`>= 0` |
+| `llm.preview` | string \| null | 最多 2000 字符的响应预览 |
+| `llm.error` | string \| null | 最多 200 字符的脱敏失败说明 |
+| `tts.tested` | boolean | 本次是否执行 TTS 测试 |
+| `tts.ok` | boolean | TTS 是否通过 |
+| `tts.ttfb_ms` | integer \| null | 首个 PCM 块延迟，`>= 0` |
+| `tts.sample_pcm_b64` | string \| null | 标准 Base64 编码的 PCM 样本 |
+| `tts.sample_rate` | integer | 固定 `24000` |
+| `tts.duration_ms` | integer \| null | 样本时长，`>= 0` |
+| `tts.error` | string \| null | 最多 200 字符的脱敏失败说明 |
+
+未执行的分支返回 `tested=false`、`ok=false`，其余结果字段为 `null`；TTS 的 `sample_rate` 仍为 `24000`。上游鉴权、超时或连接失败属于测试结果，返回 HTTP `200` 且在对应分支设置 `ok=false`，不得把密钥或上游原始错误写入 `error`。成功测试会刷新合规审计中的最近 LLM/TTS 延迟指标。
+
+错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
+#### 4.4.2 `GET /api/compliance/audit`
+
+请求：无参数。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "enabled": true,
+    "total_records": 1,
+    "records": [
+      {
+        "ts_ms": 1765900000000,
+        "original_masked": "这是***产品，***有效。",
+        "replaced": "这是***产品，***有效。",
+        "matched_count": 2
+      }
+    ],
+    "metrics": {
+      "last_llm_ttft_ms": 380,
+      "last_tts_ttfb_ms": 260,
+      "viewer_count": 12
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `enabled` | boolean | 当前合规过滤是否开启 |
+| `total_records` | integer | 当前内存审计记录数，`>= 0` |
+| `records` | `ComplianceAuditRecord[]` | 按时间倒序返回，最新记录在前 |
+| `records[].ts_ms` | integer | 命中时间，Unix 毫秒 |
+| `records[].original_masked` | string | 命中片段已替换为 `***`，未命中文本保留 |
+| `records[].replaced` | string | 实际进入字幕与 TTS 的过滤结果 |
+| `records[].matched_count` | integer | 本轮替换次数，`>= 0` |
+| `metrics.last_llm_ttft_ms` | integer \| null | 最近一次 LLM 首 token 延迟 |
+| `metrics.last_tts_ttfb_ms` | integer \| null | 最近一次 TTS 首包延迟 |
+| `metrics.viewer_count` | integer | 当前观看者记忆条数，`>= 0` |
+
+审计仅保存在进程内，容量上限 `256`，不写入日志和磁盘。未命中合规词或过滤关闭时不新增记录。错误：`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
+#### 4.4.3 `POST /api/templates/seed`
+
+请求：
+
+```json
+{
+  "kind": "all"
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `kind` | `"ecommerce" \| "story" \| "all"` | 可省略，默认 `"all"` |
+
+`kind` 语义：
+
+| 值 | 行为 |
+| :--- | :--- |
+| `ecommerce` | 创建缺失的内置商品模板，不处理故事 |
+| `story` | 创建缺失的内置故事模板，不处理商品 |
+| `all` | 同时处理商品与故事模板 |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "products_added": 0,
+    "stories_added": 0,
+    "products": [],
+    "stories": []
+  }
+}
+```
+
+上方示例表示一次幂等重放且请求范围内没有对应模板；首次执行 `kind="all"` 时应返回新增数量，并在 `products`、`stories` 中返回完整的规范对象。
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `products_added` | integer | 本次新增商品数，`>= 0` |
+| `stories_added` | integer | 本次新增故事数，`>= 0` |
+| `products` | `Product[]` | 请求范围内全部内置商品模板，包含本次新增与已存在项 |
+| `stories` | `Story[]` | 请求范围内全部内置故事模板，包含本次新增与已存在项 |
+
+种子操作按商品 `name` 与故事 `title` 精确匹配，已有同名实体不覆盖、不重复创建；请求范围内无对应类型时返回空数组。并发调用必须串行执行。创建内容仍经过正常商品、故事校验与持久化流程。错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
+#### 4.4.4 `GET /api/viewers` 与 `DELETE /api/viewers/{user}`
+
+##### `GET /api/viewers`
+
+查询参数：
+
+| 参数 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `limit` | integer | 可省略，默认 `50`；范围 `1` 到 `500` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "viewers": [
+      {
+        "user": "夜航星",
+        "platform": "bilibili",
+        "interactions": 18,
+        "gift_count": 3,
+        "total_gift_value": 88.0,
+        "recent_messages": [
+          "主播这个支持七天无理由吗？"
+        ],
+        "tags": ["老粉", "送礼大佬", "关注商品"],
+        "first_seen_ms": 1765810000000,
+        "last_seen_ms": 1765899999000
+      }
+    ],
+    "total": 1
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `viewers` | `ViewerProfile[]` | 按 `last_seen_ms DESC` 返回，最多 `limit` 条 |
+| `viewers[].user` | string | 1 到 128 字符 |
+| `viewers[].platform` | string | 1 到 32 字符 |
+| `viewers[].interactions` | integer | 累计互动次数，`>= 0` |
+| `viewers[].gift_count` | integer | 累计礼物事件次数，`>= 0` |
+| `viewers[].total_gift_value` | number | 累计礼物价值，`>= 0` |
+| `viewers[].recent_messages` | string[] | 最近消息，最多 `5` 条，每条最多 `500` 字符 |
+| `viewers[].tags` | string[] | 推断标签，最多 `16` 项，每项 1 到 64 字符 |
+| `viewers[].first_seen_ms` | integer | 首次出现时间，Unix 毫秒 |
+| `viewers[].last_seen_ms` | integer | 最近互动时间，Unix 毫秒 |
+| `total` | integer | 当前全部观看者数量，不受 `limit` 影响 |
+
+观看者记忆仅保存在本地，最多 `500` 条。错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
+##### `DELETE /api/viewers/{user}`
+
+路径参数 `user` 为 URL 编码后的观看者标识，长度 `1` 到 `128`。该操作删除指定观看者的本地记忆记录，不删除其消息、礼物或直播间其他数据。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "user": "夜航星",
+    "deleted": true
+  }
+}
+```
+
+记录不存在时仍返回 `200`，`deleted=false`，保证幂等。错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
 
 ---
 
@@ -2557,6 +2800,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 ├── 终极落地方案_全云端多功能数字人直播系统.md
 ├── backend/
 │   ├── main.py
+│   ├── runtime.py
 │   ├── schemas.py
 │   ├── config_store.py
 │   ├── requirements.txt
@@ -2576,7 +2820,10 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 │   │   ├── danmaku.py
 │   │   ├── operator.py
 │   │   ├── screen.py
-│   │   └── assets.py
+│   │   ├── assets.py
+│   │   ├── compliance.py
+│   │   ├── templates.py
+│   │   └── viewers.py
 │   ├── services/
 │   │   ├── __init__.py
 │   │   ├── hardware_detector.py
@@ -2588,7 +2835,8 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 │   │   ├── stage_hub.py
 │   │   ├── audio_pipeline.py
 │   │   ├── screen_capture.py
-│   │   └── asset_store.py
+│   │   ├── asset_store.py
+│   │   └── viewer_memory.py
 │   ├── directors/
 │   │   ├── __init__.py
 │   │   ├── base.py
@@ -2606,6 +2854,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 │   └── static/
 │       ├── stage.html
 │       ├── console.html
+│       ├── favicon.svg
 │       ├── assets/
 │       └── demo/
 ├── stage-web/
@@ -2707,17 +2956,19 @@ Vite 多页构建输出固定为：
 ```text
 stage-web/dist/stage.html
 stage-web/dist/console.html
+stage-web/dist/favicon.svg
 stage-web/dist/assets/
 stage-web/dist/demo/
 ```
 
-CI 将 `stage-web/dist/` 下的全部内容复制到 `backend/static/`，PyInstaller 再把 `backend/static/` 打入 Sidecar。后端不得从 `stage-web/node_modules` 或源码目录直接读取前端文件。
+`stage.html` 与 `console.html` 是唯一规范 HTML 入口，两者必须同时存在。CI 将 `stage-web/dist/` 下的全部内容复制到 `backend/static/`，复制后再次校验两个入口；缺失任一入口时构建必须立即失败，不得生成替代入口、兼容重定向页或回退分支。PyInstaller 再把 `backend/static/` 打入 Sidecar。后端不得从 `stage-web/node_modules` 或源码目录直接读取前端文件。
 
 ### 6.2 模块职责
 
 | 路径 | 唯一职责 |
 | :--- | :--- |
 | `backend/main.py` | FastAPI 应用工厂、生命周期、静态目录挂载、异常处理器；不写业务逻辑 |
+| `backend/runtime.py` | 唯一的 `AppRuntime`：组装配置、存储、导演、服务与状态机；不得保留 `DirectorManager` 或第二套运行时 |
 | `backend/schemas.py` | 所有 Pydantic 模型、枚举、请求/响应信封；字段以本文件为 Python 侧唯一来源 |
 | `backend/config_store.py` | 配置读取、原子写入、脱敏、默认值合并 |
 | `backend/services/hardware_detector.py` | 2.1 至 2.3 的硬件、加速器、权重探测 |
@@ -2730,7 +2981,8 @@ CI 将 `stage-web/dist/` 下的全部内容复制到 `backend/static/`，PyInsta
 | `backend/services/audio_pipeline.py` | 切句、TTS 请求、音频块队列、打断清空、字幕同步 |
 | `backend/services/screen_capture.py` | `backend_mss` 抓屏、缩放、帧差计算 |
 | `backend/services/asset_store.py` | 上传校验、落盘、Live2D ZIP 解压、资产索引 |
-| `backend/directors/base.py` | 导演接口：`on_user_text`、`on_danmaku`、`on_screen_frame`、`on_story_vote`、`reset` |
+| `backend/services/viewer_memory.py` | 有界、本地优先的观看者画像记忆、标签推断、持久化与删除 |
+| `backend/directors/base.py` | 场景导演接口：`on_user_text`、`on_danmaku`、`on_screen_frame`、`on_story_vote`、`reset`；不承载应用运行时 |
 | `backend/directors/ecommerce.py` | 商品 RAG、SKU 游标、断点续讲、价格防幻觉 |
 | `backend/directors/gaming.py` | 抽帧触发、突变检测、看屏吐槽、低显存模式 |
 | `backend/directors/story.py` | 章节/节拍、BGM 闪避、投票分支 |
@@ -2738,7 +2990,10 @@ CI 将 `stage-web/dist/` 下的全部内容复制到 `backend/static/`，PyInsta
 | `backend/protocol/ctrl_parser.py` | 3.4 的 `<ctrl>` 解析状态机 |
 | `backend/protocol/sentence_splitter.py` | 3.5 的首句切分 |
 | `backend/protocol/messages.py` | WebSocket 消息构造与校验，字段名与 5.3/5.4 完全一致 |
-| `backend/routers/*.py` | 路径、请求校验、调用 service、返回统一信封；不复制业务逻辑 |
+| `backend/routers/compliance.py` | 合规审计与延迟指标只读接口 |
+| `backend/routers/templates.py` | 商品与故事模板的幂等种子接口 |
+| `backend/routers/viewers.py` | 观看者列表、查询与删除接口 |
+| `backend/routers/*.py` | 其余路径、请求校验、调用 service、返回统一信封；不复制业务逻辑 |
 | `stage-web/src/types/contract.ts` | 本契约的 TypeScript 镜像；字段名保持 `snake_case` |
 | `stage-web/src/hooks/useStageSocket.ts` | 单连接、重连退避、消息分发、ping/pong |
 | `stage-web/src/hooks/useAudioQueue.ts` | WebAudio 队列、24kHz PCM 解码、打断清空 |
@@ -2753,6 +3008,17 @@ CI 将 `stage-web/dist/` 下的全部内容复制到 `backend/static/`，PyInsta
 | `deploy/workflows/build-desktop.yml` | 唯一 GitHub Actions 双平台构建与发布流水线 |
 
 ### 6.3 导入与依赖边界
+
+`stage-web` 契约登记的运行时依赖以源码实际导入为准：
+
+| 依赖 | 职责 |
+| :--- | :--- |
+| `react` | 控制台与舞台组件、Hooks |
+| `react-dom` | 两个页面入口的 React 根节点 |
+| `three` | VRM 与程序化 3D 形象渲染 |
+| `@pixiv/three-vrm` | VRM 加载、规范化与骨骼/表情控制 |
+
+未在源码中实际导入的包不得登记为运行时依赖，也不得为假设中的未来功能加入新包。
 
 1. `backend/` 不得导入 `stage-web/` 或 `desktop/` 的任何模块。
 2. `stage-web/` 不得直接导入 Node.js、Electron 或 Python 模块。需要桌面能力时，只通过 `window.personacast` 调用 preload 暴露的接口。
@@ -2781,7 +3047,7 @@ CI 将 `stage-web/dist/` 下的全部内容复制到 `backend/static/`，PyInsta
 | Python | `3.11` |
 | Node.js | `22` |
 | pnpm | `9` |
-| macOS Runner | `macos-latest`，目标 `arm64` |
+| macOS Runner | `macos-15`，目标 `arm64` |
 | Windows Runner | `windows-latest`，目标 `x64` |
 
 Job 1：`verify-and-prepare`，`ubuntu-latest`
@@ -2801,7 +3067,7 @@ pnpm --dir desktop typecheck
 上传 stage-web-dist：stage-web/dist
 ```
 
-Job 2：`package-macos`，`macos-latest`
+Job 2：`package-macos`，`macos-15`
 
 ```text
 actions/checkout@v4
@@ -2889,7 +3155,7 @@ Electron Builder 契约：
 3. 任何单元测试、集成测试、Mock 测试套件或覆盖率配置。
 4. 任何云端 GPU 实例、第三方数字人 SaaS、云端无头浏览器推流脚本。
 5. 任何硬编码密钥、令牌、Cookie 或真实用户数据。
-6. 任何与本契约冲突的旧架构名称、旧驱动名或旧 URL。
+6. 任何与本契约冲突的旧架构名称、旧驱动名或旧 URL，包括 `DirectorManager`、运行时代理别名和替代 HTML 入口。
 
 ### 6.6 交付完成定义
 

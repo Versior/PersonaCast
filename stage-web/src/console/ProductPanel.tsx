@@ -51,10 +51,12 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     const current = selected;
+    const stockValue = values.get('stock');
     const body = {
       name: String(values.get('name') ?? ''),
       price: Number(values.get('price')),
       original_price: Number(values.get('original_price')),
+      stock: stockValue === null || stockValue === '' ? null : Number(stockValue),
       coupon_text: String(values.get('coupon_text') ?? ''),
       selling_points: String(values.get('selling_points') ?? '').split('\n').map((value) => value.trim()).filter(Boolean),
       image_url: String(values.get('image_url') ?? ''),
@@ -98,7 +100,7 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
 
     setBusy(true);
     setError('');
-    void api.uploadAsset(file, 'product_image')
+    void api.uploadAsset({ file, category: 'product_image' })
       .then((asset) => { imageField.value = asset.url; })
       .catch((cause: unknown) => setError(String(cause)))
       .finally(() => setBusy(false));
@@ -140,6 +142,7 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
               <label className="pc-wide">商品名<input name="name" required maxLength={120} defaultValue={selected.name} /></label>
               <label>售价<input name="price" type="number" min={0} step={0.01} required defaultValue={selected.price} /></label>
               <label>划线价<input name="original_price" type="number" min={0} step={0.01} required defaultValue={selected.original_price} /></label>
+              <label>库存（留空不限）<input name="stock" type="number" min={0} step={1} defaultValue={selected.stock ?? ''} /></label>
               <label>槽位<input name="slot_index" type="number" min={0} max={99} required defaultValue={selected.slot_index} /></label>
               <label>优惠券<input name="coupon_text" maxLength={64} defaultValue={selected.coupon_text} /></label>
               <label className="pc-wide">卖点（每行一条）<textarea name="selling_points" rows={4} maxLength={960} defaultValue={selected.selling_points.join('\n')} /></label>

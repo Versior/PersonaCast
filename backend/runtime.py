@@ -1,0 +1,1165 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import copy
+import logging
+import time
+from collections.abc import Coroutine, Mapping
+from typing import Any
+
+from fastapi import UploadFile
+
+from backend.config_store import ConfigStore, ProductsStore, StoriesStore
+from backend.schemas import (
+    AssetCategory,
+    ComplianceAuditData,
+    ComplianceAuditMetrics,
+    ComplianceAuditRecord,
+    ConfigPatch,
+    ConfigTestData,
+    ConfigTestLLMData,
+    ConfigTestRequest,
+    ConfigTestTTSData,
+    DanmakuConnectRequest,
+    DanmakuInjectRequest,
+    HardwareProfile,
+    Mode,
+    OperatorTakeover,
+    OperatorTakeoverRequest,
+    OperatorInterruptRequest,
+    AvatarState,
+    Product,
+    ProductCreateRequest,
+    ProductUpdateRequest,
+    ScreenCaptureConfig,
+    ScreenCaptureConfigUpdate,
+    StateSnapshotPayload,
+    Story,
+    StoryCreateRequest,
+    StoryUpdateRequest,
+    StoryVoteRequest,
+    TemplateSeedData,
+    TemplateSeedKind,
+    ViewerDeleteData,
+    ViewerProfile,
+    VoiceInputSource,
+    ViewersData,
+    WebSocketClientMessage,
+    WebSocketManualInterruptMessage,
+    WebSocketScreenFrameMessage,
+    WebSocketVoiceInputPcmMessage,
+    ManualInterruptPayload,
+)
+from backend.services.asset_store import AssetStore
+from backend.services.audio_pipeline import AudioPipeline
+from backend.services.compliance_filter import ComplianceFilter
+from backend.services.danmaku_hub import DanmakuHub
+from backend.services.hardware_detector import HardwareDetector
+from backend.services.llm_client import LLMClient
+from backend.services.real_avatar_engine import RealAvatarEngine
+from backend.services.screen_capture import ScreenCaptureService
+from backend.services.stage_hub import StageHub
+from backend.services.viewer_memory import ViewerMemory
+from backend.services.volcengine_tts import VolcengineTTS
+from backend.directors.base import BaseDirector, model_data, new_ulid, timestamp_ms
+
+LOGGER = logging.getLogger(__name__)
+_CONFIG_TEST_TIMEOUT_SEC = 12
+_TTS_SAMPLE_RATE = 24000
+_SEED_PRODUCTS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "极光 Pro 主动降噪蓝牙耳机",
+        "price": 549.0,
+        "original_price": 599.0,
+        "coupon_text": "下单立减 50 元",
+        "selling_points": [
+            "自适应主动降噪",
+            "双设备快速切换",
+            "单次续航约 8 小时",
+            "通透模式清晰聆听环境声",
+        ],
+        "image_url": (
+            "https://images.unsplash.com/photo-1505740420928-5e560c06d30e"
+            "?auto=format&fit=crop&w=1200&q=80"
+        ),
+        "is_active": True,
+        "stock": 120,
+    },
+    {
+        "name": "星耀 75% 客制化机械键盘",
+        "price": 399.0,
+        "original_price": 459.0,
+        "coupon_text": "晒单再享 20 元返现",
+        "selling_points": [
+            "75% 紧凑配列保留功能区",
+            "全键热插拔卫星轴结构",
+            "三模连接支持多设备切换",
+            "RGB 灯效与实心铝合金旋钮",
+        ],
+        "image_url": (
+            "https://images.unsplash.com/photo-1587829741301-dc798b83add3"
+            "?auto=format&fit=crop&w=1200&q=80"
+        ),
+        "is_active": False,
+        "stock": 80,
+    },
+    {
+        "name": "云雾庄园手冲挂耳咖啡礼盒",
+        "price": 168.0,
+        "original_price": 198.0,
+        "coupon_text": "新客领券再减 10 元",
+        "selling_points": [
+            "精选高海拔阿拉比卡豆",
+            "浅中深三种烘焙风味",
+            "独立氮气锁鲜包装",
+            "礼盒内含手冲分享杯",
+        ],
+        "image_url": (
+            "https://images.unsplash.com/photo-1511081692775-05d0f180a065"
+            "?auto=format&fit=crop&w=1200&q=80"
+        ),
+        "is_active": False,
+        "stock": 200,
+    },
+)
+_ENTRY_CHAPTER_ID = "ch_7a3f2b10"
+_FIRST_ENDING_ID = "ch_1d4e9c20"
+_SECOND_ENDING_ID = "ch_8b6a2f30"
+_SEED_STORY: dict[str, Any] = {
+    "title": "午夜信号站",
+    "synopsis": (
+        "午夜零点，废弃信号站突然收到来自未来的求救广播。"
+        "你必须在十五秒内决定追踪地下频段，还是回到直播间接线。"
+    ),
+    "is_active": True,
+    "entry_chapter_id": _ENTRY_CHAPTER_ID,
+    "chapters": [
+        {
+            "chapter_id": _ENTRY_CHAPTER_ID,
+            "title": "第一章：失真的求救",
+            "script": "",
+            "beats": [
+                {
+                    "beat_id": "beat_2c7d9a01",
+                    "text": "雨点砸在废弃信号站的铁皮屋顶，午夜零点，沉睡十年的主机忽然亮起。",
+                    "emotion": "neutral",
+                    "motion": "listen",
+                    "ui": "none",
+                    "pause_ms": 500,
+                },
+                {
+                    "beat_id": "beat_6f1b3e02",
+                    "text": "扬声器里传来你自己的声音：十五秒后做出选择，否则这条时间线会被永久静音。",
+                    "emotion": "surprised",
+                    "motion": "shocked",
+                    "ui": "none",
+                    "pause_ms": 300,
+                },
+            ],
+            "bgm_url": "",
+            "bgm_ducking_db": -12,
+            "vote": {
+                "enabled": True,
+                "timer_sec": 15,
+                "prompt": "十五秒内选择行动：追踪地下频段，还是回到直播间接线？",
+                "options": [
+                    {
+                        "option_id": "opt_a194c720",
+                        "label": "追踪地下频段",
+                        "next_chapter_id": _FIRST_ENDING_ID,
+                    },
+                    {
+                        "option_id": "opt_5bc3e810",
+                        "label": "回到直播间接线",
+                        "next_chapter_id": _SECOND_ENDING_ID,
+                    },
+                ],
+            },
+        },
+        {
+            "chapter_id": _FIRST_ENDING_ID,
+            "title": "结局一：地下回声",
+            "script": "",
+            "beats": [
+                {
+                    "beat_id": "beat_91c4a303",
+                    "text": "你钻入地下机房，发现求救信号来自一台仍在运转的时间广播器。",
+                    "emotion": "thinking",
+                    "motion": "nod",
+                    "ui": "none",
+                    "pause_ms": 300,
+                },
+                {
+                    "beat_id": "beat_3e8f6b04",
+                    "text": "你切断电源，城市的钟表同时停在零点，窗外却亮起了从未见过的晨光。",
+                    "emotion": "excited",
+                    "motion": "cheer",
+                    "ui": "none",
+                    "pause_ms": 0,
+                },
+            ],
+            "bgm_url": "",
+            "bgm_ducking_db": -12,
+            "vote": {"enabled": False, "timer_sec": 15, "prompt": "", "options": []},
+        },
+        {
+            "chapter_id": _SECOND_ENDING_ID,
+            "title": "结局二：直播间的陌生人",
+            "script": "",
+            "beats": [
+                {
+                    "beat_id": "beat_7d2a5c05",
+                    "text": "你冲回直播间接通线路，屏幕里出现的却是今晚所有观众的脸。",
+                    "emotion": "surprised",
+                    "motion": "shocked",
+                    "ui": "none",
+                    "pause_ms": 300,
+                },
+                {
+                    "beat_id": "beat_c05e1d06",
+                    "text": "他们齐声说出同一个名字，而那个名字正是你明天才会使用的身份。",
+                    "emotion": "whisper",
+                    "motion": "listen",
+                    "ui": "none",
+                    "pause_ms": 0,
+                },
+            ],
+            "bgm_url": "",
+            "bgm_ducking_db": -12,
+            "vote": {"enabled": False, "timer_sec": 15, "prompt": "", "options": []},
+        },
+    ],
+}
+
+
+class AppRuntime:
+    """Application runtime shared by the FastAPI routers and directors."""
+
+    def __init__(
+        self,
+        app_version: str = "1.0.0",
+        contract_version: str = "1.0.0",
+        *,
+        config_store: ConfigStore | None = None,
+        products_store: ProductsStore | None = None,
+        stories_store: StoriesStore | None = None,
+        stage_hub: StageHub | None = None,
+        audio_pipeline: AudioPipeline | None = None,
+        llm_client: LLMClient | None = None,
+        tts_client: VolcengineTTS | None = None,
+        compliance_filter: ComplianceFilter | None = None,
+        hardware_detector: HardwareDetector | None = None,
+        real_avatar_engine: RealAvatarEngine | None = None,
+        danmaku_hub: DanmakuHub | None = None,
+        screen_capture: ScreenCaptureService | None = None,
+        asset_store: AssetStore | None = None,
+        viewer_memory: ViewerMemory | None = None,
+    ) -> None:
+        self.app_version: str = app_version
+        self.contract_version: str = contract_version
+        self.started_at: float = time.monotonic()
+        self.last_upstream_error_at: float | None = None
+        self.last_upstream_error: str | None = None
+        self._tts_connected: bool = False
+        self.last_llm_ttft_ms: int | None = None
+        self.last_tts_ttfb_ms: int | None = None
+        self.config_store: ConfigStore | None = config_store
+        self.products_store: ProductsStore | None = products_store
+        self.stories_store: StoriesStore | None = stories_store
+        self.stage_hub: StageHub | None = stage_hub
+        self.audio_pipeline: AudioPipeline | None = audio_pipeline
+        self.llm_client: LLMClient | None = llm_client
+        self.tts_client: VolcengineTTS | None = tts_client
+        self.compliance_filter: ComplianceFilter | None = compliance_filter
+        self.hardware_detector: HardwareDetector | None = hardware_detector
+        self.real_avatar_engine: RealAvatarEngine | None = real_avatar_engine
+        self.danmaku_hub: DanmakuHub | None = danmaku_hub
+        self.screen_capture: ScreenCaptureService | None = screen_capture
+        self.asset_store: AssetStore | None = asset_store
+        self.viewer_memory: ViewerMemory | None = viewer_memory
+
+        self.mode: Mode = "ECOMMERCE"
+        self.avatar: AvatarState = AvatarState.model_validate(
+            {
+                "avatar_type": "vrm",
+                "asset_id": None,
+                "model_url": None,
+                "real_driver": None,
+                "video_states": {key: None for key in ("idle", "talk", "wave", "point_card", "nod", "cheer", "shocked", "listen")},
+            }
+        )
+        self.operator_takeover: OperatorTakeover = OperatorTakeover(
+            active=False, action="none", since_ms=None
+        )
+        self.session_id: str | None = None
+        self.started_at_ms: int | None = None
+        self.directors: dict[str, BaseDirector] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._running: bool = False
+        self._shutdown_event: asyncio.Event = asyncio.Event()
+        self._products: list[dict[str, Any]] = []
+        self._stories: list[dict[str, Any]] = []
+        self._runtime_config: dict[str, Any] = {}
+        self._session_lock: asyncio.Lock = asyncio.Lock()
+        self._data_lock: asyncio.Lock = asyncio.Lock()
+        self._seed_lock: asyncio.Lock = asyncio.Lock()
+        self.screen_config: ScreenCaptureConfig = ScreenCaptureConfig()
+        self._avatar_lock: asyncio.Lock = asyncio.Lock()
+        if all(
+            dependency is None
+            for dependency in (
+                config_store, products_store, stories_store, stage_hub, audio_pipeline,
+                llm_client, tts_client, compliance_filter, hardware_detector,
+                real_avatar_engine, danmaku_hub, screen_capture, asset_store,
+                viewer_memory,
+            )
+        ):
+            self._initialize_dependencies()
+
+    def _initialize_dependencies(self) -> None:
+        self.config_store = ConfigStore()
+        self.products_store = ProductsStore()
+        self.stories_store = StoriesStore()
+        self.hardware_detector = HardwareDetector()
+        self.stage_hub = StageHub(self.snapshot, self.handle_client_message)
+        self.asset_store = AssetStore()
+        self.real_avatar_engine = RealAvatarEngine(
+            self.hardware_detector,
+            self.stage_hub,
+            state_snapshot_provider=self.snapshot,
+            asset_store=self.asset_store,
+        )
+        self.danmaku_hub = DanmakuHub(
+            self.stage_hub,
+            interrupt_callback=self._interrupt_for_danmaku,
+        )
+        self.screen_capture = ScreenCaptureService(frame_callback=self.push_screen_frame)
+        if self.viewer_memory is None:
+            self.viewer_memory = ViewerMemory()
+        self.compliance_filter = ComplianceFilter()
+        raw_config = self.config_store._stored_config()
+        self._runtime_config = raw_config
+        self.llm_client = LLMClient(raw_config)
+        self.tts_client = VolcengineTTS(raw_config.get("tts", {}))
+        self.audio_pipeline = AudioPipeline(
+            llm=self.llm_client,
+            tts=self.tts_client,
+            compliance=self.compliance_filter,
+            broadcast=self.stage_hub.broadcast,
+            clear_audio_queue=self.stage_hub.clear_audio_queue,
+            real_avatar_hook=self.real_avatar_engine.audio_hook,
+            ui_data_resolver=self._resolve_ui_data,
+            ttft_callback=self.record_llm_ttft,
+            ttfb_callback=self.record_tts_ttfb,
+        )
+
+    @property
+    def session_active(self) -> bool:
+        return self.session_id is not None
+
+    @property
+    def current_director(self) -> BaseDirector | None:
+        return self.directors.get(self.mode)
+
+    @property
+    def audio_input_enabled(self) -> bool:
+        llm_config = self._runtime_config.get("llm", {})
+        return bool(
+            self._runtime_config.get(
+                "audio_input_enabled",
+                llm_config.get("audio_input_enabled", True),
+            )
+        )
+
+    async def start(self) -> None:
+        await self.initialize()
+
+    async def initialize(self) -> None:
+        if self.directors:
+            return
+        from backend.directors.ecommerce import EcommerceDirector
+        from backend.directors.gaming import GamingDirector
+        from backend.directors.story import StoryDirector
+        from backend.directors.voice_chat import VoiceChatDirector
+
+        if self.products_store is None or self.stories_store is None or self.config_store is None:
+            self._initialize_dependencies()
+        elif self.viewer_memory is None:
+            self.viewer_memory = ViewerMemory()
+        assert self.products_store is not None
+        assert self.stories_store is not None
+        self._products = await self.products_store.read()
+        self._stories = await self.stories_store.read()
+        self.directors = {
+            "ECOMMERCE": EcommerceDirector(self),
+            "GAMING": GamingDirector(self),
+            "STORY": StoryDirector(self),
+            "VOICE_CHAT": VoiceChatDirector(self),
+        }
+        self._running = True
+        self._shutdown_event.clear()
+        self._create_task(self._idle_loop(), "director-idle")
+        self._create_task(self._danmaku_loop(), "danmaku-consumer")
+        self._create_task(self._telemetry_loop(), "hardware-telemetry")
+
+    async def shutdown(self) -> None:
+        await self.stop_session()
+        self._running = False
+        self._shutdown_event.set()
+        for task in tuple(self._tasks):
+            task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+        if self.asset_store is not None:
+            self.asset_store.close()
+        for service in (self.danmaku_hub, self.screen_capture, self.real_avatar_engine, self.llm_client):
+            if service is not None:
+                await service.close()
+
+    def _create_task(self, coroutine: Coroutine[Any, Any, Any], name: str) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coroutine, name=name)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def health(self) -> dict[str, Any]:
+        raw = await self.config_store.get_raw() if self.config_store is not None else {}
+        configured = self.is_llm_configured(raw)
+        recent_upstream_error = (
+            self.last_upstream_error_at is not None
+            and time.monotonic() - self.last_upstream_error_at <= 60
+        )
+        return {
+            "status": "degraded" if not configured or recent_upstream_error else "ok",
+            "version": self.app_version,
+            "contract_version": self.contract_version,
+            "uptime_sec": max(0, int(time.monotonic() - self.started_at)),
+            "session_active": self.session_active,
+            "ws_clients": self.stage_hub.client_count if self.stage_hub is not None else 0,
+            "tts_connected": self._tts_connected,
+            "llm_configured": configured,
+        }
+
+    async def hardware(self, refresh: bool = False) -> HardwareProfile:
+        if self.hardware_detector is None:
+            raise RuntimeError("hardware_detector_unavailable")
+        return self.hardware_detector.refresh() if refresh else self.hardware_detector.profile()
+
+    async def refresh_config(self, config: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        if config is None:
+            if self.config_store is None:
+                return dict(self._runtime_config)
+            config = await self.config_store.get_raw()
+        self._runtime_config = dict(config)
+        self.compliance_filter.enabled = bool(self._runtime_config.get("compliance_filter_enabled", True))
+        self.screen_config = ScreenCaptureConfig.model_validate(self._runtime_config.get("screen_capture", self.screen_config.model_dump()))
+        return dict(self._runtime_config)
+
+    async def get_config(self) -> dict[str, Any]:
+        if self.config_store is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        return await self.config_store.get()
+
+    async def update_config(self, patch: ConfigPatch) -> dict[str, Any]:
+        if self.config_store is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        config = await self.config_store.update_config(
+            patch.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        await self.refresh_config(config)
+        return config
+
+    async def test_config(self, payload: ConfigTestRequest) -> ConfigTestData:
+        if self.config_store is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        config = await self.config_store.get_raw()
+        llm = self._skipped_llm_test()
+        tts = self._skipped_tts_test()
+        if payload.target in {"llm", "all"}:
+            llm = await self._test_llm_config(config, payload.sample_text)
+        if payload.target in {"tts", "all"}:
+            tts = await self._test_tts_config(config, payload.sample_text)
+        return ConfigTestData(llm=llm, tts=tts)
+
+    async def _test_llm_config(
+        self, config: Mapping[str, Any], sample_text: str
+    ) -> ConfigTestLLMData:
+        probe_config = copy.deepcopy(dict(config))
+        probe_llm = probe_config.setdefault("llm", {})
+        probe_llm["max_tokens"] = min(int(probe_llm.get("max_tokens", 64)), 64)
+        client = LLMClient(probe_config)
+        started = time.perf_counter()
+        parts: list[str] = []
+        ttft_ms: int | None = None
+        try:
+            async with asyncio.timeout(_CONFIG_TEST_TIMEOUT_SEC):
+                async for chunk in client.stream(
+                    system_prompt="这是配置连通性测试。请用一句简短中文回复，不要提及密钥或配置细节。",
+                    user_text=sample_text,
+                    cancel_event=asyncio.Event(),
+                ):
+                    if ttft_ms is None:
+                        ttft_ms = (
+                            int(chunk.ttft_ms)
+                            if chunk.ttft_ms is not None
+                            else round((time.perf_counter() - started) * 1000)
+                        )
+                    if chunk.text:
+                        parts.append(chunk.text)
+            preview = "".join(parts)[:2000] or None
+            if preview is None:
+                return self._failed_llm_test("LLM 未返回文本")
+            if ttft_ms is None:
+                return self._failed_llm_test("LLM 未返回有效响应")
+            self.record_llm_ttft(ttft_ms)
+            return ConfigTestLLMData(
+                tested=True,
+                ok=True,
+                ttft_ms=ttft_ms,
+                preview=preview,
+                error=None,
+            )
+        except TimeoutError:
+            return self._failed_llm_test("LLM 测试超时（12 秒）")
+        except Exception:
+            return self._failed_llm_test("LLM 连接测试失败")
+        finally:
+            await client.close()
+
+    async def _test_tts_config(
+        self, config: Mapping[str, Any], sample_text: str
+    ) -> ConfigTestTTSData:
+        client = VolcengineTTS(config)
+        started = time.perf_counter()
+        pcm = bytearray()
+        ttfb_ms: int | None = None
+        try:
+            async with asyncio.timeout(_CONFIG_TEST_TIMEOUT_SEC):
+                async for chunk in client.synthesize(
+                    sample_text,
+                    emotion="neutral",
+                    cancel_event=asyncio.Event(),
+                ):
+                    if not chunk.pcm:
+                        continue
+                    if ttfb_ms is None:
+                        ttfb_ms = round((time.perf_counter() - started) * 1000)
+                    pcm.extend(chunk.pcm)
+            if ttfb_ms is None or not pcm:
+                return self._failed_tts_test("TTS 未返回有效音频")
+            self.record_tts_ttfb(ttfb_ms)
+            return ConfigTestTTSData(
+                tested=True,
+                ok=True,
+                ttfb_ms=ttfb_ms,
+                sample_pcm_b64=base64.b64encode(pcm).decode("ascii"),
+                sample_rate=_TTS_SAMPLE_RATE,
+                duration_ms=round(len(pcm) / (_TTS_SAMPLE_RATE * 2) * 1000),
+                error=None,
+            )
+        except TimeoutError:
+            return self._failed_tts_test("TTS 测试超时（12 秒）")
+        except Exception:
+            return self._failed_tts_test("TTS 连接测试失败")
+
+    @staticmethod
+    def _failed_llm_test(message: str) -> ConfigTestLLMData:
+        return ConfigTestLLMData(
+            tested=True,
+            ok=False,
+            ttft_ms=None,
+            preview=None,
+            error=message,
+        )
+
+    @staticmethod
+    def _skipped_llm_test() -> ConfigTestLLMData:
+        return ConfigTestLLMData(
+            tested=False,
+            ok=False,
+            ttft_ms=None,
+            preview=None,
+            error=None,
+        )
+
+    @staticmethod
+    def _failed_tts_test(message: str) -> ConfigTestTTSData:
+        return ConfigTestTTSData(
+            tested=True,
+            ok=False,
+            ttfb_ms=None,
+            sample_pcm_b64=None,
+            sample_rate=_TTS_SAMPLE_RATE,
+            duration_ms=None,
+            error=message,
+        )
+
+    @staticmethod
+    def _skipped_tts_test() -> ConfigTestTTSData:
+        return ConfigTestTTSData(
+            tested=False,
+            ok=False,
+            ttfb_ms=None,
+            sample_pcm_b64=None,
+            sample_rate=_TTS_SAMPLE_RATE,
+            duration_ms=None,
+            error=None,
+        )
+
+    async def get_compliance_audit(self) -> ComplianceAuditData:
+        await self.initialize()
+        if self.compliance_filter is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        records = [
+            ComplianceAuditRecord.model_validate(entry)
+            for entry in reversed(self.compliance_filter.audit)
+        ]
+        viewer_count = self.viewer_memory.count() if self.viewer_memory is not None else 0
+        return ComplianceAuditData(
+            enabled=self.compliance_filter.enabled,
+            total_records=len(records),
+            records=records,
+            metrics=ComplianceAuditMetrics(
+                last_llm_ttft_ms=self.last_llm_ttft_ms,
+                last_tts_ttfb_ms=self.last_tts_ttfb_ms,
+                viewer_count=viewer_count,
+            ),
+        )
+
+    async def list_viewers(self, limit: int) -> ViewersData:
+        await self.initialize()
+        if self.viewer_memory is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        viewers = [
+            ViewerProfile.model_validate(record)
+            for record in self.viewer_memory.list_viewers(limit)
+        ]
+        return ViewersData(viewers=viewers, total=self.viewer_memory.count())
+
+    async def delete_viewer(self, user: str) -> ViewerDeleteData:
+        await self.initialize()
+        if self.viewer_memory is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        return ViewerDeleteData(
+            user=user,
+            deleted=self.viewer_memory.delete_viewer(user),
+        )
+
+    async def seed_templates(self, kind: TemplateSeedKind) -> TemplateSeedData:
+        async with self._seed_lock:
+            return await self._seed_templates(kind)
+
+    async def _seed_templates(self, seed_kind: TemplateSeedKind) -> TemplateSeedData:
+        products_added = 0
+        stories_added = 0
+        products: list[Product] = []
+        stories: list[Story] = []
+
+        if seed_kind in {"ecommerce", "all"}:
+            existing_products = await self.list_products()
+            by_name = {item["name"]: item for item in existing_products}
+            for seed in _SEED_PRODUCTS:
+                product = by_name.get(seed["name"])
+                if product is None:
+                    product = await self.create_product(ProductCreateRequest.model_validate(seed))
+                    products_added += 1
+                    by_name[seed["name"]] = product
+                products.append(Product.model_validate(product))
+
+        if seed_kind in {"story", "all"}:
+            existing_stories = await self.list_stories()
+            story = next(
+                (item for item in existing_stories if item["title"] == _SEED_STORY["title"]),
+                None,
+            )
+            if story is None:
+                story = await self.create_story(StoryCreateRequest.model_validate(_SEED_STORY))
+                stories_added = 1
+            stories.append(Story.model_validate(story))
+
+        return TemplateSeedData(
+            products_added=products_added,
+            stories_added=stories_added,
+            products=products,
+            stories=stories,
+        )
+
+    async def start_session(self, mode: Mode | None = None) -> dict[str, Any]:
+        async with self._session_lock:
+            if self.session_active:
+                raise RuntimeError("SESSION_ALREADY_ACTIVE")
+            await self.initialize()
+            await self.refresh_config()
+            missing = self._missing_session_config(self._runtime_config)
+            if missing:
+                raise RuntimeError(f"CONFIG_INCOMPLETE:{','.join(missing)}")
+            requested_mode = mode or self.mode
+            if requested_mode not in self.directors:
+                raise ValueError(f"INVALID_MODE:{requested_mode}")
+            if self.tts_client is None:
+                raise RuntimeError("UPSTREAM_UNAVAILABLE:tts_client_missing")
+            self._tts_connected = True
+            self.mode = requested_mode
+            self.session_id = new_ulid("sess_")
+            self.started_at_ms = timestamp_ms()
+            await self.current_director.on_enter()
+            await self.broadcast_snapshot()
+            welcome_text = str(self._runtime_config.get("persona", {}).get("welcome_text", ""))
+            if welcome_text:
+                self._create_task(self.audio_pipeline.speak_direct(welcome_text), "session-welcome")
+            return {
+                "session_id": self.session_id,
+                "mode": self.mode,
+                "started_at_ms": self.started_at_ms,
+                "tts_connected": self._tts_connected,
+                "llm_configured": True,
+            }
+
+    async def stop_session(self) -> dict[str, Any]:
+        async with self._session_lock:
+            if not self.session_active:
+                return {"session_id": None, "stopped": False, "stopped_at_ms": None}
+            session_id = self.session_id
+            if self.audio_pipeline is not None:
+                await self.audio_pipeline.interrupt(reason="session_stop")
+            if self.current_director is not None:
+                await self.current_director.on_exit()
+            self._tts_connected = False
+            self.session_id = None
+            self.started_at_ms = None
+            await self.broadcast_snapshot()
+            return {"session_id": session_id, "stopped": True, "stopped_at_ms": timestamp_ms()}
+
+    async def switch_mode(self, mode: Mode) -> dict[str, Any]:
+        await self.initialize()
+        if mode == self.mode:
+            return {"mode": mode}
+        if self.session_active and self.audio_pipeline is not None:
+            await self.audio_pipeline.interrupt(reason="mode_switch")
+        if self.current_director is not None:
+            await self.current_director.on_exit()
+        self.mode = mode
+        if self.session_active and self.current_director is not None:
+            await self.current_director.on_enter()
+        await self.broadcast_snapshot()
+        return {"mode": mode}
+
+    async def update_avatar(self, avatar: AvatarState) -> AvatarState:
+        if avatar.real_driver is not None:
+            if self.hardware_detector is None or self.real_avatar_engine is None:
+                raise RuntimeError("SERVICE_UNAVAILABLE")
+            profile = self.hardware_detector.profile()
+            if avatar.real_driver not in profile.available_drivers:
+                raise RuntimeError("AVATAR_DRIVER_UNAVAILABLE")
+        if avatar.asset_id is not None:
+            if self.asset_store is None or self.asset_store.get_asset(avatar.asset_id) is None:
+                raise KeyError(avatar.asset_id)
+        if avatar.real_driver and self.real_avatar_engine is not None:
+            try:
+                self.real_avatar_engine.select_driver(avatar.real_driver, allow_fallback=False)
+                self.real_avatar_engine.configure(
+                    avatar.real_driver,
+                    source=avatar.asset_id or avatar.model_url,
+                )
+                await self.real_avatar_engine.astart(avatar.real_driver)
+            except ValueError as error:
+                raise RuntimeError("AVATAR_DRIVER_UNAVAILABLE") from error
+        elif self.real_avatar_engine is not None:
+            await self.real_avatar_engine.astop()
+        async with self._avatar_lock:
+            if self.session_active and self.audio_pipeline is not None:
+                await self.audio_pipeline.interrupt(reason="avatar_switch")
+            self.avatar = avatar
+        await self.broadcast_snapshot()
+        return self.avatar
+
+    async def list_products(self) -> list[dict[str, Any]]:
+        await self.initialize()
+        return [dict(item) for item in sorted(self._products, key=lambda item: (item["slot_index"], item["id"]))]
+
+    async def create_product(self, payload: ProductCreateRequest) -> dict[str, Any]:
+        await self.initialize()
+        data = model_data(payload)
+        if data.get("slot_index") is None:
+            data["slot_index"] = max((item["slot_index"] for item in self._products), default=-1) + 1
+        if int(data["slot_index"]) > 99:
+            raise ValueError("INVALID_ARGUMENT")
+        if any(item["slot_index"] == data["slot_index"] for item in self._products):
+            raise RuntimeError("SLOT_CONFLICT")
+        data["id"] = new_ulid("prod_")
+        product = Product.model_validate(data).model_dump(mode="json")
+        async with self._data_lock:
+            self._products.append(product)
+            await self.products_store.write(self._products)
+        await self.broadcast_products()
+        return product
+
+    async def update_product(self, product_id: str, payload: ProductUpdateRequest) -> dict[str, Any]:
+        await self.initialize()
+        data = Product.model_validate({**model_data(payload), "id": product_id}).model_dump(mode="json")
+        async with self._data_lock:
+            if any(item["id"] != product_id and item["slot_index"] == data["slot_index"] for item in self._products):
+                raise RuntimeError("SLOT_CONFLICT")
+            for index, item in enumerate(self._products):
+                if item["id"] == product_id:
+                    if data.get("stock") is None and item.get("stock") is not None:
+                        data["stock"] = item["stock"]
+                    self._products[index] = data
+                    break
+            else:
+                raise KeyError(product_id)
+            await self.products_store.write(self._products)
+        await self.broadcast_products()
+        return data
+
+    async def delete_product(self, product_id: str) -> None:
+        await self.initialize()
+        async with self._data_lock:
+            updated = [item for item in self._products if item["id"] != product_id]
+            if len(updated) == len(self._products):
+                raise KeyError(product_id)
+            self._products = updated
+            await self.products_store.write(updated)
+        for director in self.directors.values():
+            await director.on_product_deleted(product_id)
+        await self.broadcast_products()
+
+    async def list_stories(self) -> list[dict[str, Any]]:
+        await self.initialize()
+        return sorted((dict(item) for item in self._stories), key=lambda item: item["updated_at_ms"], reverse=True)
+
+    async def create_story(self, payload: StoryCreateRequest) -> dict[str, Any]:
+        await self.initialize()
+        data = model_data(payload)
+        now = timestamp_ms()
+        data.update({"id": new_ulid("story_"), "created_at_ms": now, "updated_at_ms": now})
+        story = Story.model_validate(data).model_dump(mode="json")
+        async with self._data_lock:
+            if any(existing["id"] == story["id"] for existing in self._stories):
+                raise ValueError("DUPLICATE_ID")
+            if story["is_active"]:
+                for existing in self._stories:
+                    existing["is_active"] = False
+            self._stories.append(story)
+            await self.stories_store.write(self._stories)
+        await self.broadcast_snapshot()
+        return story
+
+    async def update_story(self, story_id: str, payload: StoryUpdateRequest) -> dict[str, Any]:
+        await self.initialize()
+        data = model_data(payload)
+        async with self._data_lock:
+            for index, existing in enumerate(self._stories):
+                if existing["id"] == story_id:
+                    data.update({"id": story_id, "created_at_ms": existing["created_at_ms"], "updated_at_ms": timestamp_ms()})
+                    story = Story.model_validate(data).model_dump(mode="json")
+                    if story["is_active"]:
+                        for other in self._stories:
+                            if other["id"] != story_id:
+                                other["is_active"] = False
+                    self._stories[index] = story
+                    break
+            else:
+                raise KeyError(story_id)
+            await self.stories_store.write(self._stories)
+        await self.broadcast_snapshot()
+        return story
+
+    async def delete_story(self, story_id: str) -> None:
+        await self.initialize()
+        async with self._data_lock:
+            updated = [item for item in self._stories if item["id"] != story_id]
+            if len(updated) == len(self._stories):
+                raise KeyError(story_id)
+            self._stories = updated
+            await self.stories_store.write(updated)
+        for director in self.directors.values():
+            await director.on_story_deleted(story_id)
+        await self.broadcast_snapshot()
+
+    async def vote_story(self, request: StoryVoteRequest, story_id: str | None = None) -> dict[str, Any]:
+        await self.initialize()
+        director = self.directors["STORY"]
+        result = await director.accept_vote(request, story_id=story_id)
+        return result
+
+    async def inject_danmaku(self, payload: DanmakuInjectRequest) -> dict[str, Any]:
+        if self.danmaku_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        result = await self.danmaku_hub.inject(model_data(payload))
+        return {
+            "danmaku_id": result["event"]["id"],
+            "priority": result["event"]["priority"],
+            "queued": result["queued"],
+            "dropped": result["dropped"],
+            "drop_reason": result["drop_reason"],
+        }
+
+    async def push_danmaku(self, event: Mapping[str, Any]) -> None:
+        payload = dict(event)
+        if not payload.get("dropped", False) and self.viewer_memory is not None:
+            self.viewer_memory.record_interaction(
+                str(payload.get("user", "")),
+                str(payload.get("platform", "")),
+                str(payload.get("text", "")),
+                str(payload.get("event_type", "chat")),
+                payload.get("gift_name"),
+                payload.get("gift_value"),
+            )
+        if self.current_director is not None:
+            await self.current_director.on_danmaku(payload)
+
+    def record_llm_ttft(self, ms: int) -> None:
+        self.last_llm_ttft_ms = ms
+
+    def record_tts_ttfb(self, ms: int) -> None:
+        self.last_tts_ttfb_ms = ms
+
+    async def connect_danmaku(self, payload: DanmakuConnectRequest) -> dict[str, Any]:
+        if self.danmaku_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        try:
+            return await self.danmaku_hub.connect(**model_data(payload))
+        except RuntimeError:
+            raise
+        except Exception as error:
+            self.record_upstream_error(error)
+            raise RuntimeError("PLATFORM_CONNECT_FAILED") from error
+
+    async def disconnect_danmaku(self, platform: str, room_id: str | None = None) -> bool:
+        if self.danmaku_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        return await self.danmaku_hub.disconnect(platform, room_id)
+
+    async def update_screen_config(
+        self, payload: ScreenCaptureConfigUpdate
+    ) -> dict[str, Any]:
+        self.screen_config = ScreenCaptureConfig.model_validate(model_data(payload))
+        if self.screen_capture is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        return await self.screen_capture.configure(self.screen_config.model_dump(mode="json"))
+
+    async def upload_asset(self, category: AssetCategory, file: UploadFile) -> dict[str, Any]:
+        if self.asset_store is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        asset = await self.asset_store.save_upload(file, category, file.filename)
+        return {
+            "asset_id": asset["asset_id"],
+            "category": asset["category"],
+            "filename": asset["filename"],
+            "url": asset["url"],
+            "size_bytes": asset["size_bytes"],
+        }
+
+    async def operator_takeover(
+        self, payload: OperatorTakeoverRequest
+    ) -> dict[str, Any]:
+        if not self.session_active:
+            raise RuntimeError("SESSION_NOT_ACTIVE")
+        data = model_data(payload)
+        action = data["action"]
+        if action in {"speak_text", "mic_start"} and data.get("interrupt", True) and self.audio_pipeline is not None:
+            await self.audio_pipeline.interrupt(reason="operator_takeover")
+        now = timestamp_ms()
+        if action == "release":
+            self.operator_takeover = OperatorTakeover(active=False, action="none", since_ms=None)
+        elif action == "mic_stop":
+            self.operator_takeover = OperatorTakeover(active=True, action="none", since_ms=now)
+        elif action == "mic_start":
+            self.operator_takeover = OperatorTakeover(active=True, action="mic", since_ms=now)
+        elif action == "speak_text":
+            self.operator_takeover = OperatorTakeover(active=True, action="speak_text", since_ms=now)
+        utterance_id: str | None = None
+        if action == "speak_text":
+            utterance_id = await self._operator_speak(data)
+            self.operator_takeover = OperatorTakeover(active=True, action="none", since_ms=now)
+        await self.broadcast_snapshot()
+        return {"operator_takeover": self.operator_takeover.model_dump(mode="json"), "utterance_id": utterance_id}
+
+    async def _operator_speak(self, payload: Mapping[str, Any]) -> str | None:
+        if self.audio_pipeline is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        utterance_id = new_ulid("utt_")
+        await self.audio_pipeline.speak_direct(
+            str(payload["text"]), utterance_id=utterance_id,
+            emotion=payload.get("emotion", "neutral"),
+            motion=payload.get("motion", "talk"), ui=payload.get("ui", "none"),
+            speaker="operator",
+        )
+        return utterance_id
+
+    async def _interrupt_for_danmaku(self, *, reason: str = "danmaku_p0") -> None:
+        if self.audio_pipeline is not None:
+            await self.audio_pipeline.interrupt(reason=reason)
+
+    async def operator_interrupt(
+        self,
+        payload: OperatorInterruptRequest | ManualInterruptPayload,
+        *,
+        require_session: bool = False,
+    ) -> dict[str, Any]:
+        if require_session and not self.session_active:
+            raise RuntimeError("SESSION_NOT_ACTIVE")
+        interrupted_id = self.audio_pipeline.active_utterance_id if self.audio_pipeline is not None else None
+        if self.audio_pipeline is not None:
+            await self.audio_pipeline.interrupt(reason="operator_manual")
+        return {"interrupted_utterance_id": interrupted_id, "clear_audio_queue": True}
+
+    async def push_screen_frame(self, frame: Mapping[str, Any]) -> None:
+        if self.screen_capture is not None:
+            normalized = await self.screen_capture.ingest_electron_frame(frame)
+            if normalized is not None and self.current_director is not None:
+                await self.current_director.on_screen_frame(normalized)
+
+    async def push_voice_pcm(
+        self,
+        pcm: bytes,
+        source: VoiceInputSource,
+        is_speech_end: bool = False,
+    ) -> None:
+        if source == "operator_mic":
+            director = self.directors.get("VOICE_CHAT")
+        elif self.mode == "VOICE_CHAT":
+            director = self.current_director
+        else:
+            director = None
+        if director is None:
+            return
+        await director.on_voice_pcm(pcm, source=source, is_speech_end=is_speech_end)
+
+    async def handle_client_message(self, role: str, envelope: WebSocketClientMessage) -> None:
+        if isinstance(envelope, WebSocketScreenFrameMessage):
+            await self.push_screen_frame(envelope.payload.model_dump(mode="json"))
+        elif isinstance(envelope, WebSocketVoiceInputPcmMessage):
+            import base64
+
+            await self.push_voice_pcm(
+                base64.b64decode(envelope.payload.pcm_b64),
+                source=envelope.payload.source,
+                is_speech_end=envelope.payload.is_speech_end,
+            )
+        elif isinstance(envelope, WebSocketManualInterruptMessage):
+            await self.operator_interrupt(envelope.payload)
+
+    async def snapshot(self) -> dict[str, Any]:
+        await self.initialize()
+        active_product = self.current_director.active_product if self.current_director is not None else None
+        story_state = self.directors["STORY"].story_state
+        payload = {
+            "session_active": self.session_active,
+            "mode": self.mode,
+            "avatar": self.avatar.model_dump(mode="json"),
+            "active_product": active_product,
+            "story_state": story_state,
+            "danmaku_connected": bool(self.danmaku_hub and self.danmaku_hub.connected),
+            "screen_capture_config": self.screen_config.model_dump(mode="json"),
+            "hardware": self.hardware_detector.profile().model_dump(mode="json", by_alias=True),
+            "operator_takeover": self.operator_takeover.model_dump(mode="json"),
+        }
+        return StateSnapshotPayload.model_validate(payload).model_dump(mode="json", by_alias=True)
+
+    async def broadcast_snapshot(self) -> None:
+        if self.stage_hub is not None:
+            await self.stage_hub.broadcast_state_snapshot(await self.snapshot())
+
+    async def broadcast_products(self) -> None:
+        products = [Product.model_validate(item).model_dump(mode="json") for item in await self.list_products()]
+        director = self.directors.get("ECOMMERCE")
+        active = director.active_product if director is not None else None
+        active_id = active.get("id") if active else None
+        slot = int(active.get("slot_index", 0)) if active else 0
+        payload = {
+            "products": products,
+            "active_product_id": active_id,
+            "current_slot_index": slot,
+            "highlight_price": False,
+            "show_coupon": False,
+        }
+        if self.stage_hub is not None:
+            await self.stage_hub.broadcast_product_update(payload)
+            await self.broadcast_snapshot()
+
+    async def _resolve_ui_data(self, ui: str) -> Mapping[str, Any]:
+        director = self.directors.get("ECOMMERCE")
+        product = director.active_product if director is not None else None
+        if ui == "highlight_price" and product:
+            return {"product_id": product["id"], "price": product["price"], "original_price": product["original_price"], "coupon_text": product["coupon_text"]}
+        if ui == "show_coupon" and product:
+            return {"coupon_text": product["coupon_text"]}
+        raise ValueError(f"ui_data_unavailable:{ui}")
+
+    def is_llm_configured(self, config: Mapping[str, Any] | None = None) -> bool:
+        current = config or self._runtime_config
+        llm = current.get("llm", {})
+        return all(llm.get(key) for key in ("base_url", "model", "api_key"))
+
+    @staticmethod
+    def _missing_session_config(config: Mapping[str, Any]) -> list[str]:
+        missing: list[str] = []
+        for section, fields in (("llm", ("base_url", "model", "api_key")), ("tts", ("app_id", "access_token", "resource_id", "voice_type", "cluster"))):
+            values = config.get(section, {})
+            missing.extend(f"{section}.{field}" for field in fields if not values.get(field))
+        return missing
+
+    def record_upstream_error(self, error: Exception) -> None:
+        self.last_upstream_error_at = time.monotonic()
+        self.last_upstream_error = type(error).__name__
+        LOGGER.warning("Upstream operation failed: %s", type(error).__name__, exc_info=error)
+
+    async def _wait_for_shutdown(self, timeout: float) -> bool:
+        try:
+            await asyncio.wait_for(self._shutdown_event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            return False
+        return True
+
+    async def _idle_loop(self) -> None:
+        while self._running:
+            if await self._wait_for_shutdown(1.0):
+                continue
+            if self.session_active and self.current_director is not None:
+                try:
+                    await self.current_director.tick_idle()
+                except Exception as error:
+                    self.record_upstream_error(error)
+
+    async def _danmaku_loop(self) -> None:
+        while self._running:
+            try:
+                event = await self.danmaku_hub.get_next(timeout=1.0)
+                if event is not None:
+                    await self.push_danmaku(event)
+            except asyncio.TimeoutError:
+                continue
+            except Exception as error:
+                self.record_upstream_error(error)
+                await asyncio.sleep(0.25)
+
+    async def _telemetry_loop(self) -> None:
+        while self._running:
+            if await self._wait_for_shutdown(5.0):
+                continue
+            try:
+                telemetry = self.hardware_detector.get_telemetry()
+                try:
+                    import psutil
+
+                    ram_percent = float(psutil.virtual_memory().percent)
+                except (ImportError, OSError, AttributeError, ValueError):
+                    ram_percent = 0.0
+                payload = {
+                    "cpu_percent": float(telemetry.get("cpu_percent") or 0.0),
+                    "ram_percent": ram_percent,
+                    "gpu_util_percent": telemetry.get("gpu_util"),
+                    "vram_used_mb": telemetry.get("vram_used_mb"),
+                    "active_real_driver": self.real_avatar_engine.active_driver,
+                    "llm_ttft_ms": self.last_llm_ttft_ms,
+                    "tts_latency_ms": self.last_tts_ttfb_ms,
+                }
+                if self.stage_hub is not None:
+                    await self.stage_hub.broadcast_hardware_telemetry(payload)
+            except Exception as error:
+                self.record_upstream_error(error)
+

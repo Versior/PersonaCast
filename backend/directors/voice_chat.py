@@ -7,9 +7,13 @@ import struct
 import wave
 import time
 from collections import deque
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT
+from backend.schemas import VoiceInputSource
+
+if TYPE_CHECKING:
+    from backend.runtime import AppRuntime
 
 LOGGER = logging.getLogger(__name__)
 
@@ -24,7 +28,7 @@ def pcm_energy(pcm: bytes) -> float:
 class VoiceChatDirector(BaseDirector):
     mode = "VOICE_CHAT"
 
-    def __init__(self, runtime: Any) -> None:
+    def __init__(self, runtime: AppRuntime) -> None:
         super().__init__(runtime)
         self.buffer = bytearray()
         self.silence_chunks = 0
@@ -38,8 +42,8 @@ class VoiceChatDirector(BaseDirector):
         self.last_activity_at = time.monotonic()
         self._speaking = False
 
-    async def on_danmaku(self, event: Mapping[str, Any] | Any) -> None:
-        payload = event.model_dump(mode="json") if hasattr(event, "model_dump") else dict(event) if isinstance(event, Mapping) else vars(event)
+    async def on_danmaku(self, event: Mapping[str, Any]) -> None:
+        payload = dict(event)
         text = str(payload.get("text", "")).strip()
         if not text or not self.active:
             return
@@ -83,7 +87,13 @@ class VoiceChatDirector(BaseDirector):
             self._speaking = False
             self.last_activity_at = time.monotonic()
 
-    async def on_voice_pcm(self, pcm: bytes, *, source: str = "viewer_mic", is_speech_end: bool = False) -> None:
+    async def on_voice_pcm(
+        self,
+        pcm: bytes,
+        *,
+        source: VoiceInputSource = "viewer_mic",
+        is_speech_end: bool = False,
+    ) -> None:
         if (not self.active and source != "operator_mic") or not pcm:
             return
         if source == "viewer_mic":
@@ -114,8 +124,7 @@ class VoiceChatDirector(BaseDirector):
             await self._flush_audio()
 
     def _audio_input_enabled(self) -> bool:
-        config = getattr(self.runtime, "_runtime_config", {})
-        return bool(config.get("audio_input_enabled", config.get("llm", {}).get("audio_input_enabled", True)))
+        return self.runtime.audio_input_enabled
 
     async def _flush_audio(self) -> None:
         raw = bytes(self.buffer)
@@ -140,7 +149,7 @@ class VoiceChatDirector(BaseDirector):
             )
         except Exception as error:
             LOGGER.warning("Voice response failed: %s", type(error).__name__, exc_info=error)
-            self.runtime._record_upstream_error(error)
+            self.runtime.record_upstream_error(error)
         finally:
             self._speaking = False
             self.last_activity_at = time.monotonic()

@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
-from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT, model_data
+from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT
+
+if TYPE_CHECKING:
+    from backend.runtime import AppRuntime
 
 
 class GamingDirector(BaseDirector):
     mode = "GAMING"
 
-    def __init__(self, runtime: Any) -> None:
+    def __init__(self, runtime: AppRuntime) -> None:
         super().__init__(runtime)
         self.frames: deque[dict[str, Any]] = deque(maxlen=8)
         self.recent_danmaku: deque[str] = deque(maxlen=8)
@@ -32,8 +35,8 @@ class GamingDirector(BaseDirector):
         await self.runtime.screen_capture.stop()
         await super().on_exit()
 
-    async def on_danmaku(self, event: Mapping[str, Any] | Any) -> None:
-        payload = model_data(event) if hasattr(event, "model_dump") else dict(event) if isinstance(event, Mapping) else vars(event)
+    async def on_danmaku(self, event: Mapping[str, Any]) -> None:
+        payload = dict(event)
         text = str(payload.get("text", "")).strip()
         if text:
             self.recent_danmaku.append(text)
@@ -50,7 +53,7 @@ class GamingDirector(BaseDirector):
         latest = self.runtime.screen_capture.get_latest_frame()
         if latest is None:
             return
-        frame = model_data(latest) if hasattr(latest, "model_dump") else dict(latest)
+        frame = latest
         user = str(payload.get("user", "观众"))
         memory = self.viewer_context(user)
         images = self._recent_images(frame)
@@ -75,16 +78,15 @@ class GamingDirector(BaseDirector):
             if frame.get("frame_b64")
         ]
 
-    async def on_screen_frame(self, frame: Mapping[str, Any] | Any) -> None:
-        payload = model_data(frame) if hasattr(frame, "model_dump") else dict(frame) if isinstance(frame, Mapping) else vars(frame)
+    async def on_screen_frame(self, frame: Mapping[str, Any]) -> None:
+        payload = dict(frame)
         if not self.frames or self.frames[-1].get("frame_b64") != payload.get("frame_b64"):
             self.frames.append(payload)
         now = time.monotonic()
         if now - self.last_frame_at < (2.0 if self.low_vram_mode else 0.5):
             return
         self.last_frame_at = now
-        screen_config = getattr(self.runtime, "screen_config", None)
-        threshold = getattr(screen_config, "diff_threshold", self.diff_threshold)
+        threshold = self.runtime.screen_config.diff_threshold
         if float(payload.get("diff_score", 0.0)) < threshold:
             return
         if now - self.last_comment_at < self.cooldown_sec:

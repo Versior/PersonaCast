@@ -55,7 +55,7 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
     setError('');
     try {
       if (connected) {
-        await api.disconnectDanmaku(platform, room);
+        await api.disconnectDanmaku({ platform, room_id: room });
       } else {
         await api.connectDanmaku({ platform, room_id: room, cookie: cookie || null });
       }

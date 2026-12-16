@@ -30,6 +30,7 @@ UIDataResolver = Callable[
     [UI], Mapping[str, Any] | Awaitable[Mapping[str, Any]]
 ]
 TTSMetricsCallback = Callable[[int], Awaitable[None] | None]
+LLMMetricsCallback = Callable[[int], Awaitable[None] | None]
 LOGGER = logging.getLogger(__name__)
 _CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 _ULID_LOCK = threading.Lock()
@@ -85,6 +86,7 @@ class AudioPipeline:
         clear_audio_queue: ClearAudioQueue,
         ui_data_resolver: UIDataResolver | None = None,
         real_avatar_hook: RealAvatarHook | None = None,
+        ttft_callback: LLMMetricsCallback | None = None,
         ttfb_callback: TTSMetricsCallback | None = None,
     ) -> None:
         self._llm = llm
@@ -94,12 +96,11 @@ class AudioPipeline:
         self._clear_audio_queue = clear_audio_queue
         self._ui_data_resolver = ui_data_resolver
         self._real_avatar_hook = real_avatar_hook
+        self._ttft_callback = ttft_callback
         self._ttfb_callback = ttfb_callback
         self._active_id: str | None = None
         self._active_cancel: asyncio.Event | None = None
         self._emit_lock = asyncio.Lock()
-        self.last_ttft_ms: int | None = None
-        self.last_ttfb_ms: int | None = None
 
     @property
     def active_utterance_id(self) -> str | None:
@@ -160,7 +161,6 @@ class AudioPipeline:
     ) -> None:
         utterance_id = utterance_id or _new_utterance_id()
         cancel_event = self._begin(utterance_id)
-        self.last_ttft_ms = None
         parser = CtrlParser()
         splitter = SentenceSplitter()
         spoken_text = ""
@@ -180,7 +180,13 @@ class AudioPipeline:
                 if cancel_event.is_set():
                     break
                 if chunk.ttft_ms is not None:
-                    self.last_ttft_ms = chunk.ttft_ms
+                    if self._ttft_callback is not None:
+                        try:
+                            result = self._ttft_callback(chunk.ttft_ms)
+                            if asyncio.iscoroutine(result):
+                                await result
+                        except Exception:
+                            LOGGER.exception("LLM TTFT metrics callback failed")
                 output = parser.feed(chunk.text)
                 subtitle_seq, audio_seq, spoken_text, pending_audio, audio_offset_ms, current_emotion = await self._consume_output(
                     utterance_id,
@@ -351,7 +357,7 @@ class AudioPipeline:
         for segment in segments:
             if cancel_event.is_set():
                 break
-            filtered = self._compliance.filter_text(segment, utterance_id=utterance_id)
+            filtered = self._compliance.filter_text(segment)
             if not filtered:
                 continue
             subtitle_seq += 1
@@ -370,7 +376,6 @@ class AudioPipeline:
             )
             try:
                 request_started = time.perf_counter()
-                self.last_ttfb_ms = None
                 measured_ttfb = False
                 async for chunk in self._tts.synthesize(filtered, emotion=emotion, cancel_event=cancel_event):
                     if cancel_event.is_set():
@@ -379,10 +384,10 @@ class AudioPipeline:
                         continue
                     if not measured_ttfb:
                         measured_ttfb = True
-                        self.last_ttfb_ms = round((time.perf_counter() - request_started) * 1000)
+                        ttfb_ms = round((time.perf_counter() - request_started) * 1000)
                         if self._ttfb_callback is not None:
                             try:
-                                result = self._ttfb_callback(self.last_ttfb_ms)
+                                result = self._ttfb_callback(ttfb_ms)
                                 if asyncio.iscoroutine(result):
                                     await result
                             except Exception:

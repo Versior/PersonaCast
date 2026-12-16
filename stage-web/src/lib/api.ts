@@ -1,6 +1,5 @@
 import type {
   ApiErrorCode,
-  AssetCategory,
   AssetUploadData,
   AssetUploadRequest,
   ComplianceAuditData,
@@ -13,7 +12,6 @@ import type {
   DanmakuConnectRequest,
   DanmakuDisconnectData,
   DanmakuDisconnectRequest,
-  DanmakuPlatform,
   DanmakuInjectData,
   DanmakuInjectRequest,
   DeletedProductData,
@@ -35,7 +33,6 @@ import type {
   SessionStopData,
   StoriesData,
   StoryData,
-  Story,
   StoryInput,
   StoryVoteData,
   StoryVoteRequest,
@@ -164,12 +161,9 @@ export interface PersonaCastApi {
   deleteProduct(productId: string): Promise<DeletedProductData>;
   getStories(): Promise<StoriesData>;
   createStory(request: CreateStoryRequest): Promise<StoryData>;
-  createStory(story: Story): Promise<StoryData>;
   updateStory(storyId: string, request: StoryInput): Promise<StoryData>;
-  updateStory(storyId: string, story: Story): Promise<StoryData>;
   deleteStory(storyId: string): Promise<DeletedStoryData>;
   voteStory(request: StoryVoteRequest): Promise<StoryVoteData>;
-  castVote(request: StoryVoteRequest): Promise<StoryVoteData>;
   injectDanmaku(request: DanmakuInjectRequest): Promise<DanmakuInjectData>;
   operatorTakeover(
     request: OperatorTakeoverRequest,
@@ -183,15 +177,10 @@ export interface PersonaCastApi {
   disconnectDanmaku(
     request: DanmakuDisconnectRequest,
   ): Promise<DanmakuDisconnectData>;
-  disconnectDanmaku(
-    platform: DanmakuDisconnectRequest["platform"],
-    roomId?: string,
-  ): Promise<DanmakuDisconnectData>;
   updateScreenCaptureConfig(
     request: ScreenCaptureConfigUpdateRequest,
   ): Promise<ScreenCaptureConfigData>;
   uploadAsset(request: AssetUploadRequest): Promise<AssetUploadData>;
-  uploadAsset(file: File, category: AssetCategory): Promise<AssetUploadData>;
   stageUrl(options?: StageUrlOptions): string;
 }
 
@@ -232,8 +221,7 @@ export interface StageUrlOptions {
 }
 
 export function stageUrl(options: StageUrlOptions = {}): string {
-  const isHtmlEntry = /\/(?:stage|console)\.html$/.test(window.location.pathname);
-  const path = import.meta.env.DEV || isHtmlEntry ? "/stage.html" : "/stage";
+  const path = import.meta.env.DEV ? "/stage.html" : "/stage";
   const transparent = options.transparent ?? !options.preview;
   const params = new URLSearchParams();
 
@@ -253,28 +241,6 @@ export function stageUrl(options: StageUrlOptions = {}): string {
   const query = params.toString();
   const suffix = query === "" ? "" : `?${query}`;
   return new URL(`${path}${suffix}`, window.location.origin).toString();
-}
-
-function storyInput(story: Story | StoryInput): StoryInput {
-  return {
-    title: story.title,
-    synopsis: story.synopsis,
-    is_active: story.is_active,
-    entry_chapter_id: story.entry_chapter_id,
-    chapters: story.chapters,
-  };
-}
-
-function createStoryRequest(
-  story: Story | CreateStoryRequest,
-): CreateStoryRequest {
-  return {
-    title: story.title,
-    synopsis: story.synopsis,
-    is_active: story.is_active ?? false,
-    entry_chapter_id: story.entry_chapter_id,
-    chapters: story.chapters,
-  };
 }
 
 export const api: PersonaCastApi = {
@@ -398,22 +364,17 @@ export const api: PersonaCastApi = {
     return request<StoriesData>("/api/story");
   },
 
-  createStory(
-    story: CreateStoryRequest | Story,
-  ): Promise<StoryData> {
+  createStory(story: CreateStoryRequest): Promise<StoryData> {
     return request<StoryData>("/api/story", {
       method: "POST",
-      body: createStoryRequest(story),
+      body: story,
     });
   },
 
-  updateStory(
-    storyId: string,
-    story: StoryInput | Story,
-  ): Promise<StoryData> {
+  updateStory(storyId: string, story: StoryInput): Promise<StoryData> {
     return request<StoryData>(`/api/story/${encodeURIComponent(storyId)}`, {
       method: "PUT",
-      body: storyInput(story),
+      body: story,
     });
   },
 
@@ -431,10 +392,6 @@ export const api: PersonaCastApi = {
       method: "POST",
       body: vote,
     });
-  },
-
-  castVote(vote: StoryVoteRequest): Promise<StoryVoteData> {
-    return api.voteStory(vote);
   },
 
   injectDanmaku(danmaku: DanmakuInjectRequest): Promise<DanmakuInjectData> {
@@ -472,13 +429,8 @@ export const api: PersonaCastApi = {
   },
 
   disconnectDanmaku(
-    connectionOrPlatform: DanmakuDisconnectRequest | DanmakuPlatform,
-    roomId?: string,
+    connection: DanmakuDisconnectRequest,
   ): Promise<DanmakuDisconnectData> {
-    const connection =
-      typeof connectionOrPlatform === "string"
-        ? { platform: connectionOrPlatform, room_id: roomId }
-        : connectionOrPlatform;
     const query = new URLSearchParams({
       platform: connection.platform,
     });
@@ -502,22 +454,10 @@ export const api: PersonaCastApi = {
     });
   },
 
-  uploadAsset(
-    upload: AssetUploadRequest | File,
-    category?: AssetCategory,
-  ): Promise<AssetUploadData> {
-    let payload: AssetUploadRequest;
-    if (upload instanceof File) {
-      if (category === undefined) {
-        throw new Error("上传资产时必须提供 category");
-      }
-      payload = { file: upload, category };
-    } else {
-      payload = upload;
-    }
+  uploadAsset(upload: AssetUploadRequest): Promise<AssetUploadData> {
     const formData = new FormData();
-    formData.set("file", payload.file);
-    formData.set("category", payload.category);
+    formData.set("file", upload.file);
+    formData.set("category", upload.category);
     return request<AssetUploadData>("/api/assets/upload", {
       method: "POST",
       formData,

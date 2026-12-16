@@ -1,21 +1,25 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import mimetypes
 from pathlib import Path
 import random
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 from urllib.parse import urlparse
 
 from backend.schemas import Product
-from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT, model_data
+from backend.directors.base import BaseDirector, SYSTEM_PROMPT_CONSTRAINT
+
+if TYPE_CHECKING:
+    from backend.runtime import AppRuntime
 
 
 class EcommerceDirector(BaseDirector):
     mode = "ECOMMERCE"
     PHASES = ("痛点开场", "核心体验", "性价比对比", "限时促单")
 
-    def __init__(self, runtime: Any) -> None:
+    def __init__(self, runtime: AppRuntime) -> None:
         super().__init__(runtime)
         self.product_id: str | None = None
         self.slot_index = 0
@@ -53,14 +57,10 @@ class EcommerceDirector(BaseDirector):
         self.active_product = product
         if self._last_spotlight_id != product["id"]:
             self._last_spotlight_id = product["id"]
-            broadcaster = getattr(self.runtime, "_broadcast_products", None)
-            if broadcaster is not None:
-                import asyncio
+            asyncio.create_task(self.runtime.broadcast_products())
 
-                asyncio.create_task(broadcaster())
-
-    async def on_danmaku(self, event: Mapping[str, Any] | Any) -> None:
-        payload = model_data(event) if hasattr(event, "model_dump") else dict(event) if isinstance(event, Mapping) else vars(event)
+    async def on_danmaku(self, event: Mapping[str, Any]) -> None:
+        payload = dict(event)
         text = str(payload.get("text", "")).strip()
         if not text or not self.active:
             return
@@ -71,13 +71,13 @@ class EcommerceDirector(BaseDirector):
                 reason = "danmaku_p0" if payload.get("priority") == "P0" else "user_barge_in"
                 await self.runtime.audio_pipeline.interrupt(reason=reason)
             prompt = self._grounded_question_prompt(text, str(payload.get("user", "")))
-            if self.runtime._llm_configured() and self.runtime.audio_pipeline is not None:
+            if self.runtime.is_llm_configured() and self.runtime.audio_pipeline is not None:
                 try:
                     images = await self._product_image(self.active_product)
                     await self.speak_llm(prompt, system_prompt=self._system_prompt(), images=images)
                     return
                 except Exception as error:
-                    self.runtime._record_upstream_error(error)
+                    self.runtime.record_upstream_error(error)
             if self.runtime.audio_pipeline is not None:
                 await self.speak_direct(self._direct_answer(text), emotion="happy", motion="nod")
         finally:
@@ -161,7 +161,7 @@ class EcommerceDirector(BaseDirector):
                 f"原价：{product.get('original_price', '')}。优惠：{product.get('coupon_text', '')}。"
                 f"库存：{product.get('stock', '未提供')}。当前阶段：{phase}。真实卖点：{point}。"
             )
-            if self.runtime._llm_configured() and self.runtime.audio_pipeline is not None:
+            if self.runtime.is_llm_configured() and self.runtime.audio_pipeline is not None:
                 try:
                     await self.speak_llm(
                         f"{('承接刚才对观众的回答，自然桥接回讲解。' if self._resume_bridge_pending else '')}"
@@ -170,7 +170,7 @@ class EcommerceDirector(BaseDirector):
                         images=await self._product_image(product),
                     )
                 except Exception as error:
-                    self.runtime._record_upstream_error(error)
+                    self.runtime.record_upstream_error(error)
                     await self.speak_direct(
                         self._direct_pitch(product, phase, point, bridge=self._resume_bridge_pending)
                     )

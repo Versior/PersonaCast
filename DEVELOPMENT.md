@@ -12,7 +12,43 @@
 
 ---
 
-## 一、最高研发铁律
+## 一、生产级交付与重构宪章
+
+本节是 PersonaCast 的最高工程标准，适用于所有实现、重构、修复与文档任务。任何局部便利、既有实现或“最小改动”偏好都不得覆盖本节。
+
+### 1. 默认生产级交付
+
+- 正确性、代码审美、可读性、概念一致性与长期可维护性是默认优先级。
+- 不得因为工作量、改动范围或交付速度而缩小必要范围、保留错误结构或降低设计质量。
+- “能跑”不是完成标准；交付必须可理解、可验证、可演进。
+
+### 2. 边界、命名与唯一概念
+
+- 模块边界必须清晰，名称必须准确表达职责，数据流必须自然且可追踪。
+- 每个领域概念只能有一个规范名称与一套规范 Schema。
+- 禁止同义词并行、重复模型、字段别名、隐式映射层，以及文档、Python、TypeScript 之间的概念漂移。
+
+### 3. 架构决定改动范围
+
+- 不为追求最小 Diff 而叠加补丁、特判分支或与目标结构冲突的临时代码。
+- 当现有结构阻碍正确实现时，应主动重构；当实现已经过时时，应直接重写；被替换代码必须删除。
+- 改动范围由目标架构、真实调用链与契约决定，不由“少改几个文件”决定。
+
+### 4. 单一运行现实
+
+- 除非少爷明确要求，不得新增遗留字段别名、兼容 Shim、双写、已废弃路径或第二套执行入口。
+- 禁止静默删除少爷的数据。涉及数据删除、结构迁移或不可逆变化时，必须有明确需求、安全迁移方案或少爷的明确授权。
+- 已替换的实现必须彻底退出生产路径，不以注释、死代码或隐藏开关继续存在。
+
+### 5. 只构建当前需要
+
+- 仅实现当前需求直接需要的抽象、接口、配置与依赖。
+- 禁止预想式扩展点、未使用依赖、无人调用的通用框架和为低概率假设增加的分支。
+- 复用必须有真实收益；抽象必须有稳定职责；新增复杂度必须能由当前需求证明。
+
+---
+
+## 二、最高研发铁律
 
 ### 1. 本机零构建、零安装、零编译
 
@@ -55,7 +91,7 @@ deploy/workflows/build-desktop.yml
 | Job | Runner | 目标 | 产物 |
 | :--- | :--- | :--- | :--- |
 | `verify-and-prepare` | `ubuntu-latest` | Python 编译检查、TypeScript 类型检查、Vite 构建 | `stage-web-dist` |
-| `package-macos` | `macos-latest` | `arm64`，PyInstaller Sidecar + Electron 打包 | `PersonaCast-macOS-arm64.dmg`、`PersonaCast-macOS-arm64.zip` |
+| `package-macos` | `macos-15` | `arm64`，PyInstaller Sidecar + Electron 打包 | `PersonaCast-macOS-arm64.dmg`、`PersonaCast-macOS-arm64.zip` |
 | `package-windows` | `windows-latest` | `x64`，PyInstaller Sidecar + Electron 打包 | `PersonaCast-Windows-x64-Setup.exe`、`PersonaCast-Windows-x64-Portable.exe` |
 | `release` | `ubuntu-latest` | 标签 `v*` 发布 | GitHub Release + `SHA256SUMS.txt` |
 
@@ -102,7 +138,7 @@ backend/     Python 3.11 + FastAPI：协议、导演、TTS、LLM、弹幕、资�
 
 ---
 
-## 二、角色分工与三模型协作
+## 三、角色分工与三模型协作
 
 ### 1. Boop（主控架构师 / 审核官）
 
@@ -169,7 +205,7 @@ codex exec -m "agentrouter/deepseek-v4.1-flash" -s workspace-write -C "/Users/ve
 
 ---
 
-## 三、锁定架构摘要
+## 四、锁定架构摘要
 
 详细字段、端点与消息结构见 [`ARCHITECTURE_CONTRACT.md`](./ARCHITECTURE_CONTRACT.md)。本节只写实现者必须记住的边界。
 
@@ -240,7 +276,7 @@ LLM 每次回复必须以完整标签开头：
 
 ---
 
-## 四、标准开发工作流
+## 五、标准开发工作流
 
 ### 1. 任务冻结
 
@@ -303,7 +339,7 @@ Codex 子代理只在指定文件范围内写入源码，遵守：
 
 ---
 
-## 五、验证纪律
+## 六、验证纪律
 
 ### 1. 不做过度测试
 
@@ -336,7 +372,7 @@ Codex 子代理只在指定文件范围内写入源码，遵守：
 
 ---
 
-## 六、安全、合规与边界
+## 七、安全、合规与边界
 
 ### 1. 网络边界
 
@@ -369,7 +405,7 @@ Codex 子代理只在指定文件范围内写入源码，遵守：
 
 ---
 
-## 七、文档优先级与同步
+## 八、文档优先级与同步
 
 文档优先级：
 
@@ -390,7 +426,7 @@ ARCHITECTURE_CONTRACT.md
 
 ---
 
-## 八、交付完成定义
+## 九、交付完成定义
 
 一次实现任务完成，必须同时满足：
 

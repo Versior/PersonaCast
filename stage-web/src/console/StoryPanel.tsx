@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '@/lib/api';
 import { EMOTIONS, MOTIONS, UIS } from '@/types/contract';
-import type { Beat, Chapter, Emotion, Motion, Story, StoryState, UI, VoteConfig } from '@/types/contract';
+import type { Beat, Chapter, Emotion, Motion, Story, StoryInput, StoryState, UI, VoteConfig } from '@/types/contract';
 
 interface StoryPanelProps {
   stories: Story[];
@@ -52,7 +52,16 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
     if (!story) return;
     setBusy(true); setError('');
     try {
-      const result = story.id ? await api.updateStory(story.id, story) : await api.createStory(story);
+      const request: StoryInput = {
+        title: story.title,
+        synopsis: story.synopsis,
+        is_active: story.is_active,
+        entry_chapter_id: story.entry_chapter_id,
+        chapters: story.chapters,
+      };
+      const result = story.id
+        ? await api.updateStory(story.id, request)
+        : await api.createStory(request);
       setStory(result.story);
       onChanged();
     } catch (cause) { setError(String(cause)); }
@@ -81,7 +90,7 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
   }
 
   async function cast(optionId: string) {
-    try { await api.castVote({ option_id: optionId, source: 'console' }); onChanged(); }
+    try { await api.voteStory({ option_id: optionId, source: 'console' }); onChanged(); }
     catch (cause) { setError(String(cause)); }
   }
 
@@ -133,7 +142,7 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
             if (!file) return;
             setBusy(true);
             setError('');
-            void api.uploadAsset(file, 'bgm').then((asset) => updateChapter({ bgm_url: asset.url })).catch((cause) => setError(String(cause))).finally(() => setBusy(false));
+            void api.uploadAsset({ file, category: 'bgm' }).then((asset) => updateChapter({ bgm_url: asset.url })).catch((cause) => setError(String(cause))).finally(() => setBusy(false));
           }} />
         </label>
         <div className="pc-beats">

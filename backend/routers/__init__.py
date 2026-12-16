@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from fastapi import Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+
+from backend.runtime import AppRuntime
+from backend.services.asset_store import AssetValidationError
+from backend.services.screen_capture import ScreenPermissionDeniedError
 
 
 @dataclass
@@ -85,31 +88,15 @@ def ok_response(data: Any, status_code: int = 200) -> JSONResponse:
     )
 
 
-def get_runtime(request: Request) -> Any:
-    runtime = getattr(request.app.state, "runtime", None)
-    if runtime is None:
-        raise api_error("SERVICE_UNAVAILABLE", "Sidecar 尚未完成启动")
-    return runtime
-
-
-async def invoke(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    try:
-        value = call(*args, **kwargs)
-        if isinstance(value, Awaitable):
-            return await value
-        return value
-    except ApiRouterError:
-        raise
-    except Exception as exc:
-        raise map_exception(exc) from None
+def get_runtime(request: Request) -> AppRuntime:
+    return request.app.state.runtime
 
 
 def map_exception(exc: Exception) -> ApiRouterError:
     if isinstance(exc, ApiRouterError):
         return exc
-    code = getattr(exc, "code", None)
-    if not isinstance(code, str):
-        code = str(exc) if str(exc) in _KNOWN_CODES else None
+    message_code = str(exc)
+    code = message_code if message_code in _KNOWN_CODES else None
     if isinstance(exc, KeyError):
         code = "NOT_FOUND"
     if isinstance(exc, ValueError):
@@ -118,7 +105,7 @@ def map_exception(exc: Exception) -> ApiRouterError:
         code = "NOT_FOUND"
     if isinstance(exc, OSError) and code is None:
         code = "INTERNAL_ERROR"
-    if isinstance(exc, ValueError) and exc.__class__.__name__ == "AssetValidationError":
+    if isinstance(exc, AssetValidationError):
         message = str(exc).lower()
         if "大小" in message or "超限" in message:
             code = "PAYLOAD_TOO_LARGE"
@@ -148,10 +135,16 @@ def map_exception(exc: Exception) -> ApiRouterError:
     if isinstance(exc, RuntimeError):
         runtime_message = str(exc)
         runtime_code = runtime_message.split(":", 1)[0]
+        if runtime_code == "CONFIG_INCOMPLETE" and ":" in runtime_message:
+            missing = runtime_message.partition(":")[2].split(",")
+            return api_error(
+                "CONFIG_INCOMPLETE",
+                "缺少配置字段: " + ", ".join(missing),
+            )
         if runtime_code in runtime_codes:
             code = runtime_codes[runtime_code]
-        if exc.__class__.__name__ == "ScreenPermissionDeniedError":
-            code = "SCREEN_PERMISSION_DENIED"
+    if isinstance(exc, ScreenPermissionDeniedError):
+        code = "SCREEN_PERMISSION_DENIED"
     if isinstance(exc, (TimeoutError, ConnectionError)):
         code = "UPSTREAM_UNAVAILABLE"
     if isinstance(code, str) and code in _KNOWN_CODES:
@@ -159,21 +152,11 @@ def map_exception(exc: Exception) -> ApiRouterError:
     return api_error("INTERNAL_ERROR", "服务暂时不可用")
 
 
-def dump_model(value: Any, *, exclude_none: bool = False) -> dict[str, Any]:
-    if hasattr(value, "model_dump"):
-        return value.model_dump(mode="json", by_alias=True, exclude_none=exclude_none)
-    if isinstance(value, Mapping):
-        return dict(value)
-    raise api_error("INVALID_ARGUMENT", "请求数据格式无效")
-
-
 __all__ = [
     "ApiRouterError",
     "api_error",
     "error_response",
     "get_runtime",
-    "dump_model",
-    "invoke",
     "map_exception",
     "ok_response",
 ]

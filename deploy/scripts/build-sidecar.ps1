@@ -3,11 +3,17 @@ $ErrorActionPreference = "Stop"
 $ScriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepositoryRoot = (Resolve-Path (Join-Path $ScriptDirectory "../..")).Path
 $BackendRoot = Join-Path $RepositoryRoot "backend"
+$StaticRoot = Join-Path $BackendRoot "static"
 $PythonBin = if ($env:PYTHON_BIN) { $env:PYTHON_BIN } else { "python" }
 $ExecutablePath = Join-Path $BackendRoot "dist/personacast-backend/personacast-backend.exe"
 
-if (-not ((Test-Path (Join-Path $BackendRoot "static/index.html") -PathType Leaf) -or ((Test-Path (Join-Path $BackendRoot "static/stage.html") -PathType Leaf) -and (Test-Path (Join-Path $BackendRoot "static/console.html") -PathType Leaf)))) {
-    throw "Missing backend/static entrypoints. Need index.html or both stage.html and console.html. Run node deploy/scripts/prepare-static.mjs first."
+$RequiredEntrypoints = @("stage.html", "console.html")
+$MissingEntrypoints = @($RequiredEntrypoints | Where-Object {
+    -not (Test-Path -LiteralPath (Join-Path $StaticRoot $_) -PathType Leaf)
+})
+
+if ($MissingEntrypoints.Count -gt 0) {
+    throw "Missing canonical static entrypoints in ${StaticRoot}: $($MissingEntrypoints -join ', '). Run node deploy/scripts/prepare-static.mjs first."
 }
 
 if (-not (Test-Path (Join-Path $BackendRoot "main.py") -PathType Leaf)) {

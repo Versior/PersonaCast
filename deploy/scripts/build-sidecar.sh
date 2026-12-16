@@ -4,11 +4,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BACKEND_ROOT="$REPO_ROOT/backend"
+STATIC_ROOT="$BACKEND_ROOT/static"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 EXECUTABLE_PATH="$BACKEND_ROOT/dist/personacast-backend/personacast-backend"
+MISSING_ENTRYPOINTS=""
 
-if [[ ! -f "$BACKEND_ROOT/static/index.html" && ! ( -f "$BACKEND_ROOT/static/stage.html" && -f "$BACKEND_ROOT/static/console.html" ) ]]; then
-  echo "Missing backend/static entrypoints. Need index.html or both stage.html and console.html. Run node deploy/scripts/prepare-static.mjs first." >&2
+for entrypoint in stage.html console.html; do
+  if [[ ! -f "$STATIC_ROOT/$entrypoint" ]]; then
+    MISSING_ENTRYPOINTS="${MISSING_ENTRYPOINTS:+$MISSING_ENTRYPOINTS, }$entrypoint"
+  fi
+done
+
+if [[ -n "$MISSING_ENTRYPOINTS" ]]; then
+  echo "Missing canonical static entrypoints in $STATIC_ROOT: $MISSING_ENTRYPOINTS. Run node deploy/scripts/prepare-static.mjs first." >&2
   exit 1
 fi
 

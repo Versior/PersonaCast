@@ -29,7 +29,6 @@ class StrictSchema(BaseModel):
 
 
 Mode = Literal["ECOMMERCE", "GAMING", "STORY", "VOICE_CHAT"]
-SceneMode: TypeAlias = Mode
 Emotion = Literal[
     "neutral",
     "happy",
@@ -40,7 +39,6 @@ Emotion = Literal[
     "thinking",
     "whisper",
 ]
-EmotionType: TypeAlias = Emotion
 Motion = Literal[
     "idle",
     "talk",
@@ -51,7 +49,6 @@ Motion = Literal[
     "shocked",
     "listen",
 ]
-MotionType: TypeAlias = Motion
 UI = Literal[
     "none",
     "highlight_price",
@@ -60,7 +57,6 @@ UI = Literal[
     "vote_start",
     "vote_end",
 ]
-UiEventType: TypeAlias = UI
 AvatarType = Literal["vrm", "live2d", "real_human"]
 VideoStateName = Literal[
     "idle",
@@ -80,7 +76,6 @@ RealDriver = Literal[
     "ditto-cuda",
     "onnx-directml",
 ]
-RealEngineType: TypeAlias = RealDriver
 HardwarePlatform = Literal["macos", "windows", "linux", "unknown"]
 HardwareArch = Literal["arm64", "x64", "other"]
 GpuVendor = Literal["apple", "nvidia", "amd", "intel", "none"]
@@ -88,7 +83,6 @@ Accelerator = Literal["metal", "mlx", "coreml", "cuda", "directml", "webgl2"]
 CaptureSource = Literal["electron_desktop", "backend_mss"]
 DanmakuPlatform = Literal["bilibili", "douyin", "mock"]
 DanmakuEventType = Literal["chat", "gift", "superchat", "join"]
-DanmakuType: TypeAlias = DanmakuEventType
 DanmakuPriority = Literal["P0", "P1", "P2"]
 DanmakuDropReason = Literal[
     "ttl_expired",
@@ -309,8 +303,6 @@ class ApiErrorDetail(StrictSchema):
     message: Annotated[str, Field(min_length=1)]
 
 
-ApiError: TypeAlias = ApiErrorDetail
-
 ResponseT = TypeVar("ResponseT")
 
 
@@ -321,7 +313,7 @@ class ApiSuccess(StrictSchema, Generic[ResponseT]):
 
 class ApiFailure(StrictSchema):
     ok: Literal[False] = False
-    error: ApiError
+    error: ApiErrorDetail
 
 
 ApiResponse = TypeAliasType(
@@ -342,7 +334,7 @@ def error_response(
     code: ApiErrorCode,
     message: str,
 ) -> ApiFailure:
-    return ApiFailure(error=ApiError(code=code, message=message))
+    return ApiFailure(error=ApiErrorDetail(code=code, message=message))
 
 
 class HardwareModelsDetected(StrictSchema):

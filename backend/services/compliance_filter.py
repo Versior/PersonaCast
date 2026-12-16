@@ -179,7 +179,7 @@ class ComplianceFilter:
             if line.strip() and not line.lstrip().startswith("#")
         ]
 
-    def filter_text(self, text: str, *, utterance_id: str) -> str:
+    def filter_text(self, text: str) -> str:
         if not self.enabled:
             return text
         normalized, mapping = _normalize_with_mapping(text)
@@ -219,9 +219,6 @@ class ComplianceFilter:
             filtered = _SAFE_FALLBACK
         if replacements:
             audit_entry = {
-                "utterance_id": utterance_id,
-                "term_ids": sorted(term_ids),
-                "replacement_count": len(replacements),
                 "ts_ms": time.time_ns() // 1_000_000,
                 "original_masked": "".join(masked_parts),
                 "replaced": filtered,
@@ -231,7 +228,6 @@ class ComplianceFilter:
             logger.info(
                 "compliance_filter_match %s",
                 {
-                    "utterance_id": utterance_id,
                     "term_ids": sorted(term_ids),
                     "matched_count": len(replacements),
                     "ts_ms": audit_entry["ts_ms"],
