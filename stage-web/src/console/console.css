@@ -3108,6 +3108,33 @@ button.pc-readiness-step:hover:not(:disabled) {
   justify-content:flex-end;
   flex:0 0 auto;
 }
+.pc-settings-actions .pc-primary {
+  border-color:#a1f477;
+  background:#a1f477;
+  color:#091119;
+}
+.pc-settings-actions .pc-primary:hover:not(:disabled) {
+  border-color:#a1f477;
+  background:#a1f477;
+  color:#091119;
+}
+.pc-settings-actions .pc-primary:disabled {
+  border-color:#a1f477;
+  background:#a1f477;
+  color:#091119;
+  opacity:.78;
+}
+.pc-settings-actions .pc-settings-save-clean,
+.pc-settings-actions .pc-settings-save-clean:disabled {
+  border-color:#2d3c52;
+  background:#172131;
+  color:#96a5ba;
+  opacity:.78;
+  cursor:not-allowed;
+}
+.pc-settings-actions .pc-settings-save-clean[aria-busy='true'] {
+  cursor:wait;
+}
 .pc-save-status {
   display:inline-flex;
   align-items:center;
@@ -3160,6 +3187,16 @@ button.pc-readiness-step:hover:not(:disabled) {
   background:linear-gradient(145deg,#121c2a,#0d1420);
   box-shadow:0 14px 34px #0002;
 }
+.pc-settings-card > button {
+  justify-self:start;
+  width:auto;
+}
+.pc-settings-card .pc-fields {
+  align-items:start;
+}
+.pc-settings-card .pc-fields > label {
+  align-self:start;
+}
 .pc-settings-section-heading {
   display:flex;
   align-items:flex-start;
@@ -3203,6 +3240,10 @@ button.pc-readiness-step:hover:not(:disabled) {
   align-items:center;
   flex-wrap:wrap;
   gap:8px;
+}
+.pc-settings-inline > button {
+  width:auto;
+  min-height:38px;
 }
 .pc-settings-note {
   margin:0;

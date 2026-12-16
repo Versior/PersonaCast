@@ -956,9 +956,9 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
               </button>
             )}
             <button
-              className="pc-primary"
+              className={dirty ? 'pc-primary' : 'pc-settings-save-clean'}
               type="submit"
-              disabled={busy}
+              disabled={busy || !dirty}
               aria-busy={busy}
             >
               {busy ? '保存中…' : '保存设置'}
@@ -1133,14 +1133,16 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   testError={testErrorTarget === 'llm' ? testError : ''}
                   playbackStatus=""
                 />
-                <button
-                  className="pc-primary"
-                  type="button"
-                  disabled={testTarget !== null}
-                  onClick={() => void runTest('llm')}
-                >
-                  {testTarget === 'llm' ? '正在测试大模型…' : '测试大模型连通'}
-                </button>
+                <div className="pc-settings-inline">
+                  <button
+                    className="pc-primary"
+                    type="button"
+                    disabled={testTarget !== null}
+                    onClick={() => void runTest('llm')}
+                  >
+                    {testTarget === 'llm' ? '正在测试大模型…' : '测试大模型连通'}
+                  </button>
+                </div>
               </section>
             )}
 
@@ -1181,15 +1183,17 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                     }}
                   />
                 </div>
-                <button
-                  className="pc-primary"
-                  type="button"
-                  disabled={probeBusy}
-                  aria-busy={probeBusy}
-                  onClick={() => void probeTTS()}
-                >
-                  {probeBusy ? '正在识别开通版本…' : '一键自动识别已开通版本与音色'}
-                </button>
+                <div className="pc-settings-inline">
+                  <button
+                    className="pc-primary"
+                    type="button"
+                    disabled={probeBusy}
+                    aria-busy={probeBusy}
+                    onClick={() => void probeTTS()}
+                  >
+                    {probeBusy ? '正在识别开通版本…' : '一键自动识别已开通版本与音色'}
+                  </button>
+                </div>
                 {probeError && <p className="pc-error" role="alert">{probeError}</p>}
                 {probe && (
                   <div className="pc-probe-results">
@@ -1331,14 +1335,16 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   testError={testErrorTarget === 'tts' ? testError : ''}
                   playbackStatus={playbackStatus}
                 />
-                <button
-                  className="pc-primary"
-                  type="button"
-                  disabled={testTarget !== null}
-                  onClick={() => void runTest('tts')}
-                >
-                  {testTarget === 'tts' ? '正在测试语音…' : '测试语音并试听'}
-                </button>
+                <div className="pc-settings-inline">
+                  <button
+                    className="pc-primary"
+                    type="button"
+                    disabled={testTarget !== null}
+                    onClick={() => void runTest('tts')}
+                  >
+                    {testTarget === 'tts' ? '正在测试语音…' : '测试语音并试听'}
+                  </button>
+                </div>
               </section>
             )}
 
