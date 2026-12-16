@@ -34,6 +34,19 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
     }
   }
 
+  async function seedProducts() {
+    setBusy(true);
+    setError('');
+    try {
+      await api.seedTemplates('ecommerce');
+      onChanged();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -95,7 +108,10 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
     <section className="pc-panel">
       <div className="pc-heading">
         <h2>商品</h2>
-        <button type="button" onClick={newProduct}>新建商品</button>
+        <div className="pc-actions">
+          <button type="button" disabled={busy} onClick={() => void seedProducts()}>导入示例商品</button>
+          <button type="button" disabled={busy} onClick={newProduct}>新建商品</button>
+        </div>
       </div>
       <div className="pc-product-layout">
         <div className="pc-list">
@@ -134,11 +150,11 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
               <label className="pc-upload">上传商品图<input type="file" accept="image/*" disabled={busy} onChange={uploadImage} /></label>
               {selected.id && <button type="button" disabled={busy} onClick={() => void remove(selected)}>删除</button>}
             </div>
-            {error && <p className="pc-error" role="alert">{error}</p>}
             <button className="pc-primary" type="submit" disabled={busy}>{busy ? '保存中…' : '保存商品'}</button>
           </form>
         )}
       </div>
+      {error && <p className="pc-error" role="alert">{error}</p>}
     </section>
   );
 }

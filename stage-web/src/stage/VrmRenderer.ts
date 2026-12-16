@@ -7,6 +7,197 @@ import type { AvatarFrame, AvatarRenderer } from './AvatarCanvas';
 import { createProceduralAvatar } from './ProceduralAvatar';
 
 type Notice = (message: string) => void;
+type Rotation = { x: number; y: number; z: number };
+type BoneName =
+  | 'spine'
+  | 'chest'
+  | 'neck'
+  | 'head'
+  | 'leftShoulder'
+  | 'rightShoulder'
+  | 'leftUpperArm'
+  | 'rightUpperArm'
+  | 'leftLowerArm'
+  | 'rightLowerArm';
+type EmotionExpression = 'happy' | 'sad' | 'angry' | 'surprised' | 'relaxed';
+
+const BONE_NAMES: BoneName[] = [
+  'spine',
+  'chest',
+  'neck',
+  'head',
+  'leftShoulder',
+  'rightShoulder',
+  'leftUpperArm',
+  'rightUpperArm',
+  'leftLowerArm',
+  'rightLowerArm',
+];
+const EMOTION_EXPRESSIONS: EmotionExpression[] = ['happy', 'sad', 'angry', 'surprised', 'relaxed'];
+const VISEME_EXPRESSIONS = ['aa', 'ih', 'ou', 'ee', 'oh'] as const;
+
+function rotation(x = 0, y = 0, z = 0): Rotation {
+  return { x, y, z };
+}
+
+function emptyPose(): Record<BoneName, Rotation> {
+  return {
+    spine: rotation(),
+    chest: rotation(),
+    neck: rotation(),
+    head: rotation(),
+    leftShoulder: rotation(),
+    rightShoulder: rotation(),
+    leftUpperArm: rotation(),
+    rightUpperArm: rotation(),
+    leftLowerArm: rotation(),
+    rightLowerArm: rotation(),
+  };
+}
+
+function dampRotation(
+  object: THREE.Object3D,
+  target: Rotation,
+  delta: number,
+  lambda = 9,
+) {
+  object.rotation.x = THREE.MathUtils.damp(object.rotation.x, target.x, lambda, delta);
+  object.rotation.y = THREE.MathUtils.damp(object.rotation.y, target.y, lambda, delta);
+  object.rotation.z = THREE.MathUtils.damp(object.rotation.z, target.z, lambda, delta);
+}
+
+function emotionExpression(emotion: Emotion): EmotionExpression {
+  if (emotion === 'happy' || emotion === 'excited') return 'happy';
+  if (emotion === 'sad') return 'sad';
+  if (emotion === 'angry') return 'angry';
+  if (emotion === 'surprised') return 'surprised';
+  return 'relaxed';
+}
+
+function performancePose(frame: AvatarFrame): Record<BoneName, Rotation> {
+  const pose = emptyPose();
+  const waveCycle = Math.sin(frame.time * 7.5);
+  const cheerCycle = Math.sin(frame.time * 2.8);
+  const nodCycle = Math.sin(frame.motionElapsed * 7.2);
+  const sway = Math.sin(frame.time * 1.2);
+  const breathing = frame.breath;
+  const speechAmplitude = frame.speaking ? Math.min(1, frame.mouth * 1.1 + 0.18) : 0;
+  const shock = frame.motion === 'shocked' ? Math.exp(-frame.motionElapsed * 3.5) : 0;
+  const alternating = Math.sin(frame.time * 3.3);
+  const gesture = frame.gesture;
+
+  pose.spine = rotation(
+    0.018 * breathing + (frame.motion === 'listen' ? 0.075 : 0) - 0.17 * shock,
+    0.025 * sway + (frame.motion === 'point_card' ? 0.12 : 0),
+    0.018 * sway + (frame.motion === 'cheer' ? 0.04 * cheerCycle : 0),
+  );
+  pose.chest = rotation(
+    0.024 * breathing + (frame.motion === 'listen' ? 0.035 : 0) - 0.08 * shock,
+    0.018 * sway + (frame.motion === 'point_card' ? 0.14 : 0),
+    0.025 * breathing + (frame.motion === 'wave' ? 0.035 * waveCycle : 0),
+  );
+  pose.neck = rotation(
+    frame.pitch + (frame.motion === 'nod' ? 0.11 * nodCycle : 0) + (frame.motion === 'listen' ? 0.035 : 0),
+    frame.yaw + (frame.motion === 'point_card' ? 0.08 : 0),
+    frame.tilt + (frame.motion === 'listen' ? 0.11 : 0) + (frame.motion === 'wave' ? -0.025 * waveCycle : 0),
+  );
+  pose.head = rotation(
+    (frame.speaking ? Math.sin(frame.time * 6.1) * frame.mouth * 0.045 : 0) +
+      (frame.motion === 'nod' ? 0.15 * nodCycle : 0) +
+      0.012 * Math.sin(frame.time * 1.7),
+    frame.yaw * 0.42 + (frame.motion === 'point_card' ? 0.04 : 0),
+    frame.tilt * 0.55 + (frame.motion === 'wave' ? 0.035 * waveCycle : 0) +
+      (frame.motion === 'cheer' ? 0.025 * cheerCycle : 0),
+  );
+
+  pose.leftShoulder = rotation(
+    0.035 * breathing + (frame.motion === 'listen' ? 0.06 : 0) + 0.09 * shock,
+    0,
+    0.035 * breathing + (frame.motion === 'cheer' ? 0.06 : 0),
+  );
+  pose.rightShoulder = rotation(
+    0.035 * breathing + (frame.motion === 'listen' ? 0.06 : 0) + 0.09 * shock,
+    0,
+    -0.035 * breathing - (frame.motion === 'cheer' ? 0.06 : 0),
+  );
+
+  pose.leftUpperArm = rotation(0.08, 0, 0.82);
+  pose.rightUpperArm = rotation(0.08, 0, -0.82);
+  pose.leftLowerArm = rotation(0, 0, 0.22);
+  pose.rightLowerArm = rotation(0, 0, -0.22);
+
+  if (frame.motion === 'wave') {
+    pose.rightUpperArm = rotation(-0.08 + 0.08 * waveCycle, 0, -1.48 + 0.08 * waveCycle * gesture);
+    pose.rightLowerArm = rotation(-0.12 + 0.2 * waveCycle, 0, -0.64 + 0.22 * waveCycle * gesture);
+    pose.spine.z += 0.028 * waveCycle;
+  } else if (frame.motion === 'cheer') {
+    pose.leftUpperArm = rotation(-0.16, 0, 1.62 + 0.08 * cheerCycle * gesture);
+    pose.rightUpperArm = rotation(-0.16, 0, -1.62 - 0.08 * cheerCycle * gesture);
+    pose.leftLowerArm = rotation(-0.12, 0, 0.45 + 0.08 * cheerCycle);
+    pose.rightLowerArm = rotation(-0.12, 0, -0.45 - 0.08 * cheerCycle);
+  } else if (frame.motion === 'point_card') {
+    pose.rightUpperArm = rotation(-0.18, -0.24, -0.42);
+    pose.rightLowerArm = rotation(-0.06, 0.12, -0.86);
+  } else if (frame.motion === 'shocked') {
+    pose.leftShoulder.x += 0.14 * shock;
+    pose.rightShoulder.x += 0.14 * shock;
+    pose.leftUpperArm = rotation(-0.08, 0.12, 0.36 - 0.36 * shock);
+    pose.rightUpperArm = rotation(-0.08, -0.12, -0.36 + 0.36 * shock);
+    pose.leftLowerArm = rotation(-0.08, 0, 0.12);
+    pose.rightLowerArm = rotation(-0.08, 0, -0.12);
+  } else if (frame.motion === 'talk' || frame.speaking) {
+    const emphasis = 0.34 * speechAmplitude;
+    pose.leftUpperArm.z += Math.max(0, -alternating) * emphasis;
+    pose.rightUpperArm.z -= Math.max(0, alternating) * emphasis;
+    pose.leftLowerArm.z += Math.max(0, -alternating) * 0.28 * speechAmplitude;
+    pose.rightLowerArm.z -= Math.max(0, alternating) * 0.28 * speechAmplitude;
+    pose.leftUpperArm.x = -0.12 * speechAmplitude;
+    pose.rightUpperArm.x = -0.12 * speechAmplitude;
+  }
+
+  if (frame.motion === 'listen') {
+    pose.leftUpperArm.x = -0.08;
+    pose.rightUpperArm.x = -0.08;
+  }
+  return pose;
+}
+
+function fallbackPose(frame: AvatarFrame): Record<BoneName, Rotation> {
+  const target = performancePose(frame);
+  const waveCycle = Math.sin(frame.time * 7.5);
+  const cheerCycle = Math.sin(frame.time * 2.8);
+  const shock = frame.motion === 'shocked' ? Math.exp(-frame.motionElapsed * 3.5) : 0;
+  const alternating = Math.sin(frame.time * 3.3);
+  const speechAmplitude = frame.speaking ? Math.min(1, frame.mouth * 1.1 + 0.18) : 0;
+  target.leftUpperArm.z = -0.2;
+  target.rightUpperArm.z = 0.2;
+  target.leftLowerArm.z = -0.18;
+  target.rightLowerArm.z = 0.18;
+
+  if (frame.motion === 'wave') {
+    target.rightUpperArm.z = 1.72 + 0.08 * waveCycle;
+    target.rightLowerArm.z = 0.55 + 0.18 * waveCycle;
+  } else if (frame.motion === 'cheer') {
+    target.leftUpperArm.z = -1.72 - 0.08 * cheerCycle;
+    target.rightUpperArm.z = 1.72 + 0.08 * cheerCycle;
+    target.leftLowerArm.z = -0.48;
+    target.rightLowerArm.z = 0.48;
+  } else if (frame.motion === 'point_card') {
+    target.rightUpperArm.z = 0.92;
+    target.rightLowerArm.z = 0.68;
+  } else if (frame.motion === 'shocked') {
+    target.leftUpperArm.z = -0.55 + 0.3 * shock;
+    target.rightUpperArm.z = 0.55 - 0.3 * shock;
+    target.leftShoulder.x += 0.14 * shock;
+    target.rightShoulder.x += 0.14 * shock;
+  } else if (frame.motion === 'talk' || frame.speaking) {
+    target.leftUpperArm.z -= Math.max(0, -alternating) * 0.3 * speechAmplitude;
+    target.rightUpperArm.z += Math.max(0, alternating) * 0.3 * speechAmplitude;
+    target.leftLowerArm.z -= Math.max(0, -alternating) * 0.2 * speechAmplitude;
+    target.rightLowerArm.z += Math.max(0, alternating) * 0.2 * speechAmplitude;
+  }
+  return target;
+}
 
 export class VrmRenderer implements AvatarRenderer {
   private fallback: THREE.Group | null = null;
@@ -16,7 +207,14 @@ export class VrmRenderer implements AvatarRenderer {
   private readonly lookAtTarget = new THREE.Object3D();
   private vrm: VRM | null = null;
   private loadToken = 0;
-  private readonly clock = new THREE.Clock();
+  private readonly emotionWeights: Record<EmotionExpression, number> = {
+    happy: 0,
+    sad: 0,
+    angry: 0,
+    surprised: 0,
+    relaxed: 0,
+  };
+  private readonly visemeWeights = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -43,19 +241,33 @@ export class VrmRenderer implements AvatarRenderer {
       this.camera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
       this.camera.position.set(0, 1.25, 4.6);
       this.camera.add(this.lookAtTarget);
-      this.scene.add(new THREE.HemisphereLight(0xffeadf, 0x182038, 2.2));
-      const key = new THREE.DirectionalLight(0xfff3db, 2.3);
-      key.position.set(1.5, 2.5, 3);
+      this.scene.add(new THREE.HemisphereLight(0xcbdcff, 0x192033, 1.35));
+
+      const key = new THREE.DirectionalLight(0xffe4c5, 2.6);
+      key.position.set(-2.2, 3.4, 4);
       this.scene.add(key);
+
+      const fill = new THREE.DirectionalLight(0xd8e8ff, 0.95);
+      fill.position.set(3.2, 1.4, 2.6);
+      this.scene.add(fill);
+
+      const rim = new THREE.DirectionalLight(0x9fc9ff, 2.1);
+      rim.position.set(0.8, 2.8, -3.2);
+      this.scene.add(rim);
+
       if (!modelUrl) return;
       const loader = new GLTFLoader();
       loader.crossOrigin = 'anonymous';
       loader.register((parser) => new VRMLoaderPlugin(parser));
       const token = ++this.loadToken;
       loader.load(mediaUrl(modelUrl), (gltf) => {
-        if (token !== this.loadToken || !this.scene) return;
+        if (token !== this.loadToken || !this.scene) {
+          VRMUtils.deepDispose(gltf.scene);
+          return;
+        }
         const loaded = gltf.userData.vrm as VRM | undefined;
         if (!loaded) {
+          VRMUtils.deepDispose(gltf.scene);
           notice('VRM 文件未包含有效形象，已启用程序化形象。');
           return;
         }
@@ -81,76 +293,24 @@ export class VrmRenderer implements AvatarRenderer {
   }
 
   draw(frame: AvatarFrame) {
-    if (!this.renderer || !this.scene || !this.camera) {
-      return;
-    }
+    if (!this.renderer || !this.scene || !this.camera) return;
     if (!this.vrm) {
-      if (this.fallback) {
-        const head = this.fallback.getObjectByName('head');
-        const torso = this.fallback.getObjectByName('torso');
-        const eyes = this.fallback.getObjectByName('eyes');
-        if (head) {
-          head.rotation.set(frame.pitch, frame.yaw, frame.tilt);
-        }
-        if (torso) {
-          torso.scale.y = 1.08 + frame.breath * 0.008;
-        }
-        if (eyes) {
-          eyes.scale.y = 1 - frame.blink * 0.85;
-          eyes.position.set(frame.gazeX * 0.04, -frame.gazeY * 0.025, 0);
-        }
-        const mouth = this.fallback.getObjectByName('mouth');
-        if (mouth) {
-          mouth.scale.set(
-            0.45 + frame.round * 0.5 + frame.spread * 0.2,
-            0.15 + frame.mouth * 1.4,
-            0.35,
-          );
-        }
-        const raisedArm = this.fallback.getObjectByName('raised-arm');
-        if (raisedArm) {
-          raisedArm.rotation.z =
-            frame.motion === 'wave'
-              ? -1.15 * frame.gesture
-              : frame.motion === 'cheer'
-                ? -0.9 * frame.gesture
-                : frame.motion === 'point_card'
-                  ? -0.36
-                  : -0.7;
-        }
-      }
+      if (this.fallback) this.drawFallback(frame);
       this.renderer.render(this.scene, this.camera);
       return;
     }
+
     this.lookAtTarget.position.set(frame.gazeX * 4.2, -frame.gazeY * 2.8, -0.5);
     if (this.vrm.lookAt) this.vrm.lookAt.target = this.lookAtTarget;
-    const delta = this.clock.getDelta();
+    const delta = frame.delta;
     const humanoid = this.vrm.humanoid;
-    const neck = humanoid?.getNormalizedBoneNode('neck');
-    if (neck) {
-      neck.rotation.x = frame.pitch;
-      neck.rotation.y = frame.yaw;
-      neck.rotation.z = frame.tilt;
+    const targets = performancePose(frame);
+    for (const name of BONE_NAMES) {
+      const bone = humanoid?.getNormalizedBoneNode(name);
+      if (bone) dampRotation(bone, targets[name], delta, name === 'head' ? 11 : 8);
     }
-    const arm = humanoid?.getNormalizedBoneNode(
-      frame.motion === 'wave' || frame.motion === 'cheer'
-        ? 'rightUpperArm'
-        : 'leftUpperArm',
-    );
-    if (arm) {
-      arm.rotation.z =
-        frame.motion === 'point_card'
-          ? -0.9
-          : frame.motion === 'wave'
-            ? -1.1
-            : 0.04 * frame.breath;
-    }
-    const expressions = this.vrm.expressionManager;
-    expressions?.setValue('blink', frame.blink);
-    expressions?.setValue(this.expressionFor(frame.emotion), frame.emotion === 'neutral' ? 0 : 0.65);
-    expressions?.setValue('aa', frame.mouth);
-    expressions?.setValue('oh', frame.round);
-    expressions?.setValue('ee', frame.spread);
+
+    this.updateExpressions(frame, delta);
     this.vrm.update(delta);
     this.renderer.render(this.scene, this.camera);
   }
@@ -172,12 +332,58 @@ export class VrmRenderer implements AvatarRenderer {
     this.scene = null;
   }
 
-  private expressionFor(emotion: Emotion) {
-    if (emotion === 'happy' || emotion === 'excited') return 'happy';
-    if (emotion === 'sad') return 'sad';
-    if (emotion === 'angry') return 'angry';
-    if (emotion === 'surprised') return 'surprised';
-    return 'relaxed';
+  private drawFallback(frame: AvatarFrame) {
+    const fallback = this.fallback;
+    if (!fallback) return;
+    const targets = fallbackPose(frame);
+    for (const name of BONE_NAMES) {
+      const bone = fallback.getObjectByName(name);
+      if (bone) dampRotation(bone, targets[name], frame.delta, name === 'head' ? 11 : 8);
+    }
+
+    const eyes = fallback.getObjectByName('eyes');
+    if (eyes) {
+      eyes.scale.y = THREE.MathUtils.damp(eyes.scale.y, 1 - frame.blink * 0.85, 14, frame.delta);
+      eyes.position.set(frame.gazeX * 0.04, -frame.gazeY * 0.025, 0);
+    }
+    const torso = fallback.getObjectByName('torso');
+    if (torso) {
+      torso.scale.y = THREE.MathUtils.damp(torso.scale.y, 1.08 + frame.breath * 0.008, 5, frame.delta);
+    }
+    const mouth = fallback.getObjectByName('mouth');
+    if (mouth) {
+      mouth.scale.x = THREE.MathUtils.damp(mouth.scale.x, 0.45 + frame.round * 0.5 + frame.spread * 0.2, 14, frame.delta);
+      mouth.scale.y = THREE.MathUtils.damp(mouth.scale.y, 0.15 + frame.mouth * 1.4, 14, frame.delta);
+      mouth.scale.z = THREE.MathUtils.damp(mouth.scale.z, 0.35, 14, frame.delta);
+    }
+  }
+
+  private updateExpressions(frame: AvatarFrame, delta: number) {
+    const expressions = this.vrm?.expressionManager;
+    if (!expressions) return;
+    const activeExpression = emotionExpression(frame.emotion);
+    for (const expression of EMOTION_EXPRESSIONS) {
+      const target = expression === activeExpression ? (expression === 'relaxed' ? 0.3 : 0.65) : 0;
+      this.emotionWeights[expression] = THREE.MathUtils.damp(
+        this.emotionWeights[expression],
+        target,
+        7,
+        delta,
+      );
+      expressions.setValue(expression, this.emotionWeights[expression]);
+    }
+
+    expressions.setValue('blink', frame.blink);
+    for (const viseme of VISEME_EXPRESSIONS) {
+      const weight = THREE.MathUtils.damp(
+        this.visemeWeights[viseme],
+        frame.visemes[viseme],
+        16,
+        delta,
+      );
+      this.visemeWeights[viseme] = weight;
+      expressions.setValue(viseme, weight);
+    }
   }
 
   private disposeGroup(group: THREE.Group) {

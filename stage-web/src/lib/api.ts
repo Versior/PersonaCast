@@ -3,8 +3,10 @@ import type {
   AssetCategory,
   AssetUploadData,
   AssetUploadRequest,
+  ComplianceAuditData,
   ConfigPatch,
   ConfigResponseData,
+  ConfigTestData,
   CreateProductRequest,
   CreateStoryRequest,
   DanmakuConnectData,
@@ -37,10 +39,13 @@ import type {
   StoryInput,
   StoryVoteData,
   StoryVoteRequest,
+  TemplateSeedData,
   UpdateAvatarData,
   UpdateAvatarRequest,
   UpdateModeData,
   UpdateModeRequest,
+  ViewerDeleteData,
+  ViewersData,
 } from "@/types/contract";
 
 type TransportErrorCode = "NETWORK_ERROR" | "INVALID_RESPONSE";
@@ -138,6 +143,14 @@ export interface PersonaCastApi {
   getHardware(refresh?: boolean): Promise<HardwareProfile>;
   getConfig(): Promise<ConfigResponseData>;
   updateConfig(patch: ConfigPatch): Promise<ConfigResponseData>;
+  testConfig(payload: {
+    target: "llm" | "tts" | "all";
+    sample_text?: string;
+  }): Promise<ConfigTestData>;
+  getComplianceAudit(): Promise<ComplianceAuditData>;
+  seedTemplates(kind: "ecommerce" | "story" | "all"): Promise<TemplateSeedData>;
+  getViewers(): Promise<ViewersData>;
+  deleteViewer(user: string): Promise<ViewerDeleteData>;
   startSession(request?: SessionStartRequest): Promise<SessionStartData>;
   stopSession(): Promise<SessionStopData>;
   updateMode(request: UpdateModeRequest): Promise<UpdateModeData>;
@@ -284,6 +297,37 @@ export const api: PersonaCastApi = {
     return request<ConfigResponseData>("/api/config", {
       method: "PUT",
       body: patch,
+    });
+  },
+
+  testConfig(payload: {
+    target: "llm" | "tts" | "all";
+    sample_text?: string;
+  }): Promise<ConfigTestData> {
+    return request<ConfigTestData>("/api/config/test", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  getComplianceAudit(): Promise<ComplianceAuditData> {
+    return request<ComplianceAuditData>("/api/compliance/audit");
+  },
+
+  seedTemplates(kind: "ecommerce" | "story" | "all"): Promise<TemplateSeedData> {
+    return request<TemplateSeedData>("/api/templates/seed", {
+      method: "POST",
+      body: { kind },
+    });
+  },
+
+  getViewers(): Promise<ViewersData> {
+    return request<ViewersData>("/api/viewers");
+  },
+
+  deleteViewer(user: string): Promise<ViewerDeleteData> {
+    return request<ViewerDeleteData>(`/api/viewers/${encodeURIComponent(user)}`, {
+      method: "DELETE",
     });
   },
 

@@ -22,6 +22,7 @@ from backend.directors.base import AppRuntime
 from backend.routers import ApiRouterError, api_error, error_response, map_exception
 from backend.routers.assets import router as assets_router
 from backend.routers.avatar import router as avatar_router
+from backend.routers.compliance import router as compliance_router
 from backend.routers.config import router as config_router
 from backend.routers.danmaku import router as danmaku_router
 from backend.routers.health import router as health_router
@@ -32,6 +33,8 @@ from backend.routers.screen import router as screen_router
 from backend.routers.session import router as session_router
 from backend.routers.story import router as story_router
 from backend.routers.system import router as system_router
+from backend.routers.templates import router as templates_router
+from backend.routers.viewers import router as viewers_router
 
 APP_VERSION = os.environ.get("PERSONACAST_APP_VERSION", "1.0.0")
 CONTRACT_VERSION = "1.0.0"
@@ -127,6 +130,9 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(system_router)
     app.include_router(config_router)
+    app.include_router(compliance_router)
+    app.include_router(templates_router)
+    app.include_router(viewers_router)
     app.include_router(session_router)
     app.include_router(mode_router)
     app.include_router(avatar_router)

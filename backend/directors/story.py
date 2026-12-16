@@ -24,6 +24,9 @@ class StoryDirector(BaseDirector):
         self.winner_option_id: str | None = None
         self._vote_task: asyncio.Task[None] | None = None
         self._speaking = False
+        self._speech_lock = asyncio.Lock()
+        self._danmaku_generation = 0
+        self._spoken_script_chapter_ids: set[str] = set()
 
     @property
     def story_state(self) -> dict[str, Any] | None:
@@ -62,6 +65,8 @@ class StoryDirector(BaseDirector):
         self._voters.clear()
         self.vote_deadline = None
         self.winner_option_id = None
+        self._danmaku_generation = 0
+        self._spoken_script_chapter_ids.clear()
         await self.runtime.broadcast_snapshot()
 
     async def on_exit(self) -> None:
@@ -91,28 +96,41 @@ class StoryDirector(BaseDirector):
         beats = chapter.get("beats", [])
         if self.beat_index < len(beats):
             beat = beats[self.beat_index]
-            self._speaking = True
+            generation = self._danmaku_generation
             try:
-                await self.speak_direct(
-                    beat["text"], emotion=beat["emotion"], motion=beat["motion"], ui=beat["ui"]
-                )
+                async with self._speech_lock:
+                    if generation != self._danmaku_generation:
+                        return
+                    self._speaking = True
+                    await self.speak_direct(
+                        beat["text"], emotion=beat["emotion"], motion=beat["motion"], ui=beat["ui"]
+                    )
             finally:
                 self._speaking = False
+            if generation != self._danmaku_generation:
+                return
             self.beat_index += 1
             pause_ms = int(beat.get("pause_ms", 0))
             if pause_ms:
                 await asyncio.sleep(pause_ms / 1000)
             return
-        if chapter.get("script") and not beats:
-            self._speaking = True
+        chapter_id = str(chapter["chapter_id"])
+        if chapter.get("script") and not beats and chapter_id not in self._spoken_script_chapter_ids:
+            generation = self._danmaku_generation
             try:
-                await self.speak_llm(
-                    f"按照故事章节文本自然讲述，不添加原文没有的剧情。\n章节：{chapter['title']}\n{chapter['script']}",
-                    system_prompt=f"{SYSTEM_PROMPT_CONSTRAINT}\n当前剧情节拍保持 {chapter.get('bgm_ducking_db', -12)} dB 的背景音乐闪避。",
-                )
+                async with self._speech_lock:
+                    if generation != self._danmaku_generation:
+                        return
+                    self._speaking = True
+                    await self.speak_llm(
+                        f"按照故事章节文本自然讲述，不添加原文没有的剧情。\n章节：{chapter['title']}\n{chapter['script']}",
+                        system_prompt=f"{SYSTEM_PROMPT_CONSTRAINT}\n当前剧情节拍保持 {chapter.get('bgm_ducking_db', -12)} dB 的背景音乐闪避。",
+                    )
             finally:
                 self._speaking = False
-            chapter["script"] = ""
+            if generation != self._danmaku_generation:
+                return
+            self._spoken_script_chapter_ids.add(chapter_id)
             return
         vote = chapter.get("vote", {})
         if vote.get("enabled"):
@@ -144,20 +162,52 @@ class StoryDirector(BaseDirector):
     async def on_danmaku(self, event: Mapping[str, Any] | Any) -> None:
         payload = model_data(event) if hasattr(event, "model_dump") else dict(event) if isinstance(event, Mapping) else vars(event)
         text = str(payload.get("text", "")).strip()
+        if not text or not self.active:
+            return
         if self.vote_deadline is not None:
-            await self._count_vote_text(text)
+            if await self._count_vote_text(text):
+                return
+        if self._speech_lock.locked():
+            if payload.get("priority") not in {"P0", "P1"}:
+                return
+        self._danmaku_generation += 1
+        if self._speech_lock.locked():
+            pipeline = self.runtime.audio_pipeline
+            if pipeline is not None and pipeline.active_utterance_id is not None:
+                reason = "danmaku_p0" if payload.get("priority") == "P0" else "user_barge_in"
+                await pipeline.interrupt(reason=reason)
+        user = str(payload.get("user", "观众"))
+        memory = self.viewer_context(user)
+        try:
+            async with self._speech_lock:
+                chapter = self._current_chapter()
+                if chapter is None:
+                    return
+                beats = chapter.get("beats", [])
+                current_beat = beats[self.beat_index] if self.beat_index < len(beats) else None
+                current_text = current_beat.get("text", "") if current_beat else chapter.get("script", "")
+                self._speaking = True
+                await self.speak_llm(
+                    f"请以当前故事中的角色身份回应观众{user}的弹幕：{text}。观众记忆：{memory or '无'}。"
+                    f"当前章节：{chapter.get('title', '')}。当前剧情内容：{current_text}。"
+                    "只基于当前剧情互动，不改写或扩展既定剧本。回应后用自然桥接语回到当前节拍继续讲述。",
+                    system_prompt=SYSTEM_PROMPT_CONSTRAINT,
+                )
+        finally:
+            self._speaking = False
 
-    async def _count_vote_text(self, text: str) -> None:
+    async def _count_vote_text(self, text: str) -> bool:
         chapter = self._current_chapter()
         if chapter is None:
-            return
+            return False
         options = chapter.get("vote", {}).get("options", [])
         for index, option in enumerate(options, start=1):
             option_id = option["option_id"]
             if text == str(index) or text.lower() == option_id.lower():
                 self.votes[option_id] = self.votes.get(option_id, 0) + 1
                 await self._broadcast_vote_state()
-                return
+                return True
+        return False
 
     async def accept_vote(self, request: StoryVoteRequest, *, story_id: str | None = None) -> dict[str, Any]:
         chapter = self._current_chapter()
@@ -265,3 +315,6 @@ class StoryDirector(BaseDirector):
         self.chapter_index = 0
         self.votes.clear()
         self._voters.clear()
+        self.winner_option_id = None
+        self._danmaku_generation = 0
+        self._spoken_script_chapter_ids.clear()

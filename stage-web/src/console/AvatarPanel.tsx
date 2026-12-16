@@ -4,6 +4,8 @@ import { AVATAR_TYPES, EMOTIONS, MOTIONS, REAL_DRIVERS } from '@/types/contract'
 import type { AvatarState, Emotion, HardwareProfile, Motion } from '@/types/contract';
 
 const slots = ['idle', 'talk', 'wave', 'point_card', 'nod', 'cheer', 'shocked', 'listen'] as const;
+const previewEmotions: Emotion[] = ['happy', 'surprised', 'angry', 'sad', 'neutral'];
+const previewMotions: Motion[] = ['wave', 'cheer', 'point_card', 'nod', 'shocked', 'listen', 'talk', 'idle'];
 interface AvatarPanelProps { avatar: AvatarState; hardware: HardwareProfile | null; onSaved: () => void; }
 export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
   const [type, setType] = useState(avatar.avatar_type);
@@ -17,6 +19,7 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
   const [videoSlot, setVideoSlot] = useState<typeof slots[number]>('talk');
   const [position, setPosition] = useState({ scale: avatar.scale, offset_x: avatar.offset_x, offset_y: avatar.offset_y });
   const [busy, setBusy] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [error, setError] = useState('');
   const frame = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
@@ -28,9 +31,33 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
     window.addEventListener('message', receiveFps);
     return () => window.removeEventListener('message', receiveFps);
   }, []);
-  function preview(kind: 'emotion' | 'motion', value: string) {
-    const next = kind === 'emotion' ? { emotion: value, motion } : { emotion, motion: value };
-    frame.current?.contentWindow?.postMessage({ type: 'personacast_preview_motion', ...next }, window.location.origin);
+  function preview(nextEmotion: Emotion, nextMotion: Motion) {
+    frame.current?.contentWindow?.postMessage({
+      type: 'personacast_preview_motion',
+      emotion: nextEmotion,
+      motion: nextMotion,
+    }, window.location.origin);
+  }
+  async function takePreview(nextEmotion: Emotion, nextMotion: Motion) {
+    setEmotion(nextEmotion);
+    setMotion(nextMotion);
+    preview(nextEmotion, nextMotion);
+    setPreviewBusy(true);
+    setError('');
+    try {
+      await api.operatorTakeover({
+        action: 'speak_text',
+        text: '你好，这是一段动作与表情现场联调预览。',
+        emotion: nextEmotion,
+        motion: nextMotion,
+        ui: 'none',
+        interrupt: true,
+      });
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setPreviewBusy(false);
+    }
   }
   async function upload(file: File | undefined, category: 'vrm' | 'live2d' | 'real_image' | 'real_video') {
     if (!file) return;
@@ -63,12 +90,12 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
 
   function changeEmotion(value: Emotion) {
     setEmotion(value);
-    preview('emotion', value);
+    preview(value, motion);
   }
 
   function changeMotion(value: Motion) {
     setMotion(value);
-    preview('motion', value);
+    preview(emotion, value);
   }
 
   const assetCategory = type === 'real_human' ? 'real_image' : type;
@@ -122,6 +149,29 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
       </div>
       <iframe ref={frame} title="形象预览" src={stageUrl({ preview: true })} />
     </div>
+    <section className="pc-action-toolbar" aria-label="动作与表情现场联调">
+      <div className="pc-heading"><h3>动作与表情现场联调</h3>{previewBusy && <span className="pc-muted" role="status">正在触发舞台播报…</span>}</div>
+      <section>
+        <strong>情绪</strong>
+        <div>{previewEmotions.map((value) => <button
+          type="button"
+          className={emotion === value ? 'is-selected' : ''}
+          disabled={previewBusy}
+          key={value}
+          onClick={() => void takePreview(value, motion)}
+        >{value}</button>)}</div>
+      </section>
+      <section>
+        <strong>动作</strong>
+        <div>{previewMotions.map((value) => <button
+          type="button"
+          className={motion === value ? 'is-selected' : ''}
+          disabled={previewBusy}
+          key={value}
+          onClick={() => void takePreview(emotion, value)}
+        >{value}</button>)}</div>
+      </section>
+    </section>
     {error && <p className="pc-error" role="alert">{error}</p>}
   </section>;
 }

@@ -30,6 +30,8 @@ except ImportError:  # pragma: no cover
 LOGGER = logging.getLogger(__name__)
 BILI_ROOM_INIT = "https://api.live.bilibili.com/room/v1/Room/room_init"
 BILI_DANMU_INFO = "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo"
+BILI_BUVID_SPI = "https://api.bilibili.com/x/frontend/finger/spi"
+BILI_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 
 def _now_ms() -> int:
@@ -325,22 +327,41 @@ class DanmakuHub:
     async def _lookup_bilibili(self, room_id: str, cookie: str | None) -> dict[str, Any]:
         if httpx is None:
             raise RuntimeError("httpx_unavailable")
-        headers = {"User-Agent": "PersonaCast/1.0"}
-        if cookie:
-            headers["Cookie"] = cookie
+        room_url = f"https://live.bilibili.com/{room_id}"
+        headers = {
+            "User-Agent": BILI_USER_AGENT,
+            "Referer": room_url,
+            "Origin": "https://live.bilibili.com",
+        }
+        async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
+            fingerprint = await client.get(BILI_BUVID_SPI)
+            fingerprint.raise_for_status()
+            fingerprint_data = fingerprint.json().get("data") or {}
+            buvid = str(fingerprint_data.get("b_3") or "")
+            if not buvid:
+                raise RuntimeError("bilibili_fingerprint_unavailable")
+        fresh_cookie = _cookie_with_buvid3(cookie, buvid)
+        headers["Cookie"] = fresh_cookie
         async with httpx.AsyncClient(timeout=8.0, headers=headers) as client:
             response = await client.get(BILI_ROOM_INIT, params={"id": room_id})
             response.raise_for_status()
             body = response.json()
             data = body.get("data") or {}
             real_room_id = str(data.get("room_id") or room_id)
-            info = await client.get(BILI_DANMU_INFO, params={"id": real_room_id})
+            info = await client.get(BILI_DANMU_INFO, params={"id": real_room_id, "type": 0})
             info.raise_for_status()
             info_data = info.json().get("data") or {}
         token = info_data.get("token") or ""
         hosts = info_data.get("host_list") or []
         host = hosts[0] if hosts else {"host": "broadcastlv.chat.bilibili.com", "wss_port": 443, "ws_port": 2244}
-        return {"room_id": real_room_id, "token": token, "host": host.get("host", "broadcastlv.chat.bilibili.com"), "port": host.get("wss_port", 443)}
+        return {
+            "room_id": real_room_id,
+            "token": token,
+            "host": host.get("host", "broadcastlv.chat.bilibili.com"),
+            "port": host.get("wss_port", 443),
+            "buvid": buvid,
+            "cookie_header": fresh_cookie,
+        }
 
     async def _bilibili_loop(self, room: dict[str, Any], cookie: str | None) -> None:
         if websockets is None:
@@ -348,11 +369,15 @@ class DanmakuHub:
             return
         uri = f"wss://{room['host']}:{room['port']}/sub"
         try:
-            headers = {"User-Agent": "PersonaCast/1.0"}
-            if cookie:
-                headers["Cookie"] = cookie
+            headers = {
+                "User-Agent": BILI_USER_AGENT,
+                "Referer": f"https://live.bilibili.com/{room['room_id']}",
+                "Origin": "https://live.bilibili.com",
+            }
+            fresh_cookie = str(room.get("cookie_header") or _cookie_with_buvid3(cookie, str(room["buvid"])))
+            headers["Cookie"] = fresh_cookie
             async with websockets.connect(uri, additional_headers=headers, ping_interval=None, open_timeout=10) as ws:
-                await ws.send(build_bili_packet(json.dumps({"uid": 0, "roomid": int(room["room_id"]), "protover": 3, "platform": "web", "type": 2, "key": room.get("token", "")}, separators=(",", ":"), ensure_ascii=False).encode(), 7))
+                await ws.send(build_bili_packet(json.dumps({"uid": 0, "roomid": int(room["room_id"]), "protover": 3, "platform": "web", "type": 2, "key": room.get("token", ""), "buvid": room["buvid"]}, separators=(",", ":"), ensure_ascii=False).encode(), 7))
                 last_heartbeat = time.monotonic()
                 while True:
                     if time.monotonic() - last_heartbeat >= 30:
@@ -400,6 +425,18 @@ class DanmakuHub:
 
 def build_bili_packet(body: bytes, operation: int, proto_ver: int = 1, sequence: int = 1) -> bytes:
     return struct.pack(">IHHII", 16 + len(body), 16, proto_ver, operation, sequence) + body
+
+
+def _cookie_with_buvid3(cookie: str | None, buvid: str) -> str:
+    retained = []
+    if cookie:
+        retained = [
+            part.strip()
+            for part in cookie.split(";")
+            if part.strip() and part.split("=", 1)[0].strip().casefold() != "buvid3"
+        ]
+    retained.append(f"buvid3={buvid}")
+    return "; ".join(retained)
 
 
 def parse_bili_packets(data: bytes) -> list[dict[str, Any]]:

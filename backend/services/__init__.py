@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from backend.services.llm_client import LLMClient
     from backend.services.stage_hub import StageHub
     from backend.services.volcengine_tts import VolcengineTTS
+    from backend.services.viewer_memory import ViewerMemory
 
 
 _EXPORTS = {
@@ -32,6 +33,7 @@ _EXPORTS = {
     "HardwareDetector": ("backend.services.hardware_detector", "HardwareDetector"),
     "RealAvatarEngine": ("backend.services.real_avatar_engine", "RealAvatarEngine"),
     "ScreenCaptureService": ("backend.services.screen_capture", "ScreenCaptureService"),
+    "ViewerMemory": ("backend.services.viewer_memory", "ViewerMemory"),
 }
 
 __all__ = list(_EXPORTS)

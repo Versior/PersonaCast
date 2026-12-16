@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC
+import inspect
 import logging
 import secrets
 import time
@@ -95,6 +96,12 @@ class BaseDirector(ABC):
         if self.runtime.audio_pipeline is not None:
             await self.runtime.audio_pipeline.speak_llm(system_prompt=system_prompt, user_text=user_text, images=images, audio=audio)
 
+    def viewer_context(self, user: str) -> str:
+        viewer_memory = getattr(self.runtime, "viewer_memory", None)
+        if viewer_memory is None:
+            return ""
+        return str(viewer_memory.prompt_context(user))
+
     async def on_product_deleted(self, product_id: str) -> None:
         return None
 
@@ -123,6 +130,7 @@ class DirectorManager:
         danmaku_hub: Any | None = None,
         screen_capture: Any | None = None,
         asset_store: Any | None = None,
+        viewer_memory: Any | None = None,
     ) -> None:
         self.app_version = app_version
         self.contract_version = contract_version
@@ -130,6 +138,7 @@ class DirectorManager:
         self.last_upstream_error_at: float | None = None
         self.last_upstream_error: str | None = None
         self._tts_connected = False
+        self._last_tts_ttfb_ms: int | None = None
         self.config_store = config_store
         self.products_store = products_store
         self.stories_store = stories_store
@@ -143,6 +152,7 @@ class DirectorManager:
         self.danmaku_hub = danmaku_hub
         self.screen_capture = screen_capture
         self.asset_store = asset_store
+        self.viewer_memory = viewer_memory
 
         self.mode: Mode = "ECOMMERCE"
         self.avatar = AvatarState.model_validate(
@@ -175,6 +185,7 @@ class DirectorManager:
                 config_store, products_store, stories_store, stage_hub, audio_pipeline,
                 llm_client, tts_client, compliance_filter, hardware_detector,
                 real_avatar_engine, danmaku_hub, screen_capture, asset_store,
+                viewer_memory,
             )
         ):
             self._initialize_dependencies()
@@ -191,23 +202,27 @@ class DirectorManager:
         from backend.services.screen_capture import ScreenCaptureService
         from backend.services.stage_hub import StageHub
         from backend.services.volcengine_tts import VolcengineTTS
+        from backend.services.viewer_memory import ViewerMemory
 
         self.config_store = ConfigStore()
         self.products_store = ProductsStore()
         self.stories_store = StoriesStore()
         self.hardware_detector = HardwareDetector()
         self.stage_hub = StageHub(self.snapshot, self.handle_client_message)
+        self.asset_store = AssetStore()
         self.real_avatar_engine = RealAvatarEngine(
             self.hardware_detector,
             self.stage_hub,
             state_snapshot_provider=self.snapshot,
+            asset_store=self.asset_store,
         )
         self.danmaku_hub = DanmakuHub(
             self.stage_hub,
             interrupt_callback=self._interrupt_for_danmaku,
         )
         self.screen_capture = ScreenCaptureService(frame_callback=self.push_screen_frame)
-        self.asset_store = AssetStore()
+        if self.viewer_memory is None:
+            self.viewer_memory = ViewerMemory()
         self.compliance_filter = ComplianceFilter()
         raw_config = self.config_store._stored_config()
         self._runtime_config = raw_config
@@ -221,6 +236,7 @@ class DirectorManager:
             clear_audio_queue=self.stage_hub.clear_audio_queue,
             real_avatar_hook=self.real_avatar_engine.audio_hook,
             ui_data_resolver=self._resolve_ui_data,
+            ttfb_callback=self._record_tts_ttfb,
         )
 
     @property
@@ -244,6 +260,10 @@ class DirectorManager:
 
         if self.products_store is None or self.stories_store is None or self.config_store is None:
             self._initialize_dependencies()
+        elif self.viewer_memory is None:
+            from backend.services.viewer_memory import ViewerMemory
+
+            self.viewer_memory = ViewerMemory()
         self._products = await self.products_store.read()
         self._stories = await self.stories_store.read()
         self.directors = {
@@ -403,8 +423,15 @@ class DirectorManager:
         if avatar.real_driver and self.real_avatar_engine is not None:
             try:
                 self.real_avatar_engine.select_driver(avatar.real_driver, allow_fallback=False)
+                self.real_avatar_engine.configure(
+                    avatar.real_driver,
+                    source=avatar.asset_id or avatar.model_url,
+                )
+                await self.real_avatar_engine.astart(avatar.real_driver)
             except ValueError as error:
                 raise RuntimeError("AVATAR_DRIVER_UNAVAILABLE") from error
+        elif self.real_avatar_engine is not None:
+            await self.real_avatar_engine.astop()
         async with self._avatar_lock:
             if self.session_active and self.audio_pipeline is not None:
                 await self.audio_pipeline.interrupt(reason="avatar_switch")
@@ -441,6 +468,8 @@ class DirectorManager:
                 raise RuntimeError("SLOT_CONFLICT")
             for index, item in enumerate(self._products):
                 if item["id"] == product_id:
+                    if data.get("stock") is None and item.get("stock") is not None:
+                        data["stock"] = item["stock"]
                     self._products[index] = data
                     break
             else:
@@ -534,8 +563,39 @@ class DirectorManager:
         }
 
     async def push_danmaku(self, event: Mapping[str, Any]) -> None:
+        payload = model_data(event) if isinstance(event, BaseModel) else dict(event)
+        if not payload.get("dropped", False) and self.viewer_memory is not None:
+            record_interaction = self.viewer_memory.record_interaction(
+                str(payload.get("user", "")),
+                str(payload.get("platform", "")),
+                str(payload.get("text", "")),
+                str(payload.get("event_type", "chat")),
+                payload.get("gift_name"),
+                payload.get("gift_value"),
+            )
+            if inspect.isawaitable(record_interaction):
+                await record_interaction
         if self.current_director is not None:
-            await self.current_director.on_danmaku(event)
+            await self.current_director.on_danmaku(payload)
+
+    @property
+    def last_llm_ttft_ms(self) -> int | None:
+        return getattr(self.audio_pipeline, "last_ttft_ms", None)
+
+    @property
+    def last_ttft_ms(self) -> int | None:
+        return self.last_llm_ttft_ms
+
+    @property
+    def last_tts_ttfb_ms(self) -> int | None:
+        return getattr(self.audio_pipeline, "last_ttfb_ms", self._last_tts_ttfb_ms)
+
+    @property
+    def last_ttfb_ms(self) -> int | None:
+        return self.last_tts_ttfb_ms
+
+    def _record_tts_ttfb(self, value_ms: int) -> None:
+        self._last_tts_ttfb_ms = value_ms
 
     async def connect_danmaku(self, payload: Mapping[str, Any]) -> Any:
         if self.danmaku_hub is None:

@@ -621,6 +621,43 @@ export interface ConfigResponseData {
   config: Config;
 }
 
+export interface ConfigTestData {
+  llm: {
+    tested: boolean;
+    ok: boolean;
+    ttft_ms: number | null;
+    preview: string | null;
+    error: string | null;
+  };
+  tts: {
+    tested: boolean;
+    ok: boolean;
+    ttfb_ms: number | null;
+    sample_pcm_b64: string | null;
+    sample_rate: number;
+    duration_ms: number | null;
+    error: string | null;
+  };
+}
+
+export interface ComplianceAuditRecord {
+  ts_ms: number;
+  original_masked: string;
+  replaced: string;
+  matched_count: number;
+}
+
+export interface ComplianceAuditData {
+  enabled: boolean;
+  total_records: number;
+  records: ComplianceAuditRecord[];
+  metrics: {
+    last_llm_ttft_ms: number | null;
+    last_tts_ttfb_ms: number | null;
+    viewer_count: number;
+  };
+}
+
 export type GetConfigResponse = ApiResponse<ConfigResponseData>;
 export type UpdateConfigRequest = ConfigPatch;
 export type UpdateConfigResponse = ApiResponse<ConfigResponseData>;
@@ -669,6 +706,35 @@ export type UpdateAvatarResponse = ApiResponse<UpdateAvatarData>;
 
 export interface ProductsData {
   products: Product[];
+}
+
+export interface TemplateSeedData {
+  products_added: number;
+  stories_added: number;
+  products: Product[];
+  stories: Story[];
+}
+
+export interface ViewerProfile {
+  user: string;
+  platform: string;
+  interactions: number;
+  gift_count: number;
+  total_gift_value: number;
+  recent_messages: string[];
+  tags: string[];
+  first_seen_ms: number;
+  last_seen_ms: number;
+}
+
+export interface ViewersData {
+  viewers: ViewerProfile[];
+  total: number;
+}
+
+export interface ViewerDeleteData {
+  user: string;
+  deleted: boolean;
 }
 
 export type GetProductsResponse = ApiResponse<ProductsData>;

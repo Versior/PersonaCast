@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import secrets
 import threading
 import time
@@ -28,6 +29,8 @@ RealAvatarHook = Callable[[bytes, str, int, int, bool], Awaitable[None]]
 UIDataResolver = Callable[
     [UI], Mapping[str, Any] | Awaitable[Mapping[str, Any]]
 ]
+TTSMetricsCallback = Callable[[int], Awaitable[None] | None]
+LOGGER = logging.getLogger(__name__)
 _CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 _ULID_LOCK = threading.Lock()
 _LAST_ULID_MS = 0
@@ -82,6 +85,7 @@ class AudioPipeline:
         clear_audio_queue: ClearAudioQueue,
         ui_data_resolver: UIDataResolver | None = None,
         real_avatar_hook: RealAvatarHook | None = None,
+        ttfb_callback: TTSMetricsCallback | None = None,
     ) -> None:
         self._llm = llm
         self._tts = tts
@@ -90,10 +94,12 @@ class AudioPipeline:
         self._clear_audio_queue = clear_audio_queue
         self._ui_data_resolver = ui_data_resolver
         self._real_avatar_hook = real_avatar_hook
+        self._ttfb_callback = ttfb_callback
         self._active_id: str | None = None
         self._active_cancel: asyncio.Event | None = None
         self._emit_lock = asyncio.Lock()
         self.last_ttft_ms: int | None = None
+        self.last_ttfb_ms: int | None = None
 
     @property
     def active_utterance_id(self) -> str | None:
@@ -363,11 +369,24 @@ class AudioPipeline:
                 cancel_event=cancel_event,
             )
             try:
+                request_started = time.perf_counter()
+                self.last_ttfb_ms = None
+                measured_ttfb = False
                 async for chunk in self._tts.synthesize(filtered, emotion=emotion, cancel_event=cancel_event):
                     if cancel_event.is_set():
                         break
                     if not chunk.pcm:
                         continue
+                    if not measured_ttfb:
+                        measured_ttfb = True
+                        self.last_ttfb_ms = round((time.perf_counter() - request_started) * 1000)
+                        if self._ttfb_callback is not None:
+                            try:
+                                result = self._ttfb_callback(self.last_ttfb_ms)
+                                if asyncio.iscoroutine(result):
+                                    await result
+                            except Exception:
+                                LOGGER.exception("TTS TTFB metrics callback failed")
                     chunk = replace(
                         chunk,
                         timestamps=tuple(

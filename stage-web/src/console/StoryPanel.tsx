@@ -59,6 +59,19 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
     finally { setBusy(false); }
   }
 
+  async function seedStory() {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api.seedTemplates('story');
+      const seededStory = result.stories.find((item) => item.title === '午夜信号站') ?? result.stories[0] ?? null;
+      setStory(seededStory);
+      setChapterIndex(0);
+      onChanged();
+    } catch (cause) { setError(String(cause)); }
+    finally { setBusy(false); }
+  }
+
   async function remove() {
     if (!story?.id || !window.confirm(`删除「${story.title}」？`)) return;
     setBusy(true); setError('');
@@ -73,7 +86,7 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
   }
 
   return <section className="pc-panel">
-    <div className="pc-heading"><h2>故事</h2><div className="pc-actions"><button type="button" onClick={newStory}>新建故事</button>{story?.id && <button type="button" onClick={() => void remove()}>删除故事</button>}</div></div>
+    <div className="pc-heading"><h2>故事</h2><div className="pc-actions"><button type="button" disabled={busy} onClick={() => void seedStory()}>导入互动剧本《午夜信号站》</button><button type="button" disabled={busy} onClick={newStory}>新建故事</button>{story?.id && <button type="button" disabled={busy} onClick={() => void remove()}>删除故事</button>}</div></div>
     <div className="pc-story-layout">
       <div className="pc-list">
         {stories.map((item) => <button type="button" className={`pc-product-row ${item.id === story?.id ? 'is-selected' : ''}`} key={item.id} onClick={() => { setStory(item); setChapterIndex(0); }}>
@@ -171,8 +184,8 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
           <strong>当前投票 · {activeVote.remaining_sec}s</strong>
           {activeVote.options.map((option) => <button type="button" key={option.id} onClick={() => void cast(option.id)}>{option.label} <span>{option.votes}</span></button>)}
         </div>}
-        {error && <p className="pc-error" role="alert">{error}</p>}
       </div>}
     </div>
+    {error && <p className="pc-error" role="alert">{error}</p>}
   </section>;
 }

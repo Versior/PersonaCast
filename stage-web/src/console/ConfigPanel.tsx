@@ -1,7 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '@/lib/api';
-import type { Config, ConfigPatch } from '@/types/contract';
+import { pcm16leBase64ToFloat32 } from '@/lib/base64';
+import type { Config, ConfigPatch, ConfigTestData } from '@/types/contract';
+
+type ConfigTestTarget = 'llm' | 'tts' | 'all';
+
+const VOICE_PRESETS = [
+  ['爽快思思', 'zh_female_shuangkuaisisi_moon_bigtts'],
+  ['灿灿', 'zh_female_cancan_mars_bigtts'],
+  ['甜美小源', 'zh_female_tianmeixiaoyuan_moon_bigtts'],
+  ['深夜电台男声', 'zh_male_yangguangqingnian_moon_bigtts'],
+  ['少年子心', 'zh_male_shaonianzixin_moon_bigtts'],
+] as const;
+
+function configTestStatus(tested: boolean, ok: boolean, error: string | null) {
+  if (ok) return { label: '连通', tone: 'is-ok' };
+  if (tested || error) return { label: '失败', tone: 'is-error' };
+  return { label: '未测试', tone: 'is-idle' };
+}
 
 interface ConfigPanelProps {
   onSaved: () => void;
@@ -13,6 +30,14 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [testTarget, setTestTarget] = useState<ConfigTestTarget | null>(null);
+  const [testResult, setTestResult] = useState<ConfigTestData | null>(null);
+  const [testError, setTestError] = useState('');
+  const [playbackStatus, setPlaybackStatus] = useState('');
+  const voiceInput = useRef<HTMLInputElement>(null);
+  const audioContext = useRef<AudioContext | null>(null);
+  const audioSource = useRef<AudioBufferSourceNode | null>(null);
+  const mounted = useRef(true);
 
   useEffect(() => {
     let current = true;
@@ -23,6 +48,103 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
     });
     return () => { current = false; };
   }, [revision]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const source = audioSource.current;
+      audioSource.current = null;
+      if (source) {
+        source.onended = null;
+        try {
+          source.stop();
+        } catch {
+          source.disconnect();
+        }
+        source.disconnect();
+      }
+      const context = audioContext.current;
+      audioContext.current = null;
+      if (context && context.state !== 'closed') void context.close();
+    };
+  }, []);
+
+  function getAudioContext() {
+    if (typeof AudioContext === 'undefined') {
+      throw new Error('当前环境不支持 Web Audio，无法试听 TTS 样音。');
+    }
+    const existing = audioContext.current;
+    const context = existing && existing.state !== 'closed' ? existing : new AudioContext();
+    audioContext.current = context;
+    return context;
+  }
+
+  async function playSample(pcmBase64: string, sampleRate: number) {
+    const samples = pcm16leBase64ToFloat32(pcmBase64);
+    if (samples.length === 0) throw new Error('TTS 返回的试听音频为空。');
+    const context = getAudioContext();
+    if (context.state === 'suspended') await context.resume();
+    if (!mounted.current) return;
+
+    const previous = audioSource.current;
+    if (previous) {
+      previous.onended = null;
+      try {
+        previous.stop();
+      } catch {
+        previous.disconnect();
+      }
+      previous.disconnect();
+    }
+
+    const buffer = context.createBuffer(1, samples.length, sampleRate || 24000);
+    buffer.copyToChannel(samples, 0);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    audioSource.current = source;
+    source.onended = () => {
+      if (audioSource.current === source) {
+        audioSource.current = null;
+        if (mounted.current) setPlaybackStatus('试听播放完成');
+      }
+      source.disconnect();
+    };
+    if (mounted.current) setPlaybackStatus('正在播放试听音频…');
+    source.start();
+  }
+
+  async function runConfigTest(target: ConfigTestTarget) {
+    setTestTarget(target);
+    setTestResult(null);
+    setTestError('');
+    setPlaybackStatus('');
+    try {
+      if (target !== 'llm') {
+        try {
+          const context = getAudioContext();
+          if (context.state === 'suspended') {
+            void context.resume().catch((cause: unknown) => {
+              if (mounted.current) setPlaybackStatus(cause instanceof Error ? cause.message : String(cause));
+            });
+          }
+        } catch (cause) {
+          if (mounted.current) setPlaybackStatus(cause instanceof Error ? cause.message : String(cause));
+        }
+      }
+      const result = await api.testConfig({ target, sample_text: '你好，欢迎来到 PersonaCast。' });
+      if (!mounted.current) return;
+      setTestResult(result);
+      if (result.tts.sample_pcm_b64 !== null) {
+        await playSample(result.tts.sample_pcm_b64, result.tts.sample_rate || 24000);
+      }
+    } catch (cause) {
+      if (mounted.current) setTestError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (mounted.current) setTestTarget(null);
+    }
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,6 +200,8 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
     );
   }
   const { llm, tts, persona, obs, audio } = config;
+  const llmTestStatus = configTestStatus(testResult?.llm.tested ?? false, testResult?.llm.ok ?? false, testResult?.llm.error ?? null);
+  const ttsTestStatus = configTestStatus(testResult?.tts.tested ?? false, testResult?.tts.ok ?? false, testResult?.tts.error ?? null);
   return (
     <section className="pc-panel">
       <h2>设置</h2>
@@ -101,7 +225,17 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
             <label>Access Token<input name="access_token" type="password" autoComplete="new-password" maxLength={512} placeholder={tts.access_token || '未配置'} /></label>
             {tts.access_token && <label className="pc-check pc-wide"><input name="clear_access_token" type="checkbox" />保存时清空 Access Token</label>}
             <label>Resource ID<input name="resource_id" maxLength={120} defaultValue={tts.resource_id} /></label>
-            <label>音色<input name="voice_type" maxLength={120} defaultValue={tts.voice_type} /></label>
+            <label>音色<input ref={voiceInput} name="voice_type" maxLength={120} defaultValue={tts.voice_type} /></label>
+            <div className="pc-voice-presets pc-wide" aria-label="常用火山音色">
+              {VOICE_PRESETS.map(([label, voice]) => <button
+                type="button"
+                key={voice}
+                onClick={() => {
+                  if (voiceInput.current) voiceInput.current.value = voice;
+                  setSaved(false);
+                }}
+              >{label}</button>)}
+            </div>
             <label>集群<input name="cluster" maxLength={64} defaultValue={tts.cluster} /></label>
             <label>语速<input name="speed_ratio" type="number" min={0.5} max={2} step={0.01} required defaultValue={tts.speed_ratio} /></label>
             <label>音量<input name="loudness_ratio" type="number" min={0.5} max={2} step={0.01} required defaultValue={tts.loudness_ratio} /></label>
@@ -134,6 +268,36 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
             <label>BGM 增益（dB）<input name="bgm_gain_db" type="number" min={-60} max={0} step={0.1} required defaultValue={audio.bgm_gain_db} /></label>
           </div>
         </fieldset>
+        <section className="pc-test-toolbar" aria-label="云服务连通性测试">
+          <div className="pc-heading"><h3>连通性自检</h3><span className="pc-muted">测试完成后自动试听 TTS 样音</span></div>
+          <div className="pc-actions">
+            <button type="button" disabled={busy || testTarget !== null} onClick={() => void runConfigTest('llm')}>
+              {testTarget === 'llm' ? '正在测试大模型…' : '测试大模型连通'}
+            </button>
+            <button type="button" disabled={busy || testTarget !== null} onClick={() => void runConfigTest('tts')}>
+              {testTarget === 'tts' ? '正在测试语音…' : '测试火山语音并试听'}
+            </button>
+            <button type="button" disabled={busy || testTarget !== null} onClick={() => void runConfigTest('all')}>
+              {testTarget === 'all' ? '正在进行全链路自检…' : '全链路一键自检'}
+            </button>
+          </div>
+          {testError && <p className="pc-error" role="alert">{testError}</p>}
+          {testResult && <div className="pc-test-results">
+            <article className={llmTestStatus.tone}>
+              <strong>大模型 · {llmTestStatus.label}</strong>
+              <span>TTFT {testResult.llm.ttft_ms === null ? '—' : `${testResult.llm.ttft_ms} ms`}</span>
+              {testResult.llm.preview && <p>{testResult.llm.preview}</p>}
+              {testResult.llm.error && <p className="pc-error">{testResult.llm.error}</p>}
+            </article>
+            <article className={ttsTestStatus.tone}>
+              <strong>火山语音 · {ttsTestStatus.label}</strong>
+              <span>TTFB {testResult.tts.ttfb_ms === null ? '—' : `${testResult.tts.ttfb_ms} ms`}</span>
+              <span>音频时长 {testResult.tts.duration_ms === null ? '—' : `${testResult.tts.duration_ms} ms`}</span>
+              {testResult.tts.error && <p className="pc-error">{testResult.tts.error}</p>}
+              {playbackStatus && <p className="pc-muted" role="status">{playbackStatus}</p>}
+            </article>
+          </div>}
+        </section>
         {error && <p className="pc-error" role="alert">{error}</p>}
         <div className="pc-actions"><button type="submit" className="pc-primary" disabled={busy}>{busy ? '保存中…' : '保存设置'}</button>{saved && <span role="status">已保存。云服务连接参数将在下次开播时生效。</span>}</div>
       </form>

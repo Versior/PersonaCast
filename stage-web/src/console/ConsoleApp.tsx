@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
 import { MODES } from '@/types/contract';
-import type { DanmakuEvent, HardwareTelemetry, HealthData, Mode, Product, ServerMessage, Story, StoryState, SubtitleDelta } from '@/types/contract';
+import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, Product, ServerMessage, Story, StoryState, SubtitleDelta } from '@/types/contract';
 import { useStageSocket } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
@@ -26,6 +26,8 @@ export function ConsoleApp() {
   const [section, setSection] = useState<Section>('overview');
   const [health, setHealth] = useState<HealthData | null>(null);
   const [healthError, setHealthError] = useState('');
+  const [audit, setAudit] = useState<ComplianceAuditData | null>(null);
+  const [auditError, setAuditError] = useState('');
   const [telemetry, setTelemetry] = useState<HardwareTelemetry | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [activeProductId, setActiveProductId] = useState<string | null>(null);
@@ -36,6 +38,7 @@ export function ConsoleApp() {
   const [toast, setToast] = useState('');
   const [actionError, setActionError] = useState('');
   const [working, setWorking] = useState(false);
+  const [seedBusy, setSeedBusy] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(true);
   const toastTimer = useRef<number | undefined>(undefined);
 
@@ -70,6 +73,10 @@ export function ConsoleApp() {
     try { setHealth(await api.getHealth()); setHealthError(''); }
     catch (cause) { setHealth(null); setHealthError(String(cause)); }
   }, []);
+  const refreshAudit = useCallback(async () => {
+    try { setAudit(await api.getComplianceAudit()); setAuditError(''); }
+    catch (cause) { setAuditError(String(cause)); }
+  }, []);
   const refreshProducts = useCallback(async () => {
     try { setProducts((await api.getProducts()).products); }
     catch (cause) { setActionError(String(cause)); }
@@ -80,14 +87,17 @@ export function ConsoleApp() {
   }, []);
   useEffect(() => {
     void refreshHealth();
-    const timer = window.setInterval(() => void refreshHealth(), 15000);
+    void refreshAudit();
+    const timer = window.setInterval(() => { void refreshHealth(); void refreshAudit(); }, 15000);
     return () => window.clearInterval(timer);
-  }, [refreshHealth, status]);
+  }, [refreshAudit, refreshHealth, status]);
   useEffect(() => { if (status === 'open') { void refreshProducts(); void refreshStories(); } }, [status, refreshProducts, refreshStories]);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
   const active = snapshot?.session_active ?? health?.session_active ?? false;
   const compatible = health?.contract_version.split('.')[0] === String(CONTRACT_MAJOR);
+  const llmReadiness = health ? health.llm_configured ? '就绪' : '未配置' : healthError ? '不可用' : '检测中';
+  const ttsReadiness = health ? health.tts_connected ? '就绪' : '未连接' : healthError ? '不可用' : '检测中';
   const obsUrl = stageUrl({ transparent: true });
   const currentProduct = products.find((product) => product.id === activeProductId) ?? (snapshot?.active_product?.id === activeProductId ? snapshot?.active_product : null);
 
@@ -124,6 +134,30 @@ export function ConsoleApp() {
       if (window.personacast) await window.personacast.openExternal(obsUrl);
       else window.open(obsUrl, '_blank', 'noopener,noreferrer');
     } catch (cause) { setActionError(String(cause)); }
+  }
+
+  async function openDesktopStage() {
+    try {
+      await window.personacast?.openStageWindow?.();
+    } catch (cause) {
+      setActionError(String(cause));
+    }
+  }
+
+  async function seedExamples() {
+    setSeedBusy(true);
+    setActionError('');
+    try {
+      const result = await api.seedTemplates('all');
+      setProducts(result.products);
+      setStories(result.stories);
+      await Promise.all([refreshProducts(), refreshStories()]);
+      notify(`已载入 ${result.products_added} 件示例商品与 ${result.stories_added} 个互动剧本`);
+    } catch (cause) {
+      setActionError(String(cause));
+    } finally {
+      setSeedBusy(false);
+    }
   }
 
   async function copyStage() {
@@ -176,6 +210,35 @@ export function ConsoleApp() {
         {healthError && <p className="pc-error" role="alert">健康检查失败 · {healthError} <button type="button" onClick={() => void refreshHealth()}>重新检查</button></p>}
         {actionError && <div className="pc-error pc-heading" role="alert"><span>{actionError}</span><button type="button" onClick={() => setActionError('')}>关闭</button></div>}
         {section === 'overview' && <>
+          <section className="pc-readiness-bar" aria-label="开播准备与延迟遥测">
+            <div className="pc-readiness-status">
+              <span className="pc-muted">API 就绪</span>
+              <span className={`pc-ready-badge ${health?.llm_configured ? 'is-ready' : ''}`}><i />LLM {llmReadiness}</span>
+              <span className={`pc-ready-badge ${health?.tts_connected ? 'is-ready' : ''}`}><i />TTS {ttsReadiness}</span>
+            </div>
+            <div className="pc-readiness-metrics">
+              <div><span>LLM TTFT</span><strong>{audit?.metrics.last_llm_ttft_ms === null || audit?.metrics.last_llm_ttft_ms === undefined ? '—' : `${audit.metrics.last_llm_ttft_ms} ms`}</strong></div>
+              <div><span>TTS TTFB</span><strong>{audit?.metrics.last_tts_ttfb_ms === null || audit?.metrics.last_tts_ttfb_ms === undefined ? '—' : `${audit.metrics.last_tts_ttfb_ms} ms`}</strong></div>
+              <div><span>老粉记忆</span><strong>{audit?.metrics.viewer_count ?? '—'}</strong></div>
+            </div>
+            <div className="pc-readiness-actions">
+              <button type="button" disabled={seedBusy} onClick={() => void seedExamples()}>{seedBusy ? '正在载入示例…' : '一键载入示例商品与互动剧本'}</button>
+              {window.personacast?.openStageWindow && <button type="button" onClick={() => void openDesktopStage()}>弹出桌面舞台窗口</button>}
+            </div>
+            <details className="pc-audit-drawer">
+              <summary><span>近期合规过滤命中 · {audit?.total_records ?? 0}</span><span>{audit ? audit.enabled ? '已启用' : '已关闭' : auditError ? '读取失败' : '读取中'}</span></summary>
+              {auditError && <p className="pc-error" role="alert">{auditError}</p>}
+              {audit && audit.records.length === 0 && <p className="pc-muted">当前没有合规过滤记录。</p>}
+              {audit && audit.records.length > 0 && <div className="pc-audit-list">
+                {audit.records.map((record, index) => <article key={`${record.ts_ms}-${index}`}>
+                  <time dateTime={new Date(record.ts_ms).toISOString()}>{new Date(record.ts_ms).toLocaleString()}</time>
+                  <p><span>原文</span>{record.original_masked}</p>
+                  <p><span>替换</span>{record.replaced}</p>
+                  <small>命中 {record.matched_count} 处</small>
+                </article>)}
+              </div>}
+            </details>
+          </section>
           <div className="pc-overview-grid">
             <article className="pc-panel pc-live-panel">
               <div className="pc-heading"><h2>舞台预览</h2><span className={`pc-status ${active ? 'pc-status-live' : ''}`}>{active ? '直播中' : '待机'}</span></div>

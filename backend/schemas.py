@@ -557,6 +557,7 @@ class ProductFields(StrictSchema):
     image_url: ProductImageUrl
     is_active: bool
     slot_index: Annotated[int, Field(ge=0, le=99)]
+    stock: Annotated[int, Field(ge=0)] | None = None
 
 
 class Product(ProductFields):
@@ -575,6 +576,7 @@ class ProductCreateRequest(StrictSchema):
     image_url: ProductImageUrl
     is_active: bool = True
     slot_index: Annotated[int, Field(ge=0, le=99)] | None = None
+    stock: Annotated[int, Field(ge=0)] | None = None
 
 
 class ProductUpdateRequest(ProductFields):
@@ -898,6 +900,108 @@ HardwareResponse: TypeAlias = ApiResponse[HardwareData]
 ConfigResponse: TypeAlias = ApiResponse[ConfigData]
 ConfigUpdateRequest: TypeAlias = ConfigPatch
 ConfigUpdateResponse: TypeAlias = ApiResponse[ConfigData]
+
+
+ConfigTestTarget = Literal["llm", "tts", "all"]
+TemplateSeedKind = Literal["ecommerce", "story", "all"]
+
+
+class ConfigTestRequest(StrictSchema):
+    target: ConfigTestTarget = "all"
+    sample_text: Annotated[str, Field(min_length=1, max_length=500)] = (
+        "你好，我是 PersonaCast，语音和模型链路已经就绪啦！"
+    )
+
+
+class ConfigTestLLMData(StrictSchema):
+    tested: bool
+    ok: bool
+    ttft_ms: Annotated[int, Field(ge=0)] | None
+    preview: Annotated[str, Field(max_length=2000)] | None
+    error: Annotated[str, Field(max_length=200)] | None
+
+
+class ConfigTestTTSData(StrictSchema):
+    tested: bool
+    ok: bool
+    ttfb_ms: Annotated[int, Field(ge=0)] | None
+    sample_pcm_b64: Base64String | None
+    sample_rate: TtsSampleRate = 24000
+    duration_ms: Annotated[int, Field(ge=0)] | None
+    error: Annotated[str, Field(max_length=200)] | None
+
+
+class ConfigTestData(StrictSchema):
+    llm: ConfigTestLLMData
+    tts: ConfigTestTTSData
+
+
+ConfigTestResponse: TypeAlias = ApiResponse[ConfigTestData]
+
+
+class ComplianceAuditRecord(StrictSchema):
+    ts_ms: TimestampMs
+    original_masked: str
+    replaced: str
+    matched_count: Annotated[int, Field(ge=0)]
+
+
+class ComplianceAuditMetrics(StrictSchema):
+    last_llm_ttft_ms: Annotated[int, Field(ge=0)] | None
+    last_tts_ttfb_ms: Annotated[int, Field(ge=0)] | None
+    viewer_count: Annotated[int, Field(ge=0)]
+
+
+class ComplianceAuditData(StrictSchema):
+    enabled: bool
+    total_records: Annotated[int, Field(ge=0)]
+    records: list[ComplianceAuditRecord]
+    metrics: ComplianceAuditMetrics
+
+
+ComplianceAuditResponse: TypeAlias = ApiResponse[ComplianceAuditData]
+
+
+class TemplateSeedRequest(StrictSchema):
+    kind: TemplateSeedKind = "all"
+
+
+class TemplateSeedData(StrictSchema):
+    products_added: Annotated[int, Field(ge=0)]
+    stories_added: Annotated[int, Field(ge=0)]
+    products: list[Product]
+    stories: list[Story]
+
+
+TemplateSeedResponse: TypeAlias = ApiResponse[TemplateSeedData]
+
+
+class ViewerProfile(StrictSchema):
+    user: Annotated[str, Field(min_length=1, max_length=128)]
+    platform: Annotated[str, Field(min_length=1, max_length=32)]
+    interactions: Annotated[int, Field(ge=0)]
+    gift_count: Annotated[int, Field(ge=0)]
+    total_gift_value: Annotated[float, Field(ge=0)]
+    recent_messages: list[Annotated[str, Field(max_length=500)]] = Field(
+        max_length=5
+    )
+    tags: list[Annotated[str, Field(min_length=1, max_length=64)]]
+    first_seen_ms: TimestampMs
+    last_seen_ms: TimestampMs
+
+
+class ViewersData(StrictSchema):
+    viewers: list[ViewerProfile]
+    total: Annotated[int, Field(ge=0)]
+
+
+class ViewerDeleteData(StrictSchema):
+    user: Annotated[str, Field(min_length=1, max_length=128)]
+    deleted: bool
+
+
+ViewersResponse: TypeAlias = ApiResponse[ViewersData]
+ViewerDeleteResponse: TypeAlias = ApiResponse[ViewerDeleteData]
 
 
 class SessionStartRequest(StrictSchema):

@@ -9,6 +9,7 @@ export const AVATAR_SIZE = 1080;
 export interface AvatarFrame {
   time: number;
   delta: number;
+  motionElapsed: number;
   motion: Motion;
   emotion: Emotion;
   blink: number;
@@ -65,11 +66,16 @@ function pose(now: number, previous: number, signal: StagePerformance): AvatarFr
   return {
     time,
     delta: Math.min((now - previous) / 1000, 0.05),
+    motionElapsed: elapsed,
     motion,
     emotion,
     blink,
     breath,
-    pitch: motion === 'nod' ? 0.22 * bounce : motion === 'shocked' ? -0.16 : 0.024 * breath,
+    pitch: motion === 'nod'
+      ? 0.22 * bounce
+      : motion === 'shocked'
+        ? -0.16 * Math.exp(-elapsed * 3.5)
+        : 0.024 * breath,
     yaw: motion === 'point_card' ? 0.18 : motion === 'listen' ? -0.16 : 0.06 * sway,
     tilt: motion === 'listen' ? 0.15 : motion === 'wave' ? -0.1 : 0.027 * sway,
     gesture,

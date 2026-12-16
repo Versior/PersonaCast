@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 import unicodedata
 from collections import deque
 from pathlib import Path
@@ -200,21 +201,40 @@ class ComplianceFilter:
             term_ids.add(term_id)
 
         output_parts: list[str] = []
+        masked_parts: list[str] = []
         cursor = 0
         for start, end, replacement in replacements:
             output_parts.extend((text[cursor:start], replacement))
+            masked_parts.extend((text[cursor:start], "***"))
             cursor = end
         output_parts.append(text[cursor:])
+        masked_parts.append(text[cursor:])
         filtered = "".join(output_parts)
+        if not any(
+            not character.isspace()
+            and not unicodedata.category(character).startswith("P")
+            and character != "*"
+            for character in filtered
+        ):
+            filtered = _SAFE_FALLBACK
         if replacements:
             audit_entry = {
                 "utterance_id": utterance_id,
                 "term_ids": sorted(term_ids),
                 "replacement_count": len(replacements),
+                "ts_ms": time.time_ns() // 1_000_000,
+                "original_masked": "".join(masked_parts),
+                "replaced": filtered,
+                "matched_count": len(replacements),
             }
             self.audit.append(audit_entry)
-            logger.info("compliance_filter_match %s", audit_entry)
-
-        if not any(not character.isspace() and not unicodedata.category(character).startswith("P") and character != "*" for character in filtered):
-            return _SAFE_FALLBACK
+            logger.info(
+                "compliance_filter_match %s",
+                {
+                    "utterance_id": utterance_id,
+                    "term_ids": sorted(term_ids),
+                    "matched_count": len(replacements),
+                    "ts_ms": audit_entry["ts_ms"],
+                },
+            )
         return filtered

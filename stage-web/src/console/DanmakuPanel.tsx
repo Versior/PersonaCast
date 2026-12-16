@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '@/lib/api';
-import type { DanmakuEvent, DanmakuPlatform, DanmakuPriority } from '@/types/contract';
+import type { DanmakuEvent, DanmakuPlatform, DanmakuPriority, ViewerProfile } from '@/types/contract';
 
 interface DanmakuPanelProps {
   events: DanmakuEvent[];
@@ -15,6 +15,40 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
   const [cookie, setCookie] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [viewers, setViewers] = useState<ViewerProfile[]>([]);
+  const [viewerTotal, setViewerTotal] = useState(0);
+  const [viewerBusy, setViewerBusy] = useState(false);
+  const [viewerError, setViewerError] = useState('');
+
+  const refreshViewers = useCallback(async () => {
+    setViewerBusy(true);
+    setViewerError('');
+    try {
+      const result = await api.getViewers();
+      setViewers(result.viewers);
+      setViewerTotal(result.total);
+    } catch (cause) {
+      setViewerError(String(cause));
+    } finally {
+      setViewerBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshViewers();
+  }, [refreshViewers]);
+
+  async function removeViewer(user: string) {
+    setViewerBusy(true);
+    setViewerError('');
+    try {
+      await api.deleteViewer(user);
+      await refreshViewers();
+    } catch (cause) {
+      setViewerError(String(cause));
+      setViewerBusy(false);
+    }
+  }
 
   async function toggle() {
     setBusy(true);
@@ -108,6 +142,22 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
           </div>
         ))}
       </div>
+      <section className="pc-viewer-memory">
+        <div className="pc-heading">
+          <div><h3>老粉记忆</h3><p className="pc-muted">已记住 {viewerTotal} 位观众</p></div>
+          <button type="button" disabled={viewerBusy} onClick={() => void refreshViewers()}>{viewerBusy ? '读取中…' : '刷新'}</button>
+        </div>
+        {viewerError && <p className="pc-error" role="alert">{viewerError}</p>}
+        {viewers.length === 0 && !viewerBusy && !viewerError && <p className="pc-muted">还没有观众记忆。</p>}
+        <div className="pc-viewer-list">
+          {viewers.map((viewer) => <article className="pc-viewer-row" key={`${viewer.platform}-${viewer.user}`}>
+            <div><strong>{viewer.user}</strong><small>{viewer.platform} · 互动 {viewer.interactions} 次 · 礼物 {viewer.gift_count} 次 / {viewer.total_gift_value}</small></div>
+            <button type="button" disabled={viewerBusy} onClick={() => void removeViewer(viewer.user)}>删除</button>
+            {viewer.tags.length > 0 && <div className="pc-viewer-tags">{viewer.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
+            <p>{viewer.recent_messages[viewer.recent_messages.length - 1] ?? '暂无近期消息'}</p>
+          </article>)}
+        </div>
+      </section>
     </section>
   );
 }

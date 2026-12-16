@@ -1,5 +1,5 @@
 import { mediaUrl } from '@/lib/api';
-import type { AvatarState, Motion, RealFrame } from '@/types/contract';
+import type { AvatarState, Emotion, Motion, RealFrame } from '@/types/contract';
 import type { AvatarFrame, AvatarRenderer } from './AvatarCanvas';
 
 const DEMO_IMAGE = '/demo/portrait.webp';
@@ -8,6 +8,8 @@ const FADE_SECONDS = 0.12;
 const COLS = 12;
 const ROWS = 16;
 const VIDEO_FILE = /\.(?:mp4|webm|mov)(?:[?#]|$)/i;
+const FACIAL_EXPRESSIONS = ['happy', 'sad', 'angry', 'surprised'] as const;
+type FacialExpression = (typeof FACIAL_EXPRESSIONS)[number];
 
 type Clip = { video: HTMLVideoElement; failed: boolean };
 type Media = HTMLImageElement | HTMLVideoElement | ImageBitmap;
@@ -30,6 +32,12 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
   private decoding = false;
   private generation = 0;
   private latestSequence = 0;
+  private readonly expressionWeights: Record<FacialExpression, number> = {
+    happy: 0,
+    sad: 0,
+    angry: 0,
+    surprised: 0,
+  };
   private disposed = false;
 
   constructor(private readonly canvas: HTMLCanvasElement, config: AvatarState, private readonly notify: (message: string) => void) {
@@ -96,10 +104,9 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
       return;
     }
 
-    if (!this.neural && this.stateUrls.talk) {
+    if (!this.neural && Object.values(this.stateUrls).some(Boolean)) {
       const desired: Motion = frame.motion === 'idle' && frame.speaking ? 'talk' : frame.motion;
-      const clip = this.getClip(this.stateUrls[desired] || this.idleUrl);
-      this.requested = clip.failed ? this.getClip(this.idleUrl) : clip;
+      this.requested = this.bestClip(desired);
       if (this.requested !== this.current && !this.requested.failed && this.requested.video.readyState >= 2) {
         this.previous?.video.pause();
         this.previous = this.current;
@@ -187,9 +194,12 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
     const scale = Math.min(this.canvas.width * 0.86 / width, this.canvas.height * 0.93 / height);
     const drawWidth = width * scale;
     const drawHeight = height * scale;
+    const expression = this.updateExpressions(frame.emotion, frame.delta);
+    const speechNod = frame.speaking ? Math.sin(frame.time * 5.8) * frame.mouth * 0.008 : 0;
     c.save();
-    c.translate(this.canvas.width / 2, this.canvas.height - drawHeight * 0.52);
+    c.translate(this.canvas.width / 2, this.canvas.height - drawHeight * 0.52 + speechNod * drawHeight);
     c.rotate(frame.tilt * 0.18);
+    c.scale(1 + frame.breath * 0.004, 1 + frame.breath * 0.004);
     c.translate(-drawWidth / 2, -drawHeight * 0.48);
     const forehead = this.demoFace ? 0.43 : 0.37;
     const mouth = this.demoFace ? 0.62 : 0.54;
@@ -202,13 +212,23 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
         const head = band(u - 0.5, 0.46) * band(v - 0.44, 0.44);
         const lips = band(u - 0.5, 0.19) * band(v - mouth, 0.095);
         const eyes = band(v - forehead, 0.07) * Math.max(band(u - 0.37, 0.13), band(u - 0.63, 0.13));
+        const eyeCorners = Math.max(band(u - 0.37, 0.15), band(u - 0.63, 0.15));
+        const browRegion = band(v - (forehead - 0.055), 0.06) * eyeCorners;
+        const innerBrow = band(u - 0.5, 0.19);
+        const outerBrow = Math.min(1, Math.abs(u - 0.5) * 3.5);
+        const cheek = band(v - (forehead + 0.14), 0.12) * band(u - 0.5, 0.34);
         const chin = band(v - jaw, 0.13) * band(u - 0.5, 0.25);
+        const browLift = expression.surprised * 0.014 + expression.happy * 0.004;
+        const browLower = expression.angry * innerBrow * 0.012 + expression.sad * outerBrow * 0.004;
         const index = (row * (COLS + 1) + column) * 2;
         this.grid[index] = drawWidth * (u + head * frame.yaw * 0.13 + (u - 0.5) * lips * (frame.spread * 0.45 - frame.round * 0.55));
         this.grid[index + 1] =
           drawHeight *
           (v +
             head * (frame.pitch * 0.09 + frame.breath * 0.006) +
+            browRegion * (-browLift + browLower) -
+            cheek * expression.happy * 0.006 +
+            eyeCorners * expression.happy * (Math.abs(u - 0.5) * -0.006) +
             frame.mouth *
               (chin * 0.024 + (v - mouth) * lips * 0.48) -
             (v - forehead) * eyes * frame.blink * 0.85);
@@ -226,6 +246,75 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
         this.drawTriangle(e, d, b, (col + 1) * sw, (row + 1) * sh, -sw, -sh);
       }
     }
+    this.drawMouthDetail(frame, drawWidth, drawHeight, mouth);
+    c.restore();
+  }
+
+  private bestClip(state: Motion): Clip {
+    const candidates = [
+      this.stateUrls[state],
+      this.stateUrls.idle,
+      this.stateUrls.talk,
+      ...Object.values(this.stateUrls),
+      this.idleUrl,
+    ];
+    const visited = new Set<string>();
+    for (const url of candidates) {
+      if (!url || visited.has(url)) continue;
+      visited.add(url);
+      const clip = this.getClip(url);
+      if (!clip.failed) return clip;
+    }
+    return this.getClip(this.idleUrl);
+  }
+
+  private updateExpressions(emotion: Emotion, delta: number) {
+    const amount = 1 - Math.exp(-8 * delta);
+    const targets = {
+      happy: emotion === 'happy' || emotion === 'excited' ? 1 : 0,
+      sad: emotion === 'sad' ? 1 : 0,
+      angry: emotion === 'angry' ? 1 : 0,
+      surprised: emotion === 'surprised' ? 1 : 0,
+    };
+    for (const key of FACIAL_EXPRESSIONS) {
+      this.expressionWeights[key] += (targets[key] - this.expressionWeights[key]) * amount;
+    }
+    return this.expressionWeights;
+  }
+
+  private drawMouthDetail(frame: AvatarFrame, drawWidth: number, drawHeight: number, mouthY: number) {
+    if (frame.mouth <= 0.015) return;
+    const c = this.context;
+    const centerX = drawWidth * 0.5;
+    const centerY = drawHeight * (mouthY - 0.48);
+    const width = drawWidth * (0.078 + frame.spread * 0.018 - frame.round * 0.018);
+    const height = drawHeight * (0.004 + frame.mouth * 0.028 + frame.round * 0.006);
+    const bandWidth = drawWidth * (0.105 + frame.spread * 0.01);
+    const bandHeight = drawHeight * 0.041;
+
+    c.save();
+    c.translate(centerX, centerY);
+    c.beginPath();
+    c.ellipse(0, 0, bandWidth, bandHeight, 0, 0, Math.PI * 2);
+    c.clip();
+
+    const cavity = c.createRadialGradient(0, -height * 0.2, height * 0.12, 0, 0, height * 1.5);
+    cavity.addColorStop(0, `rgba(31, 9, 16, ${0.76 * frame.mouth})`);
+    cavity.addColorStop(0.68, `rgba(72, 24, 37, ${0.72 * frame.mouth})`);
+    cavity.addColorStop(1, 'rgba(78, 35, 44, 0)');
+    c.fillStyle = cavity;
+    c.beginPath();
+    c.ellipse(0, 0, width, height, 0, 0, Math.PI * 2);
+    c.fill();
+
+    const lowerLip = c.createLinearGradient(0, height * 0.2, 0, bandHeight);
+    lowerLip.addColorStop(0, 'rgba(255, 225, 206, 0)');
+    lowerLip.addColorStop(1, `rgba(255, 225, 206, ${0.08 + frame.mouth * 0.13})`);
+    c.strokeStyle = lowerLip;
+    c.lineWidth = Math.max(1, drawWidth * 0.002);
+    c.beginPath();
+    c.ellipse(0, height * 0.36, width * 0.78, Math.max(1, height * 0.68), 0, 0.08, Math.PI - 0.08);
+    c.stroke();
     c.restore();
   }
 
