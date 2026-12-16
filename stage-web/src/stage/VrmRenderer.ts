@@ -365,6 +365,12 @@ export class VrmRenderer implements AvatarRenderer {
 
   private syncViewport(force = false) {
     if (!this.renderer || !this.camera) return;
+    if (
+      this.canvas.clientWidth === 0 ||
+      this.canvas.clientHeight === 0 ||
+      this.canvas.width === 0 ||
+      this.canvas.height === 0
+    ) return;
     const width = this.canvas.width;
     const height = this.canvas.height;
     if (!force && width === this.lastRenderedWidth && height === this.lastRenderedHeight) {

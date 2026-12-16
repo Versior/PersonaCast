@@ -34,16 +34,22 @@ import { VoteOverlay } from './VoteOverlay';
 const stageParams = new URLSearchParams(window.location.search);
 const transparent = stageParams.get('transparent') === '1';
 const preview = stageParams.get('preview') === '1';
-const layout: PlatformLayout = stageParams.get('layout') === 'portrait' ? 'portrait' : 'landscape';
-const aiBadgeParam = stageParams.get('ai_badge');
-const showAiBadge = aiBadgeParam === '1' || (aiBadgeParam === null && layout === 'portrait');
 
 export function LiveStage() {
   type OverlayTimerKey = 'highlight_price' | 'show_coupon' | 'flash_alert' | 'danmaku';
 
+  const [layout, setLayout] = useState<PlatformLayout>(() =>
+    stageParams.get('layout') === 'portrait' ? 'portrait' : 'landscape',
+  );
+  const [showAiBadge, setShowAiBadge] = useState<boolean>(() => {
+    const initialLayout: PlatformLayout =
+      stageParams.get('layout') === 'portrait' ? 'portrait' : 'landscape';
+    const aiBadgeParam = stageParams.get('ai_badge');
+    return aiBadgeParam === '1' || (aiBadgeParam === null && initialLayout === 'portrait');
+  });
   const [viewport, setViewport] = useState({
-    width: window.innerWidth,
-    height: window.innerHeight,
+    width: Math.max(window.innerWidth, 1),
+    height: Math.max(window.innerHeight, 1),
   });
   const [webgl2] = useState(
     () => document.createElement('canvas').getContext('webgl2') !== null,
@@ -258,9 +264,30 @@ export function LiveStage() {
   );
 
   useEffect(() => {
-    const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
-    window.addEventListener('resize', resize);
-    return () => window.removeEventListener('resize', resize);
+    const root = document.documentElement;
+    const updateViewport = (width: number, height: number) => {
+      if (width <= 0 || height <= 0) return;
+      setViewport((current) => {
+        if (current.width === width && current.height === height) return current;
+        return { width, height };
+      });
+    };
+    const measureWindow = () => updateViewport(window.innerWidth, window.innerHeight);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        updateViewport(entry.contentRect.width, entry.contentRect.height);
+      } else {
+        measureWindow();
+      }
+    });
+    observer.observe(root);
+    window.addEventListener('resize', measureWindow);
+    measureWindow();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measureWindow);
+    };
   }, []);
 
   useEffect(() => {
@@ -302,8 +329,8 @@ export function LiveStage() {
     if (!preview || window.parent === window) return;
     const receiveMotion = (event: MessageEvent<unknown>) => {
       if (
-        event.source !== window.parent ||
         event.origin !== window.location.origin ||
+        event.source !== window.parent ||
         !event.data ||
         typeof event.data !== 'object'
       ) {
@@ -313,7 +340,18 @@ export function LiveStage() {
         type?: string;
         emotion?: unknown;
         motion?: unknown;
+        layout?: unknown;
+        ai_badge?: unknown;
       };
+      if (data.type === 'personacast_preview_layout') {
+        if (data.layout !== 'landscape' && data.layout !== 'portrait') return;
+        const nextLayout = data.layout as PlatformLayout;
+        setLayout(nextLayout);
+        setShowAiBadge(
+          typeof data.ai_badge === 'boolean' ? data.ai_badge : nextLayout === 'portrait',
+        );
+        return;
+      }
       if (data.type !== 'personacast_preview_motion') return;
       const validEmotions = [
         'neutral',
@@ -347,6 +385,11 @@ export function LiveStage() {
     window.addEventListener('message', receiveMotion);
     return () => window.removeEventListener('message', receiveMotion);
   }, [preview, setMotionState]);
+
+  useEffect(() => {
+    if (!preview || window.parent === window) return;
+    window.parent.postMessage({ type: 'personacast_preview_mounted' }, window.location.origin);
+  }, [preview]);
 
   useEffect(() => {
     if (!preview || window.parent === window) return;

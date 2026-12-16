@@ -151,6 +151,11 @@ export function AvatarCanvas({
         previousFrame = data.latestFrame.current;
         real.setFrame(previousFrame);
       }
+      if (document.hidden || element.clientWidth === 0 || element.clientHeight === 0) {
+        previous = now;
+        animation = requestAnimationFrame(tick);
+        return;
+      }
       renderer.draw(pose(now, previous, data.sample(now)));
       previous = now;
       frames += 1;

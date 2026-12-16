@@ -33,6 +33,7 @@ const sectionIcons: Record<Section, ReactNode> = {
 
 const modeNames: Record<Mode, string> = { ECOMMERCE: '电商带货', GAMING: '游戏陪玩', STORY: '深夜故事', VOICE_CHAT: '语音连麦' };
 const avatarNames = { vrm: 'VRM', live2d: 'Live2D', real_human: '真人' };
+const stablePreviewUrl = stageUrl({ transparent: true, preview: true });
 
 function formatElapsedTime(totalSeconds: number): string {
   const hours = Math.floor(totalSeconds / 3600).toString().padStart(2, '0');
@@ -72,6 +73,7 @@ export function ConsoleApp() {
   const historyRequestRef = useRef(0);
   const finalUtteranceRef = useRef<string | null>(null);
   const chatFeedRef = useRef<HTMLDivElement>(null);
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
   const handleSocketMessage = useCallback((message: ServerMessage) => {
     switch (message.type) {
@@ -155,8 +157,46 @@ export function ConsoleApp() {
   const llmReadiness = health ? health.llm_configured ? '就绪' : '未配置' : healthError ? '不可用' : '检测中';
   const ttsReadiness = health ? health.tts_connected ? '就绪' : '未连接' : healthError ? '不可用' : '检测中';
   const obsUrl = stageUrl({ transparent: true, layout: stageLayout, aiBadge: stageLayout === 'portrait' ? true : undefined });
-  const previewUrl = stageUrl({ transparent: true, preview: true, layout: stageLayout, aiBadge: stageLayout === 'portrait' ? true : undefined });
   const currentProduct = products.find((product) => product.id === activeProductId) ?? (snapshot?.active_product?.id === activeProductId ? snapshot?.active_product : null);
+  const postPreviewLayout = useCallback(() => {
+    const previewWindow = previewIframeRef.current?.contentWindow;
+    if (!previewWindow) return;
+    previewWindow.postMessage(
+      {
+        type: 'personacast_preview_layout',
+        layout: stageLayout,
+        ai_badge: stageLayout === 'portrait',
+      },
+      window.location.origin,
+    );
+  }, [stageLayout]);
+
+  useEffect(() => {
+    postPreviewLayout();
+  }, [postPreviewLayout]);
+
+  useEffect(() => {
+    if (section === 'overview') postPreviewLayout();
+  }, [postPreviewLayout, section]);
+
+  useEffect(() => {
+    const receivePreviewMounted = (event: MessageEvent<unknown>) => {
+      const previewWindow = previewIframeRef.current?.contentWindow;
+      if (
+        !previewWindow ||
+        event.origin !== window.location.origin ||
+        event.source !== previewWindow ||
+        !event.data ||
+        typeof event.data !== 'object' ||
+        (event.data as { type?: unknown }).type !== 'personacast_preview_mounted'
+      ) {
+        return;
+      }
+      postPreviewLayout();
+    };
+    window.addEventListener('message', receivePreviewMounted);
+    return () => window.removeEventListener('message', receivePreviewMounted);
+  }, [postPreviewLayout]);
 
   useEffect(() => {
     if (!active) {
@@ -334,7 +374,7 @@ export function ConsoleApp() {
         {health && !compatible && <p className="pc-error" role="alert">服务协议 {health.contract_version} 与本控制台不兼容，开播已停用。</p>}
         {healthError && <p className="pc-error" role="alert">健康检查失败 · {healthError} <button type="button" onClick={() => void refreshHealth()}>重新检查</button></p>}
         {actionError && <div className="pc-error pc-heading" role="alert"><span>{actionError}</span><button type="button" onClick={() => setActionError('')}>关闭</button></div>}
-        {section === 'overview' && <>
+        <div className="pc-section-stack" hidden={section !== 'overview'}>
           <section className="pc-readiness-bar" aria-label="开播准备与延迟遥测">
             <div className="pc-readiness-status">
               <span className="pc-muted">API 就绪</span>
@@ -375,11 +415,17 @@ export function ConsoleApp() {
                 </div>
                 <span className={`pc-status ${active ? 'pc-status-live' : ''}`}>{active ? '直播中' : '待机'}</span>
               </div>
-              {previewVisible && (
-                <div className={`pc-preview-frame${stageLayout === 'portrait' ? ' pc-preview-frame--portrait' : ''}`}>
-                  <iframe title="静音舞台预览" src={previewUrl} />
-                </div>
-              )}
+              <div
+                className={`pc-preview-frame${stageLayout === 'portrait' ? ' pc-preview-frame--portrait' : ''}`}
+                hidden={!previewVisible}
+              >
+                <iframe
+                  ref={previewIframeRef}
+                  title="静音舞台预览"
+                  src={stablePreviewUrl}
+                  onLoad={postPreviewLayout}
+                />
+              </div>
               <div className="pc-actions pc-obs-actions">
                 <button type="button" onClick={() => setPreviewVisible((visible) => !visible)}>
                   {previewVisible ? '隐藏预览' : '显示预览'}
@@ -436,7 +482,7 @@ export function ConsoleApp() {
             {chatError && <p className="pc-error" role="alert">{chatError}</p>}
           </section>
           <HardwarePanel hardware={hardware} telemetry={telemetry} loading={hardwareLoading} error={hardwareError} refresh={refreshHardware} />
-        </>}
+        </div>
         {section === 'config' && <ConfigPanel onSaved={() => void refreshHealth()} />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
