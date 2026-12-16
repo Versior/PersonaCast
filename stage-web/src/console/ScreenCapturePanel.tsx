@@ -45,7 +45,7 @@ export function ScreenCapturePanel({ config, connected, send, onChanged }: Scree
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) { setError('浏览器无法创建屏幕采集画布。'); return; }
     element.srcObject = browserStream;
-    void element.play().catch((cause: unknown) => setError(String(cause)));
+    void element.play().catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
     let previous: Uint8ClampedArray | null = null;
     let processing = false;
     let disposed = false;
@@ -85,7 +85,7 @@ export function ScreenCapturePanel({ config, connected, send, onChanged }: Scree
           }
         }
       } catch (cause) {
-        if (!disposed) { setError(String(cause)); setBrowserStream(null); }
+        if (!disposed) { setError(cause instanceof Error ? cause.message : String(cause)); setBrowserStream(null); }
       } finally { processing = false; }
     }
 
@@ -99,7 +99,7 @@ export function ScreenCapturePanel({ config, connected, send, onChanged }: Scree
     try {
       setSources((await desktop.getScreenCaptureSources()).slice(0, 16));
     }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -132,7 +132,7 @@ export function ScreenCapturePanel({ config, connected, send, onChanged }: Scree
       }
       if (!screen_capture_config.enabled || screen_capture_config.capture_source !== 'electron_desktop') setBrowserStream(null);
       onChanged();
-    } catch (cause) { setError(String(cause)); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
 
@@ -152,7 +152,7 @@ export function ScreenCapturePanel({ config, connected, send, onChanged }: Scree
       onChanged();
     } catch (cause) {
       stream?.getTracks().forEach((track) => track.stop());
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally { setBusy(false); }
   }
 
@@ -177,9 +177,9 @@ export function ScreenCapturePanel({ config, connected, send, onChanged }: Scree
         <label>最大宽度<input type="number" min={320} max={1920} value={draft.max_width} required onChange={(event) => setDraft({ ...draft, max_width: Number(event.target.value) })} /></label>
       </div>
       <div className="pc-actions">
-        <button className="pc-primary" type="submit" disabled={busy}>{busy ? '处理中…' : '保存采集设置'}</button>
+        <button className="pc-primary" type="submit" aria-busy={busy} disabled={busy}>{busy ? '处理中…' : '保存采集设置'}</button>
         {desktop && <button type="button" onClick={() => void refreshSources()}>选择显示器</button>}
-        {!desktop && <button type="button" disabled={busy || (!connected && !browserStream)} onClick={() => void browserCapture()}>{browserStream ? '停止共享' : '选择共享画面'}</button>}
+        {!desktop && <button type="button" aria-busy={busy} disabled={busy || (!connected && !browserStream)} onClick={() => void browserCapture()}>{busy ? '处理中…' : browserStream ? '停止共享' : '选择共享画面'}</button>}
       </div>
     </form>
     {sources.length > 0 && (

@@ -101,17 +101,6 @@ async function openExternalUrl(rawUrl: unknown): Promise<void> {
   await shell.openExternal(parsed.toString());
 }
 
-async function openStagePreviewUrl(rawUrl: unknown): Promise<void> {
-  if (typeof rawUrl !== "string") {
-    throw new Error("openExternal 只接受字符串 URL。");
-  }
-  const parsed = parseHttpUrl(rawUrl);
-  if (!parsed || !isStagePreviewUrl(parsed)) {
-    throw new Error("出于安全限制，只允许打开 http://127.0.0.1:8765/stage 舞台地址。");
-  }
-  await shell.openExternal(parsed.toString());
-}
-
 function focusMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
@@ -473,7 +462,7 @@ function installIpcHandlers(): void {
     await openDirectory(requireSidecar().getInfo().log_dir);
   });
   ipcMain.handle("personacast:openExternal", async (_event, url: unknown) => {
-    await openStagePreviewUrl(url);
+    await openExternalUrl(url);
   });
   ipcMain.handle("personacast:restartSidecar", async () => {
     await restartEngine();

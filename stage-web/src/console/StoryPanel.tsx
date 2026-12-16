@@ -64,7 +64,7 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
         : await api.createStory(request);
       setStory(result.story);
       onChanged();
-    } catch (cause) { setError(String(cause)); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
 
@@ -77,7 +77,7 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
       setStory(seededStory);
       setChapterIndex(0);
       onChanged();
-    } catch (cause) { setError(String(cause)); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
 
@@ -85,17 +85,17 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
     if (!story?.id || !window.confirm(`删除「${story.title}」？`)) return;
     setBusy(true); setError('');
     try { await api.deleteStory(story.id); setStory(stories.find((item) => item.id !== story.id) ?? null); setChapterIndex(0); onChanged(); }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
 
   async function cast(optionId: string) {
     try { await api.voteStory({ option_id: optionId, source: 'console' }); onChanged(); }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
   return <section className="pc-panel">
-    <div className="pc-heading"><h2>故事</h2><div className="pc-actions"><button type="button" disabled={busy} onClick={() => void seedStory()}>导入互动剧本《午夜信号站》</button><button type="button" disabled={busy} onClick={newStory}>新建故事</button>{story?.id && <button type="button" disabled={busy} onClick={() => void remove()}>删除故事</button>}</div></div>
+    <div className="pc-heading"><h2>故事</h2><div className="pc-actions"><button type="button" aria-busy={busy} disabled={busy} onClick={() => void seedStory()}>{busy ? '处理中…' : '导入互动剧本《午夜信号站》'}</button><button type="button" disabled={busy} onClick={newStory}>新建故事</button>{story?.id && <button type="button" aria-busy={busy} disabled={busy} onClick={() => void remove()}>{busy ? '处理中…' : '删除故事'}</button>}</div></div>
     <div className="pc-story-layout">
       <div className="pc-list">
         {stories.map((item) => <button type="button" className={`pc-product-row ${item.id === story?.id ? 'is-selected' : ''}`} key={item.id} onClick={() => { setStory(item); setChapterIndex(0); }}>
@@ -136,13 +136,13 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
           <label>说话时 BGM 闪避（dB）<input type="number" min={-40} max={0} value={chapter.bgm_ducking_db} onChange={(event) => updateChapter({ bgm_ducking_db: Number(event.target.value) })} /></label>
           <label className="pc-wide">旁白（没有节拍时播放）<textarea rows={5} maxLength={20000} value={chapter.script} onChange={(event) => updateChapter({ script: event.target.value })} /></label>
         </div>
-        <label className="pc-upload">上传背景音乐
+        <label className="pc-upload" aria-busy={busy}>上传背景音乐
           <input type="file" accept=".mp3,.wav,.m4a,.aac,.ogg" disabled={busy} onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             if (!file) return;
             setBusy(true);
             setError('');
-            void api.uploadAsset({ file, category: 'bgm' }).then((asset) => updateChapter({ bgm_url: asset.url })).catch((cause) => setError(String(cause))).finally(() => setBusy(false));
+            void api.uploadAsset({ file, category: 'bgm' }).then((asset) => updateChapter({ bgm_url: asset.url })).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setBusy(false));
           }} />
         </label>
         <div className="pc-beats">
@@ -188,7 +188,7 @@ export function StoryPanel({ stories, activeVote, onChanged }: StoryPanelProps) 
             </div>
           </>}
         </fieldset>
-        <div className="pc-actions"><button type="button" className="pc-primary" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存故事'}</button></div>
+        <div className="pc-actions"><button type="button" className="pc-primary" aria-busy={busy} disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存故事'}</button></div>
         {activeVote?.voting_active && activeVote.story_id === story.id && activeVote.chapter_id === chapter.chapter_id && <div className="pc-vote">
           <strong>当前投票 · {activeVote.remaining_sec}s</strong>
           {activeVote.options.map((option) => <button type="button" key={option.id} onClick={() => void cast(option.id)}>{option.label} <span>{option.votes}</span></button>)}

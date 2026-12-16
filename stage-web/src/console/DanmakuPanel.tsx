@@ -223,7 +223,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       setViewers(result.viewers);
       setViewerTotal(result.total);
     } catch (cause) {
-      setViewerError(String(cause));
+      setViewerError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setViewerBusy(false);
     }
@@ -253,7 +253,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       await api.deleteViewer(user);
       await refreshViewers();
     } catch (cause) {
-      setViewerError(String(cause));
+      setViewerError(cause instanceof Error ? cause.message : String(cause));
       setViewerBusy(false);
     }
   }
@@ -285,7 +285,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       await refreshPlatforms();
       onChanged('平台接入状态已更新');
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -302,7 +302,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       await refreshPlatforms();
       onChanged(`${PLATFORM_NAMES[connection.platform]} 已断开`);
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -333,7 +333,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       if (window.personacast?.openExternal) await window.personacast.openExternal(selectedMeta.console_url);
       else window.open(selectedMeta.console_url, '_blank', 'noopener,noreferrer');
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -356,7 +356,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       const script = await loadBridgeScript();
       await copyText(script.script, '平台桥接脚本已复制。');
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -373,7 +373,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       window.setTimeout(() => URL.revokeObjectURL(url), 0);
       setFeedback('桥接脚本下载已开始。');
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -382,7 +382,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
     try {
       await loadBridgeScript();
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -395,7 +395,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       setWebhookResult({ accepted: result.accepted, dropped: result.dropped });
       onChanged('模拟互动事件已发送');
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -423,7 +423,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       form.reset();
       onChanged('互动事件已注入');
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -436,7 +436,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       await api.chatSession({ user: event.user, text: event.text, interrupt: true });
       onChanged('已发起主播回复');
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setReplyingId(null);
     }
@@ -473,7 +473,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       {platformError && (
         <div className="pc-error pc-platform-error" role="alert">
           <span>平台目录暂不可用，当前显示内置平台资料。连接状态不会使用本地推测。</span>
-          <button type="button" disabled={platformBusy} onClick={() => void refreshPlatforms()}>
+          <button type="button" aria-busy={platformBusy} disabled={platformBusy} onClick={() => void refreshPlatforms()}>
             {platformBusy ? '重试中…' : '重试'}
           </button>
           <small>{platformError}</small>
@@ -522,7 +522,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
             <code>{connection.room_id ?? '房间未知'}</code>
             {connection.reconnect_count > 0 && <small>重连 {connection.reconnect_count} 次</small>}
             {connection.last_error && <small title={connection.last_error}>异常：{connection.last_error.slice(0, 48)}{connection.last_error.length > 48 ? '…' : ''}</small>}
-            <button type="button" disabled={busy} onClick={() => void disconnectConnection(connection)}>断开</button>
+            <button type="button" aria-busy={busy} disabled={busy} onClick={() => void disconnectConnection(connection)}>断开</button>
           </article>)}
         </div>}
       </section>
@@ -548,22 +548,22 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
         {activeConnection && (room.trim() !== activeConnection.room_id || (bridgeWsUrl || '') !== (activeConnection.bridge_ws_url ?? '')) && <p className="pc-muted">修改中的地址不会更改当前连接。断开时将按当前活动连接房间号操作。</p>}
         {activeConnection?.reconnect_count ? <p className="pc-muted">已重连 {activeConnection.reconnect_count} 次。</p> : null}
         {activeConnection?.last_error && <p className="pc-error" role="alert">{activeConnection.last_error}</p>}
-        <button className={activeConnection ? 'pc-danger' : 'pc-primary'} type="button" disabled={busy || platformData === null} onClick={() => void connectOrDisconnect()}>{busy ? '处理中…' : activeConnection ? '断开该平台' : bridgeWsUrl.trim() ? '连接采集器 WS' : '连接 / 激活接入'}</button>
+        <button className={activeConnection ? 'pc-danger' : 'pc-primary'} type="button" aria-busy={busy} disabled={busy || platformData === null} onClick={() => void connectOrDisconnect()}>{busy ? '处理中…' : activeConnection ? '断开该平台' : bridgeWsUrl.trim() ? '连接采集器 WS' : '连接 / 激活接入'}</button>
         {feedback && <p className="pc-good" role="status">{feedback}</p>}
       </section>
 
       {(selectedMeta.supports_browser_bridge || selectedMeta.webhook_url !== '') && <section className="pc-step-card">
         <header><span>03</span><div><h3>官方中控台浏览器桥接脚本 &amp; Webhook 测试</h3><p>{selectedMeta.display_name} 互动通道</p></div></header>
         {selectedMeta.supports_browser_bridge && <div className="pc-actions">
-          {!scriptCache[selectedPlatform] && <button type="button" disabled={scriptBusy} onClick={() => void showBridgeScript()}>{scriptBusy ? '读取脚本…' : '加载脚本预览'}</button>}
-          <button type="button" disabled={scriptBusy} onClick={() => void copyBridgeScript()}>{scriptBusy ? '读取脚本…' : '复制油猴/控制台脚本'}</button>
-          <button type="button" disabled={scriptBusy} onClick={() => void downloadBridgeScript()}>{scriptBusy ? '读取脚本…' : '下载 .user.js 脚本'}</button>
+          {!scriptCache[selectedPlatform] && <button type="button" aria-busy={scriptBusy} disabled={scriptBusy} onClick={() => void showBridgeScript()}>{scriptBusy ? '读取脚本…' : '加载脚本预览'}</button>}
+          <button type="button" aria-busy={scriptBusy} disabled={scriptBusy} onClick={() => void copyBridgeScript()}>{scriptBusy ? '读取脚本…' : '复制油猴/控制台脚本'}</button>
+          <button type="button" aria-busy={scriptBusy} disabled={scriptBusy} onClick={() => void downloadBridgeScript()}>{scriptBusy ? '读取脚本…' : '下载 .user.js 脚本'}</button>
         </div>}
         <div className="pc-script-box">
           <div><code>{selectedMeta.webhook_url}</code><button type="button" onClick={() => void copyText(selectedMeta.webhook_url, 'Webhook 地址已复制。')}>复制 Webhook 地址</button></div>
           {scriptCache[selectedPlatform] && <details><summary>预览桥接脚本</summary><pre><code>{scriptCache[selectedPlatform]?.script}</code></pre></details>}
         </div>
-        <button type="button" disabled={busy} onClick={() => void testWebhook()}>{busy ? '发送中…' : '发送本平台模拟测试（弹幕+礼物+下单）'}</button>
+        <button type="button" aria-busy={busy} disabled={busy} onClick={() => void testWebhook()}>{busy ? '发送中…' : '发送本平台模拟测试（弹幕+礼物+下单）'}</button>
         {webhookResult && <p className="pc-test-feedback" role="status">已接收 {webhookResult.accepted} 条，已丢弃 {webhookResult.dropped} 条。</p>}
       </section>}
 
@@ -576,7 +576,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
           <label>商品名 (可选)<input name="product_name" maxLength={120} /></label>
           <label className="pc-wide">内容<input name="text" required maxLength={500} /></label>
         </div>
-        <button type="submit" disabled={busy}>注入互动</button>
+        <button type="submit" aria-busy={busy} disabled={busy}>注入互动</button>
       </form>
 
       {error && <p className="pc-error" role="alert">{error}</p>}
@@ -599,17 +599,17 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
             <time dateTime={new Date(event.created_at_ms).toISOString()}>{formatTime(event.created_at_ms)}</time>
           </div>
           <p>{event.text}</p>
-          {event.dropped ? <small>{event.drop_reason}</small> : <button className="pc-event-reply" type="button" disabled={!sessionActive || replyingId !== null} onClick={() => void replyToEvent(event)}>{replyingId === event.id ? '回复中…' : '让主播回复'}</button>}
+          {event.dropped ? <small>{event.drop_reason}</small> : <button className="pc-event-reply" type="button" aria-busy={replyingId === event.id} title={sessionActive ? '让主播优先回复这条弹幕' : '请先点击右上角「开始直播」'} disabled={!sessionActive || replyingId !== null} onClick={() => void replyToEvent(event)}>{replyingId === event.id ? '回复中…' : '让主播回复'}</button>}
         </article>)}
       </div>
 
       <section className="pc-viewer-memory">
-        <div className="pc-heading"><div><h3>老粉记忆</h3><p className="pc-muted">已记住 {viewerTotal} 位观众</p></div><button type="button" disabled={viewerBusy} onClick={() => void refreshViewers()}>{viewerBusy ? '读取中…' : '刷新'}</button></div>
+        <div className="pc-heading"><div><h3>老粉记忆</h3><p className="pc-muted">已记住 {viewerTotal} 位观众</p></div><button type="button" aria-busy={viewerBusy} disabled={viewerBusy} onClick={() => void refreshViewers()}>{viewerBusy ? '读取中…' : '刷新'}</button></div>
         {viewerError && <p className="pc-error" role="alert">{viewerError}</p>}
         {viewers.length === 0 && !viewerBusy && !viewerError && <p className="pc-muted">还没有观众记忆。</p>}
         <div className="pc-viewer-list">{viewers.map((viewer) => <article className="pc-viewer-row" key={`${viewer.platform}-${viewer.user}`}>
           <div><strong>{viewer.user}</strong><small><span className="pc-viewer-platform">{PLATFORM_NAMES[viewer.platform as DanmakuPlatform] ?? viewer.platform}</span> · 互动 {viewer.interactions} 次 · 礼物 {viewer.gift_count} 次 / {viewer.total_gift_value}</small></div>
-          <button type="button" disabled={viewerBusy} onClick={() => void removeViewer(viewer.user)}>删除</button>
+          <button type="button" aria-busy={viewerBusy} disabled={viewerBusy} onClick={() => void removeViewer(viewer.user)}>删除</button>
           {viewer.tags.length > 0 && <div className="pc-viewer-tags">{viewer.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
           <p>{viewer.recent_messages[viewer.recent_messages.length - 1] ?? '暂无近期消息'}</p>
         </article>)}</div>

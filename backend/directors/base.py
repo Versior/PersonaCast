@@ -37,10 +37,12 @@ SYSTEM_PROMPT_CONSTRAINT = "你是 PersonaCast 的直播数字人。每次回复
 
 class BaseDirector(ABC):
     mode: Mode = "ECOMMERCE"
+    active_product: dict[str, Any] | None = None
 
     def __init__(self, runtime: AppRuntime) -> None:
         self.runtime = runtime
         self.active = False
+        self.active_product: dict[str, Any] | None = None
 
     async def on_enter(self) -> None:
         self.active = True

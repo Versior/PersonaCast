@@ -73,7 +73,7 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
         interrupt: true,
       });
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setPreviewBusy(false);
     }
@@ -90,14 +90,14 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
           else setAssetId(data.asset_id);
         }
       } else { setAssetId(''); setModelUrl(data.url); }
-    } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); }
   }
   async function save() {
     setBusy(true); setError('');
     try {
       await api.updateAvatar({ avatar_type: type, asset_id: modelUrl ? null : assetId || null, model_url: modelUrl || null, real_driver: type === 'real_human' ? driver : null, video_states: videos, ...position });
       onSaved();
-    } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); }
   }
 
   function changeType(next: AvatarState['avatar_type']) {
@@ -122,7 +122,7 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
   const assetAccept = type === 'vrm' ? '.vrm' : type === 'live2d' ? '.zip' : 'image/*';
 
   return <section className="pc-panel">
-    <div className="pc-heading"><h2>形象</h2><button type="button" className="pc-primary" disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '应用形象'}</button></div>
+    <div className="pc-heading"><h2>形象</h2><button type="button" className="pc-primary" aria-busy={busy} disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '应用形象'}</button></div>
     <div className="pc-fields">
       <label>类型
         <select disabled={busy} value={type} onChange={(event) => changeType(event.target.value as AvatarState['avatar_type'])}>
@@ -158,14 +158,14 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
       <button type="button" onClick={() => setPosition({ scale: 1, offset_x: 0, offset_y: 0 })}>一键归位</button>
     </div>
     <div className="pc-upload-row">
-      <label className="pc-upload">上传 {assetLabel}
+      <label className="pc-upload" aria-busy={busy}>上传 {assetLabel}
         <input type="file" accept={assetAccept} disabled={busy} onChange={(event) => void upload(event.target.files?.[0], assetCategory)} />
       </label>
       {type === 'real_human' && <>
         <label>视频状态
           <select disabled={busy} value={videoSlot} onChange={(event) => setVideoSlot(event.target.value as typeof videoSlot)}>{slots.map((slot) => <option key={slot} value={slot}>{MOTION_LABELS[slot]}</option>)}</select>
         </label>
-        <label className="pc-upload">上传状态视频
+        <label className="pc-upload" aria-busy={busy}>上传状态视频
           <input type="file" accept=".mp4,.webm,.mov" disabled={busy} onChange={(event) => void upload(event.target.files?.[0], 'real_video')} />
         </label>
       </>}
@@ -194,6 +194,7 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
         <div>{EMOTIONS.map((value) => <button
           type="button"
           className={emotion === value ? 'is-selected' : ''}
+          aria-busy={previewBusy}
           disabled={previewBusy}
           key={value}
           onClick={() => void takePreview(value, motion)}
@@ -204,6 +205,7 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
         <div>{MOTIONS.map((value) => <button
           type="button"
           className={motion === value ? 'is-selected' : ''}
+          aria-busy={previewBusy}
           disabled={previewBusy}
           key={value}
           onClick={() => void takePreview(emotion, value)}

@@ -28,7 +28,7 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
       await api.deleteProduct(product.id);
       onChanged();
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -41,7 +41,7 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
       await api.seedTemplates('ecommerce');
       onChanged();
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -72,7 +72,7 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
       setSelected(result.product);
       onChanged();
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -102,7 +102,7 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
     setError('');
     void api.uploadAsset({ file, category: 'product_image' })
       .then((asset) => { imageField.value = asset.url; })
-      .catch((cause: unknown) => setError(String(cause)))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false));
   }
 
@@ -111,7 +111,7 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
       <div className="pc-heading">
         <h2>商品</h2>
         <div className="pc-actions">
-          <button type="button" disabled={busy} onClick={() => void seedProducts()}>导入示例商品</button>
+          <button type="button" aria-busy={busy} disabled={busy} onClick={() => void seedProducts()}>{busy ? '处理中…' : '导入示例商品'}</button>
           <button type="button" disabled={busy} onClick={newProduct}>新建商品</button>
         </div>
       </div>
@@ -150,10 +150,10 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
               <label className="pc-check pc-wide"><input name="is_active" type="checkbox" defaultChecked={selected.is_active} />参与本轮带货</label>
             </div>
             <div className="pc-upload-row">
-              <label className="pc-upload">上传商品图<input type="file" accept="image/*" disabled={busy} onChange={uploadImage} /></label>
-              {selected.id && <button type="button" disabled={busy} onClick={() => void remove(selected)}>删除</button>}
+              <label className="pc-upload" aria-busy={busy}>上传商品图<input type="file" accept="image/*" disabled={busy} onChange={uploadImage} /></label>
+              {selected.id && <button type="button" aria-busy={busy} disabled={busy} onClick={() => void remove(selected)}>删除</button>}
             </div>
-            <button className="pc-primary" type="submit" disabled={busy}>{busy ? '保存中…' : '保存商品'}</button>
+            <button className="pc-primary" type="submit" aria-busy={busy} disabled={busy}>{busy ? '保存中…' : '保存商品'}</button>
           </form>
         )}
       </div>

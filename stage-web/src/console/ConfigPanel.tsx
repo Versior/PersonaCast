@@ -68,7 +68,7 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
     api.getConfig().then(({ config }) => {
       if (current) setConfig(config);
     }).catch((cause: unknown) => {
-      if (current) setError(String(cause));
+      if (current) setError(cause instanceof Error ? cause.message : String(cause));
     });
     return () => { current = false; };
   }, [revision]);
@@ -206,7 +206,7 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
       setSaved(true);
       onSaved();
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -309,13 +309,13 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
         <section className="pc-test-toolbar" aria-label="云服务连通性测试">
           <div className="pc-heading"><h3>连通性自检</h3><span className="pc-muted">测试完成后自动试听 TTS 样音</span></div>
           <div className="pc-actions">
-            <button type="button" disabled={busy || testTarget !== null} onClick={() => void runConfigTest('llm')}>
+            <button type="button" aria-busy={testTarget === 'llm'} disabled={busy || testTarget !== null} onClick={() => void runConfigTest('llm')}>
               {testTarget === 'llm' ? '正在测试大模型…' : '测试大模型连通'}
             </button>
-            <button type="button" disabled={busy || testTarget !== null} onClick={() => void runConfigTest('tts')}>
+            <button type="button" aria-busy={testTarget === 'tts'} disabled={busy || testTarget !== null} onClick={() => void runConfigTest('tts')}>
               {testTarget === 'tts' ? '正在测试语音…' : '测试火山语音并试听'}
             </button>
-            <button type="button" disabled={busy || testTarget !== null} onClick={() => void runConfigTest('all')}>
+            <button type="button" aria-busy={testTarget === 'all'} disabled={busy || testTarget !== null} onClick={() => void runConfigTest('all')}>
               {testTarget === 'all' ? '正在进行全链路自检…' : '全链路一键自检'}
             </button>
           </div>
@@ -337,7 +337,7 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
           </div>}
         </section>
         {error && <p className="pc-error" role="alert">{error}</p>}
-        <div className="pc-actions"><button type="submit" className="pc-primary" disabled={busy}>{busy ? '保存中…' : '保存设置'}</button>{saved && <span role="status">已保存。云服务连接参数将在下次开播时生效。</span>}</div>
+        <div className="pc-actions"><button type="submit" className="pc-primary" aria-busy={busy} disabled={busy}>{busy ? '保存中…' : '保存设置'}</button>{saved && <span role="status">已保存。云服务连接参数将在下次开播时生效。</span>}</div>
       </form>
     </section>
   );

@@ -104,19 +104,19 @@ export function ConsoleApp() {
   const { hardware, error: hardwareError, loading: hardwareLoading, refresh: refreshHardware } = useHardware({ snapshot, telemetry });
   const refreshHealth = useCallback(async () => {
     try { setHealth(await api.getHealth()); setHealthError(''); }
-    catch (cause) { setHealth(null); setHealthError(String(cause)); }
+    catch (cause) { setHealth(null); setHealthError(cause instanceof Error ? cause.message : String(cause)); }
   }, []);
   const refreshAudit = useCallback(async () => {
     try { setAudit(await api.getComplianceAudit()); setAuditError(''); }
-    catch (cause) { setAuditError(String(cause)); }
+    catch (cause) { setAuditError(cause instanceof Error ? cause.message : String(cause)); }
   }, []);
   const refreshProducts = useCallback(async () => {
     try { setProducts((await api.getProducts()).products); }
-    catch (cause) { setActionError(String(cause)); }
+    catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
   }, []);
   const refreshStories = useCallback(async () => {
     try { setStories((await api.getStories()).stories); }
-    catch (cause) { setActionError(String(cause)); }
+    catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
   }, []);
   const refreshHistory = useCallback(async (mode?: Mode) => {
     const requestId = historyRequestRef.current + 1;
@@ -127,7 +127,7 @@ export function ConsoleApp() {
       const result = await api.getSessionHistory(mode);
       if (requestId === historyRequestRef.current) setHistory(result);
     } catch (cause) {
-      if (requestId === historyRequestRef.current) setHistoryError(String(cause));
+      if (requestId === historyRequestRef.current) setHistoryError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       if (requestId === historyRequestRef.current) setHistoryBusy(false);
     }
@@ -178,6 +178,9 @@ export function ConsoleApp() {
   useEffect(() => {
     if (section === 'overview') postPreviewLayout();
   }, [postPreviewLayout, section]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [section]);
 
   useEffect(() => {
     const receivePreviewMounted = (event: MessageEvent<unknown>) => {
@@ -227,14 +230,14 @@ export function ConsoleApp() {
         await api.startSession(snapshot ? { mode: snapshot.mode } : {});
       }
       await refreshHealth();
-    } catch (cause) { setActionError(String(cause)); }
+    } catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setWorking(false); }
   }
 
   async function updateMode(mode: Mode) {
     setWorking(true); setActionError('');
     try { await api.updateMode({ mode }); }
-    catch (cause) { setActionError(String(cause)); }
+    catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setWorking(false); }
   }
 
@@ -245,7 +248,7 @@ export function ConsoleApp() {
       await api.operatorInterrupt({ reason: 'operator_manual', play_filler: true });
       notify('已急停打断');
     } catch (cause) {
-      setActionError(String(cause));
+      setActionError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setWorking(false);
     }
@@ -259,7 +262,7 @@ export function ConsoleApp() {
       await refreshHistory(snapshot?.mode);
       notify(`已清空 ${result.cleared_count} 条上下文记录`);
     } catch (cause) {
-      setHistoryError(String(cause));
+      setHistoryError(cause instanceof Error ? cause.message : String(cause));
       setHistoryBusy(false);
     }
   }
@@ -275,7 +278,7 @@ export function ConsoleApp() {
       setChatText('');
       await refreshHistory(snapshot?.mode);
     } catch (cause) {
-      setChatError(String(cause));
+      setChatError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setChatBusy(false);
     }
@@ -285,14 +288,14 @@ export function ConsoleApp() {
     try {
       if (window.personacast) await window.personacast.openExternal(obsUrl);
       else window.open(obsUrl, '_blank', 'noopener,noreferrer');
-    } catch (cause) { setActionError(String(cause)); }
+    } catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
   async function openDesktopStage() {
     try {
       await window.personacast?.openStageWindow?.();
     } catch (cause) {
-      setActionError(String(cause));
+      setActionError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -300,7 +303,7 @@ export function ConsoleApp() {
     try {
       await window.personacast?.openDesktopPetWindow?.();
     } catch (cause) {
-      setActionError(String(cause));
+      setActionError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -314,7 +317,7 @@ export function ConsoleApp() {
       await Promise.all([refreshProducts(), refreshStories()]);
       notify(`已载入 ${result.products_added} 件示例商品与 ${result.stories_added} 个互动剧本`);
     } catch (cause) {
-      setActionError(String(cause));
+      setActionError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setSeedBusy(false);
     }
@@ -322,7 +325,7 @@ export function ConsoleApp() {
 
   async function copyStage() {
     try { await navigator.clipboard.writeText(obsUrl); notify('已复制 OBS 地址'); }
-    catch (cause) { setActionError(String(cause)); }
+    catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
   return <div className="pc-console">
@@ -356,24 +359,25 @@ export function ConsoleApp() {
         <h1>{sections.find(([id]) => id === section)?.[1]}</h1>
         <div className="pc-session-controls">
           <div className="pc-mode-segmented" role="group" aria-label="直播模式">
-            {MODES.map((mode) => <button type="button" className={snapshot?.mode === mode ? 'is-active' : ''} aria-pressed={snapshot?.mode === mode} disabled={!snapshot || status !== 'open' || working} key={mode} onClick={() => void updateMode(mode)}>{modeNames[mode]}</button>)}
+            {MODES.map((mode) => <button type="button" className={snapshot?.mode === mode ? 'is-active' : ''} aria-pressed={snapshot?.mode === mode} aria-busy={working} disabled={!snapshot || status !== 'open' || working} key={mode} onClick={() => void updateMode(mode)}>{modeNames[mode]}</button>)}
           </div>
           <button
             className={active ? 'pc-stop' : 'pc-go-live'}
             type="button"
+            aria-busy={working}
             disabled={working || (!active && (!compatible || status !== 'open'))}
             onClick={() => void toggleSession()}
           >
             <span aria-hidden="true" />{active ? '结束直播' : '开始直播'}
           </button>
           {active && <span className="pc-live-timer" role="timer" aria-label={`直播时长 ${formatElapsedTime(elapsedSeconds)}`}>{formatElapsedTime(elapsedSeconds)}</span>}
-          <button type="button" className="pc-danger pc-topbar-interrupt" disabled={!active || working} onClick={() => void emergencyInterrupt()}>急停打断 <kbd>⌘⇧X</kbd></button>
+          <button type="button" className="pc-danger pc-topbar-interrupt" aria-busy={working} title={active ? '立即打断当前播报' : '直播开始后可使用急停打断'} disabled={!active || working} onClick={() => void emergencyInterrupt()}>急停打断 <kbd>⌘⇧X</kbd></button>
         </div>
       </header>
       <div className="pc-content">
         {health && !compatible && <p className="pc-error" role="alert">服务协议 {health.contract_version} 与本控制台不兼容，开播已停用。</p>}
         {healthError && <p className="pc-error" role="alert">健康检查失败 · {healthError} <button type="button" onClick={() => void refreshHealth()}>重新检查</button></p>}
-        {actionError && <div className="pc-error pc-heading" role="alert"><span>{actionError}</span><button type="button" onClick={() => setActionError('')}>关闭</button></div>}
+        {actionError && <div className="pc-error pc-action-error" role="alert"><span>{actionError}</span>{/(缺少配置|CONFIG_INCOMPLETE)/.test(actionError) && <button type="button" onClick={() => { setActionError(''); setSection('config'); }}>前往设置</button>}<button type="button" onClick={() => setActionError('')}>关闭</button></div>}
         <div className="pc-section-stack" hidden={section !== 'overview'}>
           <section className="pc-readiness-bar" aria-label="开播准备与延迟遥测">
             <div className="pc-readiness-status">
@@ -387,7 +391,7 @@ export function ConsoleApp() {
               <div><span>老粉记忆</span><strong>{audit?.metrics.viewer_count ?? '—'}</strong></div>
             </div>
             <div className="pc-readiness-actions">
-              <button type="button" disabled={seedBusy} onClick={() => void seedExamples()}>{seedBusy ? '正在载入示例…' : '一键载入示例商品与互动剧本'}</button>
+              <button type="button" aria-busy={seedBusy} disabled={seedBusy} onClick={() => void seedExamples()}>{seedBusy ? '正在载入示例…' : '一键载入示例商品与互动剧本'}</button>
               {window.personacast?.openStageWindow && <button type="button" onClick={() => void openDesktopStage()}>弹出桌面舞台窗口</button>}
               {window.personacast?.openDesktopPetWindow && <button type="button" onClick={() => void openDesktopPet()}>透明桌面挂件</button>}
             </div>
@@ -458,8 +462,8 @@ export function ConsoleApp() {
               <span className="pc-chat-mode">{modeNames[currentMode]}</span>
               <span className="pc-chat-memory">已记住 {Math.floor((history?.messages.length ?? 0) / 2)} / {history?.max_turns ?? 0} 轮</span>
               <div className="pc-chat-history-actions">
-                <button type="button" disabled={status !== 'open' || historyBusy} onClick={() => void refreshHistory(snapshot?.mode)}>{historyBusy ? '读取中…' : '刷新'}</button>
-                <button type="button" disabled={status !== 'open' || historyBusy} onClick={() => void clearHistory()}>清空上下文</button>
+                <button type="button" aria-busy={historyBusy} disabled={status !== 'open' || historyBusy} onClick={() => void refreshHistory(snapshot?.mode)}>{historyBusy ? '读取中…' : '刷新'}</button>
+                <button type="button" aria-busy={historyBusy} disabled={status !== 'open' || historyBusy} onClick={() => void clearHistory()}>清空上下文</button>
               </div>
             </div>
             {historyError && <p className="pc-error" role="alert">{historyError}</p>}
@@ -477,7 +481,7 @@ export function ConsoleApp() {
             <form className="pc-chat-composer" onSubmit={(event) => void submitChat(event)}>
               <input value={chatText} onChange={(event) => setChatText(event.target.value)} disabled={!active || chatBusy} placeholder="开播后直接和数字人聊天、测试多轮记忆或商品问答…" aria-label="发送给数字人的消息" />
               <label className="pc-chat-interrupt"><input type="checkbox" checked={chatInterrupt} onChange={(event) => setChatInterrupt(event.target.checked)} />打断当前播报</label>
-              <button className="pc-primary" type="submit" disabled={!active || chatBusy || !chatText.trim()}>{chatBusy ? '发送中…' : '发送对话'}</button>
+              <button className="pc-primary" type="submit" aria-busy={chatBusy} title={active ? '向数字人发送测试对话' : '请先点击右上角「开始直播」'} disabled={!active || chatBusy || !chatText.trim()}>{chatBusy ? '发送中…' : '发送对话'}</button>
             </form>
             {chatError && <p className="pc-error" role="alert">{chatError}</p>}
           </section>

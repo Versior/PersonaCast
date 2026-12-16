@@ -25,7 +25,7 @@ export function HardwarePanel({ hardware, telemetry, loading, error, refresh }: 
 
   useEffect(() => {
     if (window.personacast) {
-      void window.personacast.getSidecarInfo().then(({ models_dir }) => setModelsPath(models_dir)).catch((cause: unknown) => setFolderError(String(cause)));
+      void window.personacast.getSidecarInfo().then(({ models_dir }) => setModelsPath(models_dir)).catch((cause: unknown) => setFolderError(cause instanceof Error ? cause.message : String(cause)));
     } else if (hardware?.platform === 'windows') {
       setModelsPath('%APPDATA%\\PersonaCast\\models');
     } else if (hardware?.platform === 'macos') {
@@ -40,13 +40,13 @@ export function HardwarePanel({ hardware, telemetry, loading, error, refresh }: 
       if (folder === 'models') await window.personacast.openModelsFolder();
       else await window.personacast.openLogsFolder();
     } catch (cause) {
-      setFolderError(String(cause));
+      setFolderError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
   return (
     <section className="pc-panel">
-      <div className="pc-heading"><h2>系统</h2><button type="button" disabled={loading} onClick={() => void refresh()}>{loading ? '探测中…' : '重新探测'}</button></div>
+      <div className="pc-heading"><h2>系统</h2><button type="button" aria-busy={loading} disabled={loading} onClick={() => void refresh()}>{loading ? '探测中…' : '重新探测'}</button></div>
       {error && <p className="pc-error" role="alert">{error}</p>}
       {hardware && <>
         <dl className="pc-facts">
@@ -89,7 +89,7 @@ export function HardwarePanel({ hardware, telemetry, loading, error, refresh }: 
             onClick={() => {
               void navigator.clipboard.writeText(modelsPath)
                 .then(() => setPathCopied(true))
-                .catch((cause: unknown) => setFolderError(String(cause)));
+                .catch((cause: unknown) => setFolderError(cause instanceof Error ? cause.message : String(cause)));
             }}
           >
             {pathCopied ? '已复制' : '复制权重目录路径'}

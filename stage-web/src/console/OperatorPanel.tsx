@@ -192,7 +192,7 @@ export function OperatorPanel({
         ui: phrase.ui ?? 'none',
         interrupt: false,
       }).then(() => onChangedRef.current()).catch((cause: unknown) => {
-        setError(String(cause));
+        setError(cause instanceof Error ? cause.message : String(cause));
       }).finally(() => {
         autoRequestInFlightRef.current = false;
       });
@@ -229,7 +229,7 @@ export function OperatorPanel({
     try {
       await run();
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -270,7 +270,7 @@ export function OperatorPanel({
     try {
       localStorage.setItem(CUSTOM_PHRASES_KEY, JSON.stringify(next));
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
       return;
     }
     setCustomPhrases(next);
@@ -284,7 +284,7 @@ export function OperatorPanel({
       localStorage.setItem(CUSTOM_PHRASES_KEY, JSON.stringify(next));
       setCustomPhrases(next);
     } catch (cause) {
-      setError(String(cause));
+      setError(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
@@ -396,7 +396,7 @@ export function OperatorPanel({
         setMic(false);
         setError('麦克风连接已中断，采集已停止。');
         void api.operatorTakeover({ action: 'mic_stop' }).catch((cause: unknown) => {
-          setError(String(cause));
+          setError(cause instanceof Error ? cause.message : String(cause));
         });
       };
 
@@ -467,7 +467,7 @@ export function OperatorPanel({
           stream?.getTracks().forEach((track) => track.stop());
           setMeterLevel(0);
           setMeterPeak(0);
-          void context.close().catch((cause: unknown) => setError(String(cause)));
+          void context.close().catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
         },
       };
       animationFrame = requestAnimationFrame(updateMeter);
@@ -500,6 +500,7 @@ export function OperatorPanel({
           {takeoverLabel}
         </span>
       </div>
+      {!sessionActive && <p className="pc-session-hint" role="status">当前尚未开播，点击右上角「开始直播」后即可启用快捷话术、定时暖场、代说与麦克风接管。</p>}
       <form onSubmit={speak} className="pc-form">
         <label>
           代说文本
@@ -545,11 +546,13 @@ export function OperatorPanel({
             {QUICK_PHRASES.map((phrase) => <button
               type="button"
               key={phrase.id}
+              aria-busy={busy}
+              title={!sessionActive ? '请先点击右上角「开始直播」' : undefined}
               disabled={busy || !sessionActive || takeover.action === 'mic'}
               onClick={() => speakPhrase(phrase)}
             >{phrase.label}</button>)}
             {customPhrases.map((phrase, index) => <div className="pc-custom-phrase" key={phrase.id}>
-              <button type="button" disabled={busy || !sessionActive || takeover.action === 'mic'} onClick={() => speakPhrase(phrase)}>{phrase.label}</button>
+              <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={busy || !sessionActive || takeover.action === 'mic'} onClick={() => speakPhrase(phrase)}>{phrase.label}</button>
               <button type="button" aria-label={`删除快捷话术：${phrase.label}`} disabled={busy} onClick={() => removeCustomPhrase(index)}>删除</button>
             </div>)}
           </div>
@@ -585,7 +588,7 @@ export function OperatorPanel({
                 {[15, 30, 45, 60, 120, 180, 300].map((seconds) => <option key={seconds} value={seconds}>{seconds} 秒</option>)}
               </select>
             </label>
-            <button type="button" className={autoEnabled ? 'pc-danger' : 'pc-primary'} disabled={!autoEnabled && (!sessionActive || mic || takeover.action === 'mic' || selectedPhrases.length === 0)} onClick={() => { setCountdown(null); setAutoEnabled((enabled) => !enabled); }}>
+            <button type="button" className={autoEnabled ? 'pc-danger' : 'pc-primary'} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={!autoEnabled && (!sessionActive || mic || takeover.action === 'mic' || selectedPhrases.length === 0)} onClick={() => { setCountdown(null); setAutoEnabled((enabled) => !enabled); }}>
               {autoEnabled ? '停止暖场' : '开启定时暖场'}
             </button>
           </div>
@@ -595,24 +598,26 @@ export function OperatorPanel({
           <div><i style={{ width: `${meterLevel * 100}%` }} /><em style={{ left: `${meterPeak * 100}%` }} /></div>
         </div>
         <div className="pc-actions">
-          <button className="pc-primary" type="submit" disabled={busy || !sessionActive || takeover.action === 'mic'}>
+          <button className="pc-primary" type="submit" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={busy || !sessionActive || takeover.action === 'mic'}>
             代说
           </button>
           {takeover.action === 'mic' || mic ? (
-            <button type="button" disabled={busy} onClick={() => void action(() => stopMic('mic_stop'))}>
+            <button type="button" aria-busy={busy} disabled={busy} onClick={() => void action(() => stopMic('mic_stop'))}>
               停麦
             </button>
           ) : (
-            <button type="button" disabled={busy || !sessionActive || !connected} onClick={() => void action(startMic)}>
+            <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : !connected ? '本地服务连接后可接管麦克风' : undefined} disabled={busy || !sessionActive || !connected} onClick={() => void action(startMic)}>
               开麦
             </button>
           )}
-          <button type="button" disabled={busy || !takeover.active} onClick={() => void action(() => stopMic('release'))}>
+          <button type="button" aria-busy={busy} disabled={busy || !takeover.active} onClick={() => void action(() => stopMic('release'))}>
             释放接管
           </button>
           <button
             type="button"
             className="pc-danger"
+            aria-busy={busy}
+            title={!sessionActive ? '请先点击右上角「开始直播」' : undefined}
             disabled={busy || !sessionActive}
             onClick={() => void action(interrupt)}
           >

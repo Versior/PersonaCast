@@ -1122,9 +1122,12 @@ class AppRuntime:
 
     async def vote_story(self, request: StoryVoteRequest, story_id: str | None = None) -> dict[str, Any]:
         await self.initialize()
-        director = self.directors["STORY"]
-        result = await director.accept_vote(request, story_id=story_id)
-        return result
+        from backend.directors.story import StoryDirector
+
+        director = self.directors.get("STORY")
+        if not isinstance(director, StoryDirector):
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        return await director.accept_vote(request, story_id=story_id)
 
     async def inject_danmaku(self, payload: DanmakuInjectRequest) -> dict[str, Any]:
         await self.initialize()
@@ -1340,8 +1343,17 @@ class AppRuntime:
 
     async def snapshot(self) -> dict[str, Any]:
         await self.initialize()
-        active_product = self.current_director.active_product if self.current_director is not None else None
-        story_state = self.directors["STORY"].story_state
+        from backend.directors.story import StoryDirector
+
+        active_product = (
+            self.current_director.active_product
+            if self.mode == "ECOMMERCE" and self.current_director is not None
+            else None
+        )
+        story_director = self.directors.get("STORY")
+        story_state = (
+            story_director.story_state if isinstance(story_director, StoryDirector) else None
+        )
         payload = {
             "session_active": self.session_active,
             "mode": self.mode,
