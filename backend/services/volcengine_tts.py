@@ -783,8 +783,9 @@ class VolcengineTTS:
             "X-Api-Resource-Id": settings["resource_id"],
             "X-Api-Connect-Id": str(uuid.uuid4()),
         }
-        connection_task = asyncio.create_task(
-            connect(
+
+        async def _open_websocket() -> ClientConnection:
+            return await connect(
                 self._websocket_url,
                 additional_headers=headers,
                 open_timeout=10,
@@ -793,7 +794,8 @@ class VolcengineTTS:
                 close_timeout=0.25,
                 max_size=None,
             )
-        )
+
+        connection_task = asyncio.create_task(_open_websocket())
         cancel_task = asyncio.create_task(cancel_event.wait())
         done, _ = await asyncio.wait(
             (connection_task, cancel_task), return_when=asyncio.FIRST_COMPLETED

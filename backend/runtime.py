@@ -1053,6 +1053,7 @@ class AppRuntime:
                 error=None,
             )
         except Exception as error:
+            LOGGER.warning("Config TTS test failed (%s)", type(error).__name__)
             return self._failed_tts_test(_format_config_test_error("TTS", error))
         finally:
             await client.close()
