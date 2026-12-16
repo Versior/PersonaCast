@@ -187,7 +187,12 @@ class DanmakuHub:
                 self._enqueue_locked(event, priority_num)
             self._condition.notify()
         await self._broadcast(event)
-        if priority_name == "P0" and queued and (self.stage_hub is not None or self.interrupt_callback is not None):
+        if (
+            priority_name == "P0"
+            and event_type in {"chat", "order", "gift", "superchat"}
+            and queued
+            and (self.stage_hub is not None or self.interrupt_callback is not None)
+        ):
             try:
                 if self.interrupt_callback is not None:
                     result = self.interrupt_callback(reason="danmaku_p0")

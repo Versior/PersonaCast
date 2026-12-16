@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '@/lib/api';
+import { applyAudioContextSink } from '@/lib/audioSink';
 import { pcm16leBase64ToFloat32 } from '@/lib/base64';
 import type { Config, ConfigPatch, ConfigTestData } from '@/types/contract';
 
@@ -37,6 +38,20 @@ const PERSONA_PRESETS = [
   },
 ] as const;
 
+function isVirtualAudioDevice(label: string): boolean {
+  return /blackhole|vb-cable|cable\s*(input|output)|virtual|loopback|voicemeeter/i.test(label);
+}
+
+function formatDeviceLabel(
+  device: MediaDeviceInfo,
+  fallbackPrefix: string,
+  index: number,
+): string {
+  const label = device.label.trim()
+    || `${fallbackPrefix} ${index + 1} (${device.deviceId.slice(0, 8)})`;
+  return isVirtualAudioDevice(label) ? `${label} [虚拟声卡]` : label;
+}
+
 function configTestStatus(tested: boolean, ok: boolean, error: string | null) {
   if (ok) return { label: '连通', tone: 'is-ok' };
   if (tested || error) return { label: '失败', tone: 'is-error' };
@@ -57,11 +72,25 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
   const [testResult, setTestResult] = useState<ConfigTestData | null>(null);
   const [testError, setTestError] = useState('');
   const [playbackStatus, setPlaybackStatus] = useState('');
+  const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(false);
+  const [deviceMessage, setDeviceMessage] = useState('');
+  const [selectedInputDevice, setSelectedInputDevice] = useState('default');
+  const [selectedOutputDevice, setSelectedOutputDevice] = useState('default');
   const voiceInput = useRef<HTMLInputElement>(null);
   const personaForm = useRef<HTMLFormElement>(null);
   const audioContext = useRef<AudioContext | null>(null);
   const audioSource = useRef<AudioBufferSourceNode | null>(null);
   const mounted = useRef(true);
+  const deviceRequest = useRef(0);
+
+  useEffect(() => {
+    const inputDevice = config?.audio.input_device;
+    const outputDevice = config?.audio.output_device;
+    if (inputDevice !== undefined) setSelectedInputDevice(inputDevice || 'default');
+    if (outputDevice !== undefined) setSelectedOutputDevice(outputDevice || 'default');
+  }, [config?.audio.input_device, config?.audio.output_device]);
 
   useEffect(() => {
     let current = true;
@@ -77,6 +106,7 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      deviceRequest.current += 1;
       const source = audioSource.current;
       audioSource.current = null;
       if (source) {
@@ -94,6 +124,83 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
     };
   }, []);
 
+  async function refreshAudioDevices(requestLabels: boolean, reportStatus: boolean) {
+    const requestId = deviceRequest.current + 1;
+    deviceRequest.current = requestId;
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.enumerateDevices) {
+      if (reportStatus && mounted.current) setDeviceMessage('当前环境不支持枚举音频设备。');
+      return;
+    }
+
+    if (reportStatus) setDevicesLoading(true);
+    try {
+      let devices = await mediaDevices.enumerateDevices();
+      const labelsUnavailable = devices.some(
+        (device) =>
+          (device.kind === 'audioinput' || device.kind === 'audiooutput') &&
+          device.label.trim() === '',
+      );
+      let permissionDenied = false;
+      if (requestLabels && labelsUnavailable && mediaDevices.getUserMedia) {
+        let stream: MediaStream | null = null;
+        try {
+          stream = await mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch {
+          permissionDenied = true;
+        } finally {
+          stream?.getTracks().forEach((track) => track.stop());
+        }
+        devices = await mediaDevices.enumerateDevices();
+      }
+
+      const uniqueDevices = (kind: MediaDeviceKind) => {
+        const seen = new Set<string>();
+        return devices.filter((device) => {
+          if (
+            device.kind !== kind ||
+            device.deviceId === '' ||
+            device.deviceId === 'default' ||
+            seen.has(device.deviceId)
+          ) return false;
+          seen.add(device.deviceId);
+          return true;
+        });
+      };
+      const inputs = uniqueDevices('audioinput');
+      const outputs = uniqueDevices('audiooutput');
+      if (!mounted.current || deviceRequest.current !== requestId) return;
+      setInputDevices(inputs);
+      setOutputDevices(outputs);
+      if (reportStatus) {
+        if (permissionDenied) {
+          setDeviceMessage('麦克风权限未授予，设备名称可能不完整。');
+        } else if (requestLabels && labelsUnavailable && !mediaDevices.getUserMedia) {
+          setDeviceMessage('当前环境不能请求麦克风权限，设备名称可能不完整。');
+        } else {
+          const virtualCount = [...inputs, ...outputs].filter((device) =>
+            isVirtualAudioDevice(device.label),
+          ).length;
+          setDeviceMessage(
+            `已检测 ${inputs.length} 个输入设备、${outputs.length} 个输出设备，发现 ${virtualCount} 个虚拟声卡。`,
+          );
+        }
+      }
+    } catch (cause) {
+      if (mounted.current && deviceRequest.current === requestId && reportStatus) {
+        setDeviceMessage(cause instanceof Error ? cause.message : '音频设备枚举失败。');
+      }
+    } finally {
+      if (mounted.current && deviceRequest.current === requestId && reportStatus) {
+        setDevicesLoading(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    void refreshAudioDevices(false, false);
+  }, []);
+
   function getAudioContext() {
     if (typeof AudioContext === 'undefined') {
       throw new Error('当前环境不支持 Web Audio，无法试听 TTS 样音。');
@@ -108,6 +215,10 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
     const samples = pcm16leBase64ToFloat32(pcmBase64);
     if (samples.length === 0) throw new Error('TTS 返回的试听音频为空。');
     const context = getAudioContext();
+    const sinkWarning = await applyAudioContextSink(
+      context,
+      selectedOutputDevice || config?.audio.output_device,
+    );
     if (context.state === 'suspended') await context.resume();
     if (!mounted.current) return;
 
@@ -131,11 +242,17 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
     source.onended = () => {
       if (audioSource.current === source) {
         audioSource.current = null;
-        if (mounted.current) setPlaybackStatus('试听播放完成');
+        if (mounted.current) {
+          setPlaybackStatus(sinkWarning ? `${sinkWarning} 试听播放完成。` : '试听播放完成');
+        }
       }
       source.disconnect();
     };
-    if (mounted.current) setPlaybackStatus('正在播放试听音频…');
+    if (mounted.current) {
+      setPlaybackStatus(
+        sinkWarning ? `${sinkWarning} 正在通过系统默认输出试听…` : '正在播放试听音频…',
+      );
+    }
     source.start();
   }
 
@@ -300,8 +417,29 @@ export function ConfigPanel({ onSaved }: ConfigPanelProps) {
         <fieldset disabled={busy}>
           <legend>音频</legend>
           <div className="pc-fields">
-            <label>输入设备 ID<input name="input_device" required maxLength={200} defaultValue={audio.input_device} /></label>
-            <label>输出设备 ID<input name="output_device" required maxLength={200} defaultValue={audio.output_device} /></label>
+            <label>输入设备
+              <select name="input_device" value={selectedInputDevice} onChange={(event) => setSelectedInputDevice(event.target.value)}>
+                <option value="default">系统默认设备 (default)</option>
+                {inputDevices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{formatDeviceLabel(device, '输入设备', index)}</option>)}
+                {selectedInputDevice !== 'default' && !inputDevices.some((device) => device.deviceId === selectedInputDevice) && <option value={selectedInputDevice}>{`已保存设备 (${selectedInputDevice})`}</option>}
+              </select>
+            </label>
+            <label>输出设备
+              <select name="output_device" value={selectedOutputDevice} onChange={(event) => setSelectedOutputDevice(event.target.value)}>
+                <option value="default">系统默认设备 (default)</option>
+                {outputDevices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{formatDeviceLabel(device, '输出设备', index)}</option>)}
+                {selectedOutputDevice !== 'default' && !outputDevices.some((device) => device.deviceId === selectedOutputDevice) && <option value={selectedOutputDevice}>{`已保存设备 (${selectedOutputDevice})`}</option>}
+              </select>
+            </label>
+          </div>
+          <p className="pc-audio-tip">配合直播伴侣防回声：将输出设备选为 BlackHole (Mac) 或 VB-Cable (Win)，再在直播伴侣里采集该虚拟声卡。</p>
+          <div className="pc-audio-toolbar">
+            <button type="button" disabled={devicesLoading} aria-busy={devicesLoading} onClick={() => void refreshAudioDevices(true, true)}>
+              {devicesLoading ? '正在刷新音频设备…' : '刷新音频设备（含虚拟声卡）'}
+            </button>
+            {deviceMessage && <span role="status">{deviceMessage}</span>}
+          </div>
+          <div className="pc-fields">
             <label>监听增益（dB）<input name="monitor_gain_db" type="number" min={-60} max={12} step={0.1} required defaultValue={audio.monitor_gain_db} /></label>
             <label>BGM 增益（dB）<input name="bgm_gain_db" type="number" min={-60} max={0} step={0.1} required defaultValue={audio.bgm_gain_db} /></label>
           </div>

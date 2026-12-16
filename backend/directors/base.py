@@ -90,6 +90,7 @@ class BaseDirector(ABC):
         ui: UI = "none",
         ui_data: Mapping[str, Any] | None = None,
         speaker: Speaker = "avatar",
+        preempt: bool = True,
     ) -> None:
         pipeline = self.runtime.audio_pipeline
         if pipeline is not None:
@@ -101,6 +102,7 @@ class BaseDirector(ABC):
                 ui=ui,
                 ui_data=ui_data,
                 speaker=speaker,
+                preempt=preempt,
             )
 
     async def speak_llm(
@@ -110,6 +112,7 @@ class BaseDirector(ABC):
         system_prompt: str,
         images: list[Mapping[str, str]] | None = None,
         audio: Mapping[str, str] | None = None,
+        preempt: bool = True,
     ) -> str:
         pipeline = self.runtime.audio_pipeline
         if pipeline is None:
@@ -120,6 +123,7 @@ class BaseDirector(ABC):
             images=images,
             audio=audio,
             history=self.runtime.get_conversation_history(self.mode),
+            preempt=preempt,
         )
         if spoken_text:
             self.runtime.record_conversation_turn(self.mode, user_text, spoken_text)

@@ -15,6 +15,8 @@ const repositoryRoot = path.resolve(path.dirname(scriptPath), "..", "..");
 const outputDirectory = path.join(repositoryRoot, "desktop", "build");
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const ICO_SIZES = [256, 48, 32, 16];
+const MACOS_HIG_CONTENT_SCALE = 824 / 1024;
+const WINDOWS_ICO_CONTENT_SCALE = 0.92;
 
 const crcTable = new Uint32Array(256);
 for (let index = 0; index < crcTable.length; index += 1) {
@@ -100,29 +102,71 @@ function composite(base, color, alpha) {
   };
 }
 
-function renderSupersampled(size) {
+function renderSupersampled(size, options = {}) {
+  const {
+    contentScale = MACOS_HIG_CONTENT_SCALE,
+    dropShadow = true,
+  } = options;
   const supersample = 2;
   const highSize = size * supersample;
   const high = Buffer.alloc(highSize * highSize * 4);
+  const feather = 1.2 / (highSize * contentScale);
+  const shadowBlur = 0.068;
+  const shadowColor = [4, 8, 18];
 
   for (let yIndex = 0; yIndex < highSize; yIndex += 1) {
     const y = (yIndex + 0.5) / highSize;
     for (let xIndex = 0; xIndex < highSize; xIndex += 1) {
       const x = (xIndex + 0.5) / highSize;
       const offset = (yIndex * highSize + xIndex) * 4;
-      const silhouetteSdf = roundedRectSdf(x, y, 0.025, 0.025, 0.975, 0.975, 0.215);
-      if (silhouetteSdf > 0) {
+      const u = (x - 0.5) / contentScale + 0.5;
+      const v = (y - 0.5) / contentScale + 0.5;
+      const silhouetteSdf = roundedRectSdf(
+        u,
+        v,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.225,
+      );
+      const bodyAlpha = clamp(0.5 - silhouetteSdf / feather);
+      let shadowAlpha = 0;
+
+      if (dropShadow) {
+        const shadowSdf = roundedRectSdf(
+          u,
+          v - 0.014,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          0.225,
+        );
+        const falloff = clamp(1 - Math.max(shadowSdf, 0) / shadowBlur);
+        shadowAlpha =
+          0.28 * falloff * falloff * (3 - 2 * falloff);
+      }
+
+      if (bodyAlpha <= 0 && shadowAlpha <= 0) {
+        continue;
+      }
+      if (bodyAlpha <= 0) {
+        high[offset] = shadowColor[0];
+        high[offset + 1] = shadowColor[1];
+        high[offset + 2] = shadowColor[2];
+        high[offset + 3] = Math.round(clamp(shadowAlpha) * 255);
         continue;
       }
 
-      const diagonal = clamp((x + y - 0.1) / 1.15);
+      const diagonal = clamp((u + v - 0.1) / 1.15);
       let color = {
         r: mix(9, 31, diagonal),
         g: mix(14, 38, diagonal),
         b: mix(27, 82, diagonal),
       };
 
-      const ambientDistance = Math.hypot(x - 0.52, y - 0.43);
+      const ambientDistance = Math.hypot(u - 0.52, v - 0.43);
       const ambient = clamp(1 - ambientDistance / 0.72);
       color = composite(color, [35, 61, 104], ambient * 0.24);
 
@@ -131,13 +175,13 @@ function renderSupersampled(size) {
         color = composite(color, [123, 164, 224], 0.28 * (1 - borderDistance / 0.008));
       }
 
-      const ringCenterX = 0.5;
-      const ringCenterY = 0.455;
+      const ringCenterU = 0.5;
+      const ringCenterV = 0.455;
       const ringRadius = 0.302;
       const ringHalfWidth = 0.0145;
-      const ringDistance = Math.hypot(x - ringCenterX, y - ringCenterY);
+      const ringDistance = Math.hypot(u - ringCenterU, v - ringCenterV);
       const ringOffset = Math.abs(ringDistance - ringRadius);
-      const angle = Math.atan2(y - ringCenterY, x - ringCenterX);
+      const angle = Math.atan2(v - ringCenterV, u - ringCenterU);
       const colorProgress = (Math.sin(angle - Math.PI / 3) + 1) / 2;
       const ringColor = [
         mix(74, 157, colorProgress),
@@ -163,9 +207,9 @@ function renderSupersampled(size) {
         }
       }
 
-      const headDistance = Math.hypot((x - 0.5) / 0.096, (y - 0.423) / 0.105);
+      const headDistance = Math.hypot((u - 0.5) / 0.096, (v - 0.423) / 0.105);
       if (headDistance <= 1) {
-        const headShade = clamp(1 - (y - 0.34) / 0.24);
+        const headShade = clamp(1 - (v - 0.34) / 0.24);
         color = composite(
           color,
           [mix(222, 255, headShade), mix(235, 255, headShade), 255],
@@ -173,11 +217,11 @@ function renderSupersampled(size) {
         );
       }
 
-      const torsoX = (x - 0.5) / 0.19;
-      const torsoY = (y - 0.72) / 0.18;
-      const torsoDistance = torsoX * torsoX + torsoY * torsoY;
-      if (torsoDistance <= 1 && y >= 0.515) {
-        const torsoShade = clamp(1 - (y - 0.52) / 0.36);
+      const torsoU = (u - 0.5) / 0.19;
+      const torsoV = (v - 0.72) / 0.18;
+      const torsoDistance = torsoU * torsoU + torsoV * torsoV;
+      if (torsoDistance <= 1 && v >= 0.515) {
+        const torsoShade = clamp(1 - (v - 0.52) / 0.36);
         color = composite(
           color,
           [mix(167, 246, torsoShade), mix(193, 251, torsoShade), 255],
@@ -185,10 +229,19 @@ function renderSupersampled(size) {
         );
       }
 
-      high[offset] = Math.round(color.r);
-      high[offset + 1] = Math.round(color.g);
-      high[offset + 2] = Math.round(color.b);
-      high[offset + 3] = 255;
+      const shadowWeight = shadowAlpha * (1 - bodyAlpha);
+      const outputAlpha = bodyAlpha + shadowWeight;
+      const outputRed =
+        (color.r * bodyAlpha + shadowColor[0] * shadowWeight) / outputAlpha;
+      const outputGreen =
+        (color.g * bodyAlpha + shadowColor[1] * shadowWeight) / outputAlpha;
+      const outputBlue =
+        (color.b * bodyAlpha + shadowColor[2] * shadowWeight) / outputAlpha;
+
+      high[offset] = Math.round(clamp(outputRed, 0, 255));
+      high[offset + 1] = Math.round(clamp(outputGreen, 0, 255));
+      high[offset + 2] = Math.round(clamp(outputBlue, 0, 255));
+      high[offset + 3] = Math.round(clamp(outputAlpha) * 255);
     }
   }
 
@@ -387,12 +440,19 @@ function generateDarwinIcns(masterPng1024) {
 function main() {
   mkdirSync(outputDirectory, { recursive: true });
 
-  const master1024 = renderSupersampled(1024);
-  const png1024 = encodePng(1024, 1024, master1024);
+  const macosMaster1024 = renderSupersampled(1024, {
+    contentScale: MACOS_HIG_CONTENT_SCALE,
+    dropShadow: true,
+  });
+  const windowsMaster1024 = renderSupersampled(1024, {
+    contentScale: WINDOWS_ICO_CONTENT_SCALE,
+    dropShadow: false,
+  });
+  const png1024 = encodePng(1024, 1024, macosMaster1024);
   const png512 = encodePng(
     512,
     512,
-    resizeRgba(master1024, 1024, 1024, 512, 512),
+    resizeRgba(macosMaster1024, 1024, 1024, 512, 512),
   );
 
   const iconPngPath = path.join(outputDirectory, "icon.png");
@@ -403,7 +463,7 @@ function main() {
     png: encodePng(
       size,
       size,
-      resizeRgba(master1024, 1024, 1024, size, size),
+      resizeRgba(windowsMaster1024, 1024, 1024, size, size),
     ),
   }));
   const iconIcoPath = path.join(outputDirectory, "icon.ico");

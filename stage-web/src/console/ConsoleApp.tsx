@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
+import { startMicCapture, type MicCaptureSession } from '@/lib/micCapture';
 import { MODES } from '@/types/contract';
-import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, PlatformLayout, Product, ServerMessage, SessionHistoryData, Story, StoryState, SubtitleDelta } from '@/types/contract';
-import { useStageSocket } from '@/hooks/useStageSocket';
+import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, PlatformLayout, Product, ServerMessage, SessionHistoryData, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
+import { useStageSocket, type StageSocketStatus } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
 import { HardwarePanel } from './HardwarePanel';
@@ -64,6 +65,11 @@ export function ConsoleApp() {
   const [chatInterrupt, setChatInterrupt] = useState(true);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState('');
+  const [previewMuted, setPreviewMuted] = useState(true);
+  const [voiceMicActive, setVoiceMicActive] = useState(false);
+  const [voiceMicBusy, setVoiceMicBusy] = useState(false);
+  const [voiceMicLevel, setVoiceMicLevel] = useState(0);
+  const [voiceMicMode, setVoiceMicMode] = useState<VoiceInputPcm['source'] | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [working, setWorking] = useState(false);
   const [seedBusy, setSeedBusy] = useState(false);
@@ -74,6 +80,11 @@ export function ConsoleApp() {
   const finalUtteranceRef = useRef<string | null>(null);
   const chatFeedRef = useRef<HTMLDivElement>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
+  const voiceMicSessionRef = useRef<MicCaptureSession | null>(null);
+  const voiceMicModeRef = useRef<VoiceInputPcm['source'] | null>(null);
+  const voiceMicMountedRef = useRef(true);
+  const activeRef = useRef(false);
+  const socketStatusRef = useRef<StageSocketStatus>('connecting');
 
   const handleSocketMessage = useCallback((message: ServerMessage) => {
     switch (message.type) {
@@ -152,12 +163,105 @@ export function ConsoleApp() {
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
   const active = snapshot?.session_active ?? health?.session_active ?? false;
+  activeRef.current = active;
+  socketStatusRef.current = status;
   const currentMode = snapshot?.mode ?? MODES[0];
   const compatible = health?.contract_version.split('.')[0] === String(CONTRACT_MAJOR);
   const llmReadiness = health ? health.llm_configured ? '就绪' : '未配置' : healthError ? '不可用' : '检测中';
   const ttsReadiness = health ? health.tts_connected ? '就绪' : '未连接' : healthError ? '不可用' : '检测中';
   const obsUrl = stageUrl({ transparent: true, layout: stageLayout, aiBadge: stageLayout === 'portrait' ? true : undefined });
   const currentProduct = products.find((product) => product.id === activeProductId) ?? (snapshot?.active_product?.id === activeProductId ? snapshot?.active_product : null);
+  const stopVoiceMic = useCallback(async (finish: boolean, notifyOperator: boolean) => {
+    const session = voiceMicSessionRef.current;
+    const source = voiceMicModeRef.current;
+    if (session === null && source === null) return;
+
+    voiceMicSessionRef.current = null;
+    voiceMicModeRef.current = null;
+    setVoiceMicActive(false);
+    setVoiceMicMode(null);
+    setVoiceMicLevel(0);
+    if (session !== null) {
+      if (finish) session.finish();
+      session.close();
+    }
+
+    if (notifyOperator && source === 'operator_mic' && activeRef.current) {
+      setVoiceMicBusy(true);
+      try {
+        await api.operatorTakeover({ action: 'mic_stop' });
+      } catch (cause) {
+        if (voiceMicMountedRef.current) {
+          setChatError(cause instanceof Error ? cause.message : String(cause));
+        }
+      } finally {
+        if (voiceMicMountedRef.current) setVoiceMicBusy(false);
+      }
+    }
+  }, []);
+
+  async function startVoiceMic() {
+    if (!active || status !== 'open' || voiceMicBusy || voiceMicActive) return;
+    setVoiceMicBusy(true);
+    setChatError('');
+    try {
+      const deviceId = await api
+        .getConfig()
+        .then(({ config }) => config.audio.input_device)
+        .catch(() => undefined);
+      const source: VoiceInputPcm['source'] =
+        snapshot?.mode === 'VOICE_CHAT' ? 'viewer_mic' : 'operator_mic';
+      const session = await startMicCapture({
+        deviceId,
+        source,
+        send,
+        beforeStart: source === 'operator_mic'
+          ? async () => {
+            await api.operatorTakeover({
+              action: 'mic_start',
+              interrupt: chatInterrupt,
+            });
+          }
+          : undefined,
+        onLevel: (level) => {
+          if (voiceMicMountedRef.current) setVoiceMicLevel(level);
+        },
+        onSendFailure: () => {
+          if (voiceMicMountedRef.current) {
+            setChatError('麦克风连接已中断，采集已停止。');
+          }
+          void stopVoiceMic(false, true);
+        },
+        onError: (message) => {
+          if (voiceMicMountedRef.current) setChatError(message);
+        },
+      });
+
+      if (
+        !voiceMicMountedRef.current ||
+        !activeRef.current ||
+        socketStatusRef.current !== 'open'
+      ) {
+        session.close();
+        if (source === 'operator_mic' && activeRef.current) {
+          await api.operatorTakeover({ action: 'mic_stop' });
+        }
+        return;
+      }
+
+      voiceMicSessionRef.current = session;
+      voiceMicModeRef.current = source;
+      setVoiceMicMode(source);
+      setVoiceMicActive(true);
+    } catch (cause) {
+      if (voiceMicMountedRef.current) {
+        setChatError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      if (voiceMicMountedRef.current) setVoiceMicBusy(false);
+    }
+  }
+
   const postPreviewLayout = useCallback(() => {
     const previewWindow = previewIframeRef.current?.contentWindow;
     if (!previewWindow) return;
@@ -171,13 +275,35 @@ export function ConsoleApp() {
     );
   }, [stageLayout]);
 
-  useEffect(() => {
+  const postPreviewMute = useCallback(() => {
+    const previewWindow = previewIframeRef.current?.contentWindow;
+    if (!previewWindow) return;
+    previewWindow.postMessage(
+      { type: 'personacast_preview_mute', muted: previewMuted },
+      window.location.origin,
+    );
+  }, [previewMuted]);
+
+  const postPreviewConfigUpdated = useCallback(() => {
+    const previewWindow = previewIframeRef.current?.contentWindow;
+    previewWindow?.postMessage(
+      { type: 'personacast_config_updated' },
+      window.location.origin,
+    );
+  }, []);
+
+  const syncPreview = useCallback(() => {
     postPreviewLayout();
-  }, [postPreviewLayout]);
+    postPreviewMute();
+  }, [postPreviewLayout, postPreviewMute]);
 
   useEffect(() => {
-    if (section === 'overview') postPreviewLayout();
-  }, [postPreviewLayout, section]);
+    syncPreview();
+  }, [previewMuted, stageLayout, syncPreview]);
+
+  useEffect(() => {
+    if (section === 'overview') syncPreview();
+  }, [section, syncPreview]);
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [section]);
@@ -195,11 +321,32 @@ export function ConsoleApp() {
       ) {
         return;
       }
-      postPreviewLayout();
+      syncPreview();
     };
     window.addEventListener('message', receivePreviewMounted);
     return () => window.removeEventListener('message', receivePreviewMounted);
-  }, [postPreviewLayout]);
+  }, [syncPreview]);
+
+  useEffect(() => {
+    voiceMicMountedRef.current = true;
+    return () => {
+      voiceMicMountedRef.current = false;
+      const session = voiceMicSessionRef.current;
+      const source = voiceMicModeRef.current;
+      voiceMicSessionRef.current = null;
+      voiceMicModeRef.current = null;
+      session?.close();
+      if (source === 'operator_mic' && activeRef.current) {
+        void api.operatorTakeover({ action: 'mic_stop' }).catch(() => undefined);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (voiceMicActive && (!active || status !== 'open')) {
+      void stopVoiceMic(active && status === 'open', true);
+    }
+  }, [active, status, stopVoiceMic, voiceMicActive]);
 
   useEffect(() => {
     if (!active) {
@@ -425,14 +572,22 @@ export function ConsoleApp() {
               >
                 <iframe
                   ref={previewIframeRef}
-                  title="静音舞台预览"
+                  title={previewMuted ? '静音舞台预览' : '舞台实时监听预览'}
                   src={stablePreviewUrl}
-                  onLoad={postPreviewLayout}
+                  onLoad={syncPreview}
                 />
               </div>
               <div className="pc-actions pc-obs-actions">
                 <button type="button" onClick={() => setPreviewVisible((visible) => !visible)}>
                   {previewVisible ? '隐藏预览' : '显示预览'}
+                </button>
+                <button
+                  type="button"
+                  className={!previewMuted ? 'pc-monitor-active' : undefined}
+                  aria-pressed={!previewMuted}
+                  onClick={() => setPreviewMuted((muted) => !muted)}
+                >
+                  {previewMuted ? '开启预览声音' : '静音预览'}
                 </button>
                 <button type="button" onClick={() => void copyStage()}>复制 OBS 地址</button>
                 <button type="button" onClick={() => void openStage()}>打开 OBS 舞台 ↗</button>
@@ -481,13 +636,46 @@ export function ConsoleApp() {
             <form className="pc-chat-composer" onSubmit={(event) => void submitChat(event)}>
               <input value={chatText} onChange={(event) => setChatText(event.target.value)} disabled={!active || chatBusy} placeholder="开播后直接和数字人聊天、测试多轮记忆或商品问答…" aria-label="发送给数字人的消息" />
               <label className="pc-chat-interrupt"><input type="checkbox" checked={chatInterrupt} onChange={(event) => setChatInterrupt(event.target.checked)} />打断当前播报</label>
+              <button
+                type="button"
+                className={`pc-voice-mic-btn${voiceMicActive ? ' is-recording' : ''}`}
+                aria-pressed={voiceMicActive}
+                aria-busy={voiceMicBusy}
+                title={!active
+                  ? '请先点击右上角「开始直播」'
+                  : status !== 'open'
+                    ? '等待本地服务连接'
+                    : voiceMicActive
+                      ? '点击结束语音对聊'
+                      : currentMode === 'VOICE_CHAT'
+                        ? '开启语音连麦（直接与数字人对话）'
+                        : '开启语音对聊（将通过麦克风接管与数字人互动）'}
+                disabled={voiceMicBusy || (!voiceMicActive && (!active || status !== 'open'))}
+                onClick={() => {
+                  if (voiceMicActive) void stopVoiceMic(true, true);
+                  else void startVoiceMic();
+                }}
+              >
+                {voiceMicActive ? '停止语音' : '语音对聊'}
+                {voiceMicActive && <span className="pc-mini-vu" aria-label={`麦克风电平 ${Math.round(voiceMicLevel * 100)}%`}>
+                  {[0.55, 0.8, 1, 0.7].map((factor, index) => <i
+                    key={index}
+                    style={{ height: `${Math.max(3, Math.min(14, voiceMicLevel * factor * 28))}px` }}
+                  />)}
+                </span>}
+              </button>
               <button className="pc-primary" type="submit" aria-busy={chatBusy} title={active ? '向数字人发送测试对话' : '请先点击右上角「开始直播」'} disabled={!active || chatBusy || !chatText.trim()}>{chatBusy ? '发送中…' : '发送对话'}</button>
             </form>
+            {voiceMicActive && <p className="pc-voice-hint" role="status">
+              {voiceMicMode === 'operator_mic'
+                ? `当前为「${modeNames[currentMode]}」模式，正在通过麦克风接管语音互动；切换「语音连麦」模式可免接管直接对聊。`
+                : '语音连麦收音中…'}
+            </p>}
             {chatError && <p className="pc-error" role="alert">{chatError}</p>}
           </section>
           <HardwarePanel hardware={hardware} telemetry={telemetry} loading={hardwareLoading} error={hardwareError} refresh={refreshHardware} />
         </div>
-        {section === 'config' && <ConfigPanel onSaved={() => void refreshHealth()} />}
+        {section === 'config' && <ConfigPanel onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
         {section === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}

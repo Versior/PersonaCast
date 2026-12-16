@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '@/lib/api';
-import { encodeBase64 } from '@/lib/base64';
+import { startMicCapture, type MicCaptureSession } from '@/lib/micCapture';
 import { EMOTIONS, MOTIONS, UIS } from '@/types/contract';
 import type {
   Emotion,
@@ -20,8 +20,6 @@ interface OperatorPanelProps {
   onChanged: () => void;
 }
 
-const OUTPUT_SAMPLE_RATE = 16_000;
-const PCM_CHUNK_SAMPLES = 640;
 interface QuickPhrase {
   id: string;
   label: string;
@@ -114,10 +112,12 @@ export function OperatorPanel({
   const [intervalSec, setIntervalSec] = useState(45);
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const recorder = useRef<{ close: () => void; finish: () => void } | null>(null);
+  const recorder = useRef<MicCaptureSession | null>(null);
+  const micStopInProgress = useRef(false);
   const countdownRef = useRef(0);
   const rotationIndexRef = useRef(0);
   const autoRequestInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
   const allPhrases: QuickPhrase[] = [...QUICK_PHRASES, ...customPhrases];
@@ -139,7 +139,13 @@ export function OperatorPanel({
     selectedPhrases,
   };
 
-  useEffect(() => () => recorder.current?.close(), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      recorder.current?.close();
+    };
+  }, []);
 
   useEffect(() => {
     const validIds = new Set([...QUICK_PHRASES, ...customPhrases].map((phrase) => phrase.id));
@@ -318,169 +324,53 @@ export function OperatorPanel({
   }
 
   async function stopMic(next: 'mic_stop' | 'release') {
-    recorder.current?.finish();
-    recorder.current?.close();
-    recorder.current = null;
-    setMic(false);
-    await operate({ action: next });
+    const session = recorder.current;
+    micStopInProgress.current = true;
+    try {
+      session?.finish();
+      session?.close();
+      recorder.current = null;
+      setMic(false);
+      await operate({ action: next });
+    } finally {
+      micStopInProgress.current = false;
+    }
   }
 
   async function startMic() {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('当前环境不能访问麦克风。');
-    }
-
-    const context = new AudioContext();
-    let stream: MediaStream | null = null;
-
-    try {
-      await context.resume();
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true },
-        video: false,
-      });
-
-      const source = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 1024;
-      source.connect(analyser);
-      const waveform = new Float32Array(analyser.fftSize);
-      let animationFrame = 0;
-      let smoothedLevel = 0;
-      let peakLevel = 0;
-      const updateMeter = () => {
-        analyser.getFloatTimeDomainData(waveform);
-        let squareSum = 0;
-        for (const sample of waveform) squareSum += sample * sample;
-        const rms = Math.sqrt(squareSum / waveform.length);
-        smoothedLevel += (rms - smoothedLevel) * 0.22;
-        const level = Math.min(1, smoothedLevel * 4);
-        peakLevel = Math.max(level, peakLevel * 0.985);
+    const deviceId = await api
+      .getConfig()
+      .then(({ config }) => config.audio.input_device)
+      .catch(() => undefined);
+    const session = await startMicCapture({
+      deviceId,
+      source: 'operator_mic',
+      send,
+      beforeStart: () => operate({ action: 'mic_start', interrupt: priority === 'P0' }),
+      onLevel: (level, peak) => {
+        if (!mountedRef.current) return;
         setMeterLevel(level);
-        setMeterPeak(peakLevel);
-        animationFrame = requestAnimationFrame(updateMeter);
-      };
-      const processor = context.createScriptProcessor(1024, 1, 1);
-      const silentOutput = context.createGain();
-      silentOutput.gain.value = 0;
-
-      const outputChunk = new Int16Array(PCM_CHUNK_SAMPLES);
-      const resampledSamples: number[] = [];
-      let outputOffset = 0;
-      let sourcePosition = 0;
-      let previousInput = new Float32Array(0);
-      let stopped = false;
-
-      const emit = (isSpeechEnd: boolean): boolean => {
-        const bytes = new Uint8Array(PCM_CHUNK_SAMPLES * 2);
-        const view = new DataView(bytes.buffer);
-        for (let index = 0; index < PCM_CHUNK_SAMPLES; index += 1) {
-          view.setInt16(index * 2, outputChunk[index], true);
-        }
-
-        const accepted = send('voice_input_pcm', {
-          pcm_b64: encodeBase64(bytes),
-          sample_rate: OUTPUT_SAMPLE_RATE,
-          is_speech_end: isSpeechEnd,
-          source: 'operator_mic',
-        });
-        outputOffset = 0;
-        outputChunk.fill(0);
-        return accepted;
-      };
-
-      const stopAfterSendFailure = () => {
-        stopped = true;
-        recorder.current?.close();
+        setMeterPeak(peak);
+      },
+      onSendFailure: () => {
         recorder.current = null;
-        setMic(false);
-        setError('麦克风连接已中断，采集已停止。');
-        void api.operatorTakeover({ action: 'mic_stop' }).catch((cause: unknown) => {
-          setError(cause instanceof Error ? cause.message : String(cause));
+        if (mountedRef.current) {
+          setMic(false);
+          setError('麦克风连接已中断，采集已停止。');
+        }
+        if (micStopInProgress.current) return;
+        void api.operatorTakeover({ action: 'mic_stop' }).then(() => {
+          if (mountedRef.current) onChangedRef.current();
+        }).catch((cause: unknown) => {
+          if (mountedRef.current) setError(cause instanceof Error ? cause.message : String(cause));
         });
-      };
-
-      const appendResampledAudio = (input: Float32Array) => {
-        const combined = new Float32Array(previousInput.length + input.length);
-        combined.set(previousInput);
-        combined.set(input, previousInput.length);
-
-        const sourceStep = context.sampleRate / OUTPUT_SAMPLE_RATE;
-        while (sourcePosition + 1 < combined.length) {
-          const lowerIndex = Math.floor(sourcePosition);
-          const fraction = sourcePosition - lowerIndex;
-          const lowerSample = combined[lowerIndex];
-          const upperSample = combined[lowerIndex + 1];
-          resampledSamples.push(lowerSample * (1 - fraction) + upperSample * fraction);
-          sourcePosition += sourceStep;
-        }
-
-        const consumedSamples = Math.floor(sourcePosition);
-        previousInput = combined.slice(consumedSamples);
-        sourcePosition -= consumedSamples;
-      };
-
-      const processAudio = (event: AudioProcessingEvent) => {
-        if (stopped) return;
-        appendResampledAudio(event.inputBuffer.getChannelData(0));
-
-        while (resampledSamples.length > 0) {
-          const sample = resampledSamples.shift();
-          if (sample === undefined) break;
-          outputChunk[outputOffset] = Math.round(
-            Math.max(-1, Math.min(sample, 1)) * (sample < 0 ? 32768 : 32767),
-          );
-          outputOffset += 1;
-
-          if (outputOffset === PCM_CHUNK_SAMPLES && !emit(false)) {
-            stopAfterSendFailure();
-            return;
-          }
-        }
-      };
-
-      source.connect(processor);
-      processor.connect(silentOutput);
-      silentOutput.connect(context.destination);
-
-      recorder.current = {
-        finish: () => {
-          if (stopped) return;
-          for (const sample of resampledSamples) {
-            if (outputOffset >= PCM_CHUNK_SAMPLES) break;
-            outputChunk[outputOffset] = Math.round(
-              Math.max(-1, Math.min(sample, 1)) * (sample < 0 ? 32768 : 32767),
-            );
-            outputOffset += 1;
-          }
-          outputChunk.fill(0, outputOffset);
-          if (!emit(true)) setError('麦克风结束标记未能发送。');
-          stopped = true;
-        },
-        close: () => {
-          processor.onaudioprocess = null;
-          source.disconnect();
-          cancelAnimationFrame(animationFrame);
-          analyser.disconnect();
-          processor.disconnect();
-          silentOutput.disconnect();
-          stream?.getTracks().forEach((track) => track.stop());
-          setMeterLevel(0);
-          setMeterPeak(0);
-          void context.close().catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
-        },
-      };
-      animationFrame = requestAnimationFrame(updateMeter);
-      await operate({ action: 'mic_start', interrupt: priority === 'P0' });
-      processor.onaudioprocess = processAudio;
-      setMic(true);
-    } catch (cause) {
-      recorder.current?.close();
-      recorder.current = null;
-      stream?.getTracks().forEach((track) => track.stop());
-      await context.close();
-      throw cause;
-    }
+      },
+      onError: (message) => {
+        if (mountedRef.current) setError(message);
+      },
+    });
+    recorder.current = session;
+    setMic(true);
   }
 
   const takeoverLabel = takeover.action === 'mic'
@@ -565,7 +455,7 @@ export function OperatorPanel({
             <label>动作<select value={newPhraseMotion} onChange={(event) => setNewPhraseMotion(event.target.value as Motion)}>
               {MOTIONS.map((item) => <option key={item} value={item}>{MOTION_LABELS[item]}</option>)}
             </select></label>
-            <button type="button" disabled={busy || !newPhraseLabel.trim() || !newPhraseText.trim() || customPhrases.length >= 30} onClick={addCustomPhrase}>添加</button>
+            <button type="button" title={!newPhraseLabel.trim() || !newPhraseText.trim() ? '请填写按钮标签与话术内容' : customPhrases.length >= 30 ? '最多可保存 30 条自定义快捷话术' : undefined} disabled={busy || !newPhraseLabel.trim() || !newPhraseText.trim() || customPhrases.length >= 30} onClick={addCustomPhrase}>添加</button>
           </div>
         </div>
         <section className="pc-auto-broadcast" aria-label="定时暖场自动轮播">
@@ -610,7 +500,7 @@ export function OperatorPanel({
               开麦
             </button>
           )}
-          <button type="button" aria-busy={busy} disabled={busy || !takeover.active} onClick={() => void action(() => stopMic('release'))}>
+          <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : '结束人工接管，恢复 AI 自主播报'} disabled={busy || !takeover.active} onClick={() => void action(() => stopMic('release'))}>
             释放接管
           </button>
           <button

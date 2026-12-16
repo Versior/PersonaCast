@@ -71,6 +71,7 @@ export function LiveStage() {
   const [votePrompt, setVotePrompt] = useState('');
   const [stories, setStories] = useState<Story[]>([]);
   const [config, setConfig] = useState<Config | null>(null);
+  const [previewMuted, setPreviewMuted] = useState<boolean>(() => preview);
   const [fps, setFps] = useState(0);
   const [audioError, setAudioError] = useState('');
   const [audioContextState, setAudioContextState] = useState<string>('uninitialized');
@@ -87,10 +88,32 @@ export function LiveStage() {
   });
   const snapshotRef = useRef<StateSnapshot | null>(null);
   const productRef = useRef<Product | null>(null);
-  const previewSilent = preview;
-  const audio = useAudioQueue({ muted: previewSilent });
+  const mountedRef = useRef(true);
+  const configRequestRef = useRef(0);
+  const audio = useAudioQueue({
+    muted: previewMuted,
+    sinkId: config?.audio.output_device,
+    gainDb: config?.audio.monitor_gain_db,
+  });
   const audioRef = useRef(audio);
   audioRef.current = audio;
+
+  const loadConfig = useCallback(async (): Promise<Config | null> => {
+    const requestId = configRequestRef.current + 1;
+    configRequestRef.current = requestId;
+    try {
+      const response = await api.getConfig();
+      if (mountedRef.current && configRequestRef.current === requestId) {
+        setConfig(response.config);
+      }
+      return response.config;
+    } catch (cause) {
+      if (mountedRef.current && configRequestRef.current === requestId) {
+        setAudioError(cause instanceof Error ? cause.message : '设置读取失败。');
+      }
+      return null;
+    }
+  }, []);
 
   const setMotionState = useCallback((nextEmotion: Emotion, nextMotion: Motion) => {
     setEmotion(nextEmotion);
@@ -291,6 +314,14 @@ export function LiveStage() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      configRequestRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     void api
       .getHealth()
@@ -322,6 +353,11 @@ export function LiveStage() {
   }, []);
 
   useEffect(() => {
+    if (health !== 'ready') return;
+    void loadConfig();
+  }, [health, loadConfig]);
+
+  useEffect(() => {
     setAudioContextState(audio.context_state);
   }, [audio.context_state]);
 
@@ -342,7 +378,22 @@ export function LiveStage() {
         motion?: unknown;
         layout?: unknown;
         ai_badge?: unknown;
+        muted?: unknown;
       };
+      if (data.type === 'personacast_preview_mute') {
+        if (typeof data.muted !== 'boolean') return;
+        setPreviewMuted(data.muted);
+        if (!data.muted) {
+          void audioRef.current.resumeAudio().catch((cause: unknown) => {
+            setAudioError(cause instanceof Error ? cause.message : '舞台音频恢复失败。');
+          });
+        }
+        return;
+      }
+      if (data.type === 'personacast_config_updated') {
+        void loadConfig();
+        return;
+      }
       if (data.type === 'personacast_preview_layout') {
         if (data.layout !== 'landscape' && data.layout !== 'portrait') return;
         const nextLayout = data.layout as PlatformLayout;
@@ -384,7 +435,7 @@ export function LiveStage() {
     };
     window.addEventListener('message', receiveMotion);
     return () => window.removeEventListener('message', receiveMotion);
-  }, [preview, setMotionState]);
+  }, [loadConfig, preview, setMotionState]);
 
   useEffect(() => {
     if (!preview || window.parent === window) return;
@@ -398,30 +449,20 @@ export function LiveStage() {
 
   useEffect(() => {
     if (!snapshot || snapshot.mode !== 'STORY' || !snapshot.story_state) {
-      if (snapshot && (snapshot.mode !== 'STORY' || !snapshot.story_state)) {
-        void audio.setBgm('', -12, config?.audio.bgm_gain_db ?? -12);
-        setVotePrompt('');
-      }
+      setVotePrompt('');
       return;
     }
     const { story_id, chapter_id } = snapshot.story_state;
     let active = true;
-    void Promise.all([api.getStories(), api.getConfig()])
-      .then(([storyResponse, configResponse]) => {
+    void api.getStories()
+      .then((storyResponse) => {
         if (!active) return;
         const current =
           storyResponse.stories.find((item) => item.id === story_id) ?? null;
         setStories(storyResponse.stories);
-        setConfig(configResponse.config);
         const chapter =
           current?.chapters.find((item) => item.chapter_id === chapter_id) ?? null;
         setVotePrompt(chapter?.vote.prompt ?? '');
-        const url = chapter?.bgm_url ? mediaUrl(chapter.bgm_url) : '';
-        void audio.setBgm(
-          url,
-          chapter?.bgm_ducking_db ?? -12,
-          configResponse.config.audio.bgm_gain_db,
-        );
       })
       .catch((error: unknown) => {
         if (active) {
@@ -437,7 +478,6 @@ export function LiveStage() {
     snapshot?.mode,
     snapshot?.story_state?.story_id,
     snapshot?.story_state?.chapter_id,
-    audio.setBgm,
   ]);
 
   const stageWidth = layout === 'portrait' ? 1080 : 1920;
@@ -452,6 +492,27 @@ export function LiveStage() {
           (chapter) => chapter.chapter_id === snapshot.story_state?.chapter_id,
         ) ?? null
     : null;
+
+  useEffect(() => {
+    if (snapshot?.mode !== 'STORY' || !snapshot.story_state) {
+      void audio.setBgm('', -12, config?.audio.bgm_gain_db ?? -12);
+      return;
+    }
+    void audio.setBgm(
+      activeChapter?.bgm_url ? mediaUrl(activeChapter.bgm_url) : '',
+      activeChapter?.bgm_ducking_db ?? -12,
+      config?.audio.bgm_gain_db ?? -12,
+    ).catch((cause: unknown) => {
+      setAudioError(cause instanceof Error ? cause.message : '故事背景音乐加载失败。');
+    });
+  }, [
+    activeChapter?.bgm_ducking_db,
+    activeChapter?.bgm_url,
+    audio.setBgm,
+    config?.audio.bgm_gain_db,
+    snapshot?.mode,
+    snapshot?.story_state,
+  ]);
 
   const vote = useCallback(
     (optionId: string) => {
@@ -529,12 +590,12 @@ export function LiveStage() {
             FPS · {snapshot?.mode ?? 'CONNECTING'}
           </div>
         )}
-        {audioError && !transparent && (
+        {(audioError || audio.sink_error) && !transparent && (
           <div className="stage-error" role="status">
-            {audioError}
+            {audioError || audio.sink_error}
           </div>
         )}
-        {audioContextState === 'suspended' && !preview && (
+        {audioContextState === 'suspended' && !previewMuted && (
           <button
             className="stage-enable-audio"
             type="button"

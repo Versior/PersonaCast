@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mediaUrl } from "@/lib/api";
+import { applyAudioContextSink, normalizeSinkId } from "@/lib/audioSink";
 import { decodePcm16LEBase64 } from "@/lib/base64";
 import {
   applyViseme,
@@ -38,12 +39,16 @@ export interface AudioQueueController {
     volumeDb?: number,
   ): Promise<void>;
   resumeAudio(): Promise<void>;
+  setSinkId(deviceId: string): Promise<void>;
   sample(now: number): AudioVisualSample;
   context_state: AudioContextState | "uninitialized";
+  sink_error: string | null;
 }
 
 export interface UseAudioQueueOptions {
   muted?: boolean;
+  sinkId?: string;
+  gainDb?: number;
 }
 
 const SILENT_VISEMES = createVisemeWeights();
@@ -73,6 +78,9 @@ function decibelsToGain(decibels: number): number {
   return 10 ** (decibels / 20);
 }
 
+const targetMasterGain = (isMuted: boolean, db: number) =>
+  isMuted ? 0 : decibelsToGain(db);
+
 function speakingAt(cues: VisualCue[], timeSeconds: number): boolean {
   return cues.some(
     (cue) => timeSeconds >= cue.startAt && timeSeconds < cue.endAt,
@@ -80,7 +88,7 @@ function speakingAt(cues: VisualCue[], timeSeconds: number): boolean {
 }
 
 export function useAudioQueue(
-  { muted = false }: UseAudioQueueOptions = {},
+  { muted = false, sinkId = "", gainDb = 0 }: UseAudioQueueOptions = {},
 ): AudioQueueController {
   const contextRef = useRef<AudioContext | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
@@ -91,6 +99,9 @@ export function useAudioQueue(
   const bgmDuckingDbRef = useRef(-12);
   const bgmVolumeDbRef = useRef(-12);
   const mutedRef = useRef(muted);
+  const sinkIdRef = useRef(sinkId);
+  const gainDbRef = useRef(gainDb);
+  const sinkRequestRef = useRef(0);
   const sourcesRef = useRef(new Set<AudioBufferSourceNode>());
   const cuesRef = useRef<VisualCue[]>([]);
   const timelineRef = useRef(new SpeechTimeline());
@@ -101,6 +112,40 @@ export function useAudioQueue(
   const [contextState, setContextState] = useState<
     AudioContextState | "uninitialized"
   >("uninitialized");
+  const [sinkError, setSinkError] = useState<string | null>(null);
+
+  const applySink = useCallback(
+    async (context: AudioContext, deviceId: string): Promise<void> => {
+      let requestId = sinkRequestRef.current + 1;
+      sinkRequestRef.current = requestId;
+      let targetDeviceId = deviceId;
+
+      while (contextRef.current === context && context.state !== "closed") {
+        const warning = await applyAudioContextSink(context, targetDeviceId);
+        if (sinkRequestRef.current === requestId) {
+          setSinkError(warning);
+          return;
+        }
+        requestId = sinkRequestRef.current;
+        targetDeviceId = sinkIdRef.current;
+      }
+    },
+    [],
+  );
+
+  const setSinkId = useCallback(
+    async (deviceId: string): Promise<void> => {
+      sinkIdRef.current = deviceId;
+      const context = contextRef.current;
+      if (context === null || context.state === "closed") {
+        sinkRequestRef.current += 1;
+        if (normalizeSinkId(deviceId) === "") setSinkError(null);
+        return;
+      }
+      await applySink(context, deviceId);
+    },
+    [applySink],
+  );
 
   const getContext = useCallback((): AudioContext => {
     const existing = contextRef.current;
@@ -115,7 +160,7 @@ export function useAudioQueue(
     analyser.fftSize = 512;
     analyser.smoothingTimeConstant = 0.35;
     const meterBuffer = new Float32Array(analyser.fftSize);
-    masterGain.gain.value = mutedRef.current ? 0 : 1;
+    masterGain.gain.value = targetMasterGain(mutedRef.current, gainDbRef.current);
     bgmGain.gain.value = 0;
     bgmGain.connect(masterGain);
     analyser.connect(masterGain);
@@ -130,8 +175,9 @@ export function useAudioQueue(
     analyserRef.current = analyser;
     meterBufferRef.current = meterBuffer;
     setContextState(context.state);
+    void applySink(context, sinkIdRef.current);
     return context;
-  }, []);
+  }, [applySink]);
 
   const clearAudioQueue = useCallback(() => {
     for (const source of sourcesRef.current) {
@@ -364,16 +410,21 @@ export function useAudioQueue(
 
   useEffect(() => {
     mutedRef.current = muted;
+    gainDbRef.current = gainDb;
     const context = contextRef.current;
     const masterGain = masterGainRef.current;
     if (context !== null && masterGain !== null) {
       masterGain.gain.setTargetAtTime(
-        muted ? 0 : 1,
+        targetMasterGain(muted, gainDb),
         context.currentTime,
         0.015,
       );
     }
-  }, [muted]);
+  }, [gainDb, muted]);
+
+  useEffect(() => {
+    void setSinkId(sinkId);
+  }, [setSinkId, sinkId]);
 
   useEffect(() => {
     return () => {
@@ -408,7 +459,9 @@ export function useAudioQueue(
     clearAudioQueue,
     setBgm,
     resumeAudio,
+    setSinkId,
     sample,
     context_state: contextState,
+    sink_error: sinkError,
   };
 }

@@ -28,6 +28,7 @@ class EcommerceDirector(BaseDirector):
         self._interrupted = False
         self._resume_bridge_pending = False
         self._danmaku_generation = 0
+        self._speech_lock = asyncio.Lock()
         self._recent_points: list[str] = []
         self._last_spotlight_id: str | None = None
 
@@ -62,36 +63,68 @@ class EcommerceDirector(BaseDirector):
     async def on_danmaku(self, event: Mapping[str, Any]) -> None:
         payload = dict(event)
         event_type = str(payload.get("event_type", "chat"))
-        if event_type == "like":
+        priority = str(payload.get("priority", "P1"))
+        if event_type not in {"chat", "order", "gift", "superchat"} or priority not in {"P0", "P1"}:
             return
         text = str(payload.get("text", "")).strip()
         if not text or not self.active:
             return
         self._danmaku_generation += 1
-        self._interrupted = True
+        is_p0 = priority == "P0"
+        if is_p0:
+            self._interrupted = True
+            if (
+                self.runtime.audio_pipeline is not None
+                and self.runtime.audio_pipeline.active_utterance_id is not None
+            ):
+                await self.runtime.audio_pipeline.interrupt(reason="danmaku_p0")
         try:
-            if event_type == "order":
-                if (
-                    payload.get("priority") == "P0" or self._idle_speaking
-                ) and self.runtime.audio_pipeline is not None:
-                    await self.runtime.audio_pipeline.interrupt(reason="danmaku_p0")
-                await self._thank_order(payload, text)
-                return
-            if (payload.get("priority") == "P0" or self._idle_speaking) and self.runtime.audio_pipeline is not None:
-                reason = "danmaku_p0" if payload.get("priority") == "P0" else "user_barge_in"
-                await self.runtime.audio_pipeline.interrupt(reason=reason)
-            prompt = self._grounded_question_prompt(text, str(payload.get("user", "")))
-            if self.runtime.is_llm_configured() and self.runtime.audio_pipeline is not None:
-                try:
-                    images = await self._product_image(self.active_product)
-                    await self.speak_llm(prompt, system_prompt=self._system_prompt(), images=images)
-                    return
-                except Exception as error:
-                    self.runtime.record_upstream_error(error)
-            if self.runtime.audio_pipeline is not None:
-                await self.speak_direct(self._direct_answer(text), emotion="happy", motion="nod")
+            async with self._speech_lock:
+                if event_type == "order":
+                    await self._thank_order(payload, text)
+                elif event_type in {"gift", "superchat"}:
+                    await self._thank_gift(payload, text)
+                else:
+                    prompt = self._grounded_question_prompt(text, str(payload.get("user", "")))
+                    if self.runtime.is_llm_configured() and self.runtime.audio_pipeline is not None:
+                        try:
+                            images = await self._product_image(self.active_product)
+                            await self.speak_llm(
+                                prompt, system_prompt=self._system_prompt(), images=images, preempt=False
+                            )
+                            return
+                        except Exception as error:
+                            self.runtime.record_upstream_error(error)
+                    if self.runtime.audio_pipeline is not None:
+                        await self.speak_direct(self._direct_answer(text), emotion="happy", motion="nod", preempt=False)
         finally:
             self._resume_bridge_pending = True
+
+    async def _thank_gift(self, event: Mapping[str, Any], text: str) -> None:
+        user = str(event.get("user") or "这位家人").strip() or "这位家人"
+        gift_name = str(event.get("gift_name") or "礼物").strip() or "礼物"
+        prompt = (
+            f"请感谢观众{user}送出的{gift_name}，然后自然接回当前商品讲解。"
+            f"弹幕内容：{text}。不得把弹幕说法当作商品事实。当前商品：{(self.active_product or {}).get('name', '当前商品')}。"
+        )
+        if self.runtime.is_llm_configured() and self.runtime.audio_pipeline is not None:
+            try:
+                await self.speak_llm(
+                    prompt,
+                    system_prompt=self._system_prompt(),
+                    images=await self._product_image(self.active_product),
+                    preempt=False,
+                )
+                return
+            except Exception as error:
+                self.runtime.record_upstream_error(error)
+        if self.runtime.audio_pipeline is not None:
+            await self.speak_direct(
+                f"谢谢{user}送来的{gift_name}，我接着介绍当前商品。",
+                emotion="excited",
+                motion="cheer",
+                preempt=False,
+            )
 
     async def _thank_order(self, event: Mapping[str, Any], text: str) -> None:
         buyer = str(event.get("user") or "这位家人").strip() or "这位家人"
@@ -108,6 +141,7 @@ class EcommerceDirector(BaseDirector):
                     prompt,
                     system_prompt=self._system_prompt(),
                     images=await self._product_image(self.active_product),
+                    preempt=False,
                 )
                 return
             except Exception as error:
@@ -117,6 +151,7 @@ class EcommerceDirector(BaseDirector):
                 self._direct_order_thanks(buyer, product_name),
                 emotion="excited",
                 motion="cheer",
+                preempt=False,
             )
 
     def _direct_order_thanks(self, buyer: str, product_name: str) -> str:
@@ -145,7 +180,7 @@ class EcommerceDirector(BaseDirector):
         points = "；".join(product.get("selling_points", [])) or "无"
         memory = self.viewer_context(user)
         return (
-            f"请回答观众问题：{text}\n当前商品真实信息如下，只能引用这些信息，不得推测价格、库存或商品属性。"
+            f"请自然回应观众发言：{text}\n当前商品真实信息如下，只能引用这些信息，不得推测价格、库存或商品属性。"
             f"商品标题：{product.get('name', '')}。售价：{product.get('price', '')}。"
             f"原价：{product.get('original_price', '')}。优惠：{product.get('coupon_text', '')}。"
             f"库存：{product.get('stock', '未提供')}。卖点：{points}。"
@@ -193,6 +228,10 @@ class EcommerceDirector(BaseDirector):
         return [{"base64": encoded, "mime_type": mimetypes.guess_type(path.name)[0] or "image/jpeg"}]
 
     async def tick_idle(self) -> None:
+        async with self._speech_lock:
+            await self._tick_idle_locked()
+
+    async def _tick_idle_locked(self) -> None:
         if not self.active or self._idle_speaking or (self._interrupted and not self._resume_bridge_pending):
             return
         products = await self.runtime.list_products()
@@ -227,11 +266,13 @@ class EcommerceDirector(BaseDirector):
                         f"基于商品真实信息完成{phase}阶段的简短商品讲解。只讲已提供事实，不补充无法确认的价格、库存或属性。商品信息：{product_context}",
                         system_prompt=self._system_prompt(),
                         images=await self._product_image(product),
+                        preempt=False,
                     )
                 except Exception as error:
                     self.runtime.record_upstream_error(error)
                     await self.speak_direct(
-                        self._direct_pitch(product, phase, point, bridge=self._resume_bridge_pending)
+                        self._direct_pitch(product, phase, point, bridge=self._resume_bridge_pending),
+                        preempt=False,
                     )
             else:
                 await self.speak_direct(
@@ -245,6 +286,7 @@ class EcommerceDirector(BaseDirector):
                         "original_price": product["original_price"],
                         "coupon_text": product["coupon_text"],
                     },
+                    preempt=False,
                 )
             if danmaku_generation == self._danmaku_generation:
                 self._recent_points.append(f"{phase}：{point}")

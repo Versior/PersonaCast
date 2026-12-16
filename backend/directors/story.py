@@ -106,7 +106,7 @@ class StoryDirector(BaseDirector):
                         return
                     self._speaking = True
                     await self.speak_direct(
-                        beat["text"], emotion=beat["emotion"], motion=beat["motion"], ui=beat["ui"]
+                        beat["text"], emotion=beat["emotion"], motion=beat["motion"], ui=beat["ui"], preempt=False
                     )
             finally:
                 self._speaking = False
@@ -130,6 +130,7 @@ class StoryDirector(BaseDirector):
                         system_prompt=self.build_system_prompt(
                             f"当前剧情节拍保持 {chapter.get('bgm_ducking_db', -12)} dB 的背景音乐闪避。"
                         ),
+                        preempt=False,
                     )
             finally:
                 self._speaking = False
@@ -167,20 +168,24 @@ class StoryDirector(BaseDirector):
     async def on_danmaku(self, event: Mapping[str, Any]) -> None:
         payload = dict(event)
         text = str(payload.get("text", "")).strip()
-        if not text or not self.active:
+        event_type = str(payload.get("event_type", "chat"))
+        priority = str(payload.get("priority", "P1"))
+        if (
+            not text
+            or not self.active
+            or event_type not in {"chat", "order", "gift", "superchat"}
+            or priority not in {"P0", "P1"}
+        ):
             return
-        if self.vote_deadline is not None:
+        if event_type == "chat" and self.vote_deadline is not None:
             if await self._count_vote_text(text):
                 return
-        if self._speech_lock.locked():
-            if payload.get("priority") not in {"P0", "P1"}:
-                return
-        self._danmaku_generation += 1
-        if self._speech_lock.locked():
+        is_p0 = priority == "P0"
+        if is_p0:
+            self._danmaku_generation += 1
             pipeline = self.runtime.audio_pipeline
             if pipeline is not None and pipeline.active_utterance_id is not None:
-                reason = "danmaku_p0" if payload.get("priority") == "P0" else "user_barge_in"
-                await pipeline.interrupt(reason=reason)
+                await pipeline.interrupt(reason="danmaku_p0")
         user = str(payload.get("user", "观众"))
         memory = self.viewer_context(user)
         try:
@@ -191,12 +196,16 @@ class StoryDirector(BaseDirector):
                 beats = chapter.get("beats", [])
                 current_beat = beats[self.beat_index] if self.beat_index < len(beats) else None
                 current_text = current_beat.get("text", "") if current_beat else chapter.get("script", "")
+                event_context = f"当前事件类型：{event_type}。"
+                if event_type in {"order", "gift", "superchat"}:
+                    event_context += "请先对观众的支持表达恰当感谢，再自然承接当前故事场景。"
                 self._speaking = True
                 await self.speak_llm(
-                    f"请以当前故事中的角色身份回应观众{user}的弹幕：{text}。观众记忆：{memory or '无'}。"
+                    f"请以当前故事中的角色身份回应观众{user}的弹幕：{text}。{event_context}观众记忆：{memory or '无'}。"
                     f"当前章节：{chapter.get('title', '')}。当前剧情内容：{current_text}。"
                     "只基于当前剧情互动，不改写或扩展既定剧本。回应后用自然桥接语回到当前节拍继续讲述。",
                     system_prompt=self.build_system_prompt(),
+                    preempt=False,
                 )
         finally:
             self._speaking = False

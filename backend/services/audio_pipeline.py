@@ -179,9 +179,10 @@ class AudioPipeline:
         ui: UI = "none",
         ui_data: Mapping[str, Any] | None = None,
         speaker: Speaker = "avatar",
+        preempt: bool = True,
     ) -> None:
         utterance_id = utterance_id or _new_utterance_id()
-        cancel_event = await self._begin_after_interrupt(utterance_id)
+        cancel_event = await self._begin_after_interrupt(utterance_id, preempt=preempt)
         try:
             if speaker == "avatar":
                 await self._send_ctrl(utterance_id, emotion, motion, ui, ui_data, cancel_event=cancel_event)
@@ -222,9 +223,10 @@ class AudioPipeline:
         images: list[Mapping[str, str]] | None = None,
         audio: Mapping[str, str] | None = None,
         history: Sequence[Mapping[str, str]] | None = None,
+        preempt: bool = True,
     ) -> str:
         utterance_id = utterance_id or _new_utterance_id()
-        cancel_event = await self._begin_after_interrupt(utterance_id)
+        cancel_event = await self._begin_after_interrupt(utterance_id, preempt=preempt)
         queue: asyncio.Queue[_PipelineItem] = asyncio.Queue(maxsize=16)
         self._active_queue = queue
         producer_task = asyncio.create_task(

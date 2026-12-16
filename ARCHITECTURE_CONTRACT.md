@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V6.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V7.0 Delivery Baseline**
 
 > 冻结日期：2026-12-16
 >
@@ -3719,3 +3719,26 @@ V6.0 在 Contract `v1.0.0` 内扩展弹幕平台矩阵与竖屏电商舞台，�
 - `layout=portrait` 启用 `1080×1920`（9:16）竖屏电商舞台；省略时保持 `1920×1080`（16:9）横屏。
 - `ai_badge=1|0` 控制“AI 虚拟主播” / compliance indicator 合规角标；竖屏默认开启，横屏默认关闭，显式查询参数覆盖默认值。
 - OBS 竖屏浏览器源地址为 `http://127.0.0.1:8765/stage?transparent=1&layout=portrait`，使用 `60fps` 与透明背景。
+
+## 10. V7.0 音视频体验与桌面规范升级
+
+V7.0 在 Contract `v1.0.0` 内补齐本机音频路由、舞台交互、无画面弹幕回复与桌面图标规范，不引入字段别名、兼容 Shim 或第二套执行入口。
+
+### 10.1 系统音频输出与虚拟声卡路由
+
+- 枚举真实系统音频输出设备，并通过 `AudioContext.setSinkId` 将音频输出路由到所选设备。
+- 支持选择 `BlackHole`（macOS）或 `VB-Cable`（Windows）虚拟音频线，供 OBS 等外部软件采集。
+
+### 10.2 总览舞台监听与语音连麦
+
+- 总览页直播舞台提供监听静音/取消静音开关，只控制本机监听，不改变直播输出。
+- 提供直达语音连麦的麦克风输入入口，采集音频进入现有语音连麦链路。
+
+### 10.3 `GamingDirector` 无画面弹幕回复
+
+- `GamingDirector` 在屏幕采集未产生活动画面帧时仍可响应弹幕并生成回复，不因画面缺失中断文字互动。
+
+### 10.4 桌面图标规范
+
+- `deploy/scripts/generate-icons.mjs` 按 macOS HIG 以 `824/1024` 内容比例生成 Dock 图标，保留四边透明安全边距与轻微投影；macOS 主图用于生成 `icon.icns` 与 `512×512` 的 `icon.png`。
+- Windows ICO 主图使用 `0.92` 内容比例且不添加投影，再缩放输出 `256`、`48`、`32`、`16` 四种尺寸。

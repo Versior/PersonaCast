@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import logging
@@ -9,7 +10,7 @@ import time
 from collections import deque
 from typing import TYPE_CHECKING, Any, Mapping
 
-from backend.directors.base import BaseDirector
+from backend.directors.base import BaseDirector, new_ulid
 from backend.schemas import VoiceInputSource
 
 if TYPE_CHECKING:
@@ -41,33 +42,42 @@ class VoiceChatDirector(BaseDirector):
         self.last_viewer = "朋友"
         self.last_activity_at = time.monotonic()
         self._speaking = False
+        self._speech_lock = asyncio.Lock()
 
     async def on_danmaku(self, event: Mapping[str, Any]) -> None:
         payload = dict(event)
         text = str(payload.get("text", "")).strip()
-        if not text or not self.active:
+        event_type = str(payload.get("event_type", "chat"))
+        priority = str(payload.get("priority", "P1"))
+        if (
+            not text
+            or not self.active
+            or event_type not in {"chat", "order", "gift", "superchat"}
+            or priority not in {"P0", "P1"}
+        ):
             return
-        if self._speaking:
-            if payload.get("priority") not in {"P0", "P1"}:
-                return
+        if priority == "P0":
             pipeline = self.runtime.audio_pipeline
-            if pipeline is None or pipeline.active_utterance_id is None:
-                return
-            reason = "danmaku_p0" if payload.get("priority") == "P0" else "user_barge_in"
-            await pipeline.interrupt(reason=reason)
+            if pipeline is not None and pipeline.active_utterance_id is not None:
+                await pipeline.interrupt(reason="danmaku_p0")
         self.last_viewer = str(payload.get("user", "朋友"))
         self.last_activity_at = time.monotonic()
         memory = self.viewer_context(self.last_viewer)
-        self._speaking = True
-        try:
-            await self.speak_llm(
-                f"请自然回应观众{self.last_viewer}的弹幕：{text}。观众记忆上下文：{memory or '无'}。"
-                "像直播连麦一样简短、亲切地回答，并可顺着话题追问一句。",
-                system_prompt=self.build_system_prompt(),
-            )
-        finally:
-            self._speaking = False
-            self.last_activity_at = time.monotonic()
+        async with self._speech_lock:
+            self._speaking = True
+            try:
+                event_context = ""
+                if event_type in {"order", "gift", "superchat"}:
+                    event_context = "请先对观众的支持表达恰当感谢，再自然回应弹幕。"
+                await self.speak_llm(
+                    f"请自然回应观众{self.last_viewer}的弹幕：{text}。{event_context}观众记忆上下文：{memory or '无'}。"
+                    "像直播连麦一样简短、亲切地回答，并可顺着话题追问一句。",
+                    system_prompt=self.build_system_prompt(),
+                    preempt=False,
+                )
+            finally:
+                self._speaking = False
+                self.last_activity_at = time.monotonic()
 
     async def tick_idle(self) -> None:
         if not self.active or self._speaking or self.speech_started:
@@ -75,17 +85,19 @@ class VoiceChatDirector(BaseDirector):
         if time.monotonic() - self.last_activity_at < 18.0:
             return
         memory = self.viewer_context(self.last_viewer)
-        self._speaking = True
-        self.last_activity_at = time.monotonic()
-        try:
-            await self.speak_llm(
-                f"直播间安静了一会儿。根据观众{self.last_viewer}的记忆上下文：{memory or '暂无历史互动'}，"
-                "自然提出一个轻松、容易回答的问题，邀请观众继续聊天。只输出一句问题。",
-                system_prompt=self.build_system_prompt(),
-            )
-        finally:
-            self._speaking = False
+        async with self._speech_lock:
+            self._speaking = True
             self.last_activity_at = time.monotonic()
+            try:
+                await self.speak_llm(
+                    f"直播间安静了一会儿。根据观众{self.last_viewer}的记忆上下文：{memory or '暂无历史互动'}，"
+                    "自然提出一个轻松、容易回答的问题，邀请观众继续聊天。只输出一句问题。",
+                    system_prompt=self.build_system_prompt(),
+                    preempt=False,
+                )
+            finally:
+                self._speaking = False
+                self.last_activity_at = time.monotonic()
 
     async def on_voice_pcm(
         self,
@@ -140,19 +152,33 @@ class VoiceChatDirector(BaseDirector):
             wav_file.setsampwidth(2)
             wav_file.setframerate(self.sample_rate)
             wav_file.writeframes(raw)
-        self._speaking = True
-        try:
-            await self.speak_llm(
-                "请理解这段语音并自然回应。",
-                system_prompt=self.build_system_prompt(),
-                audio={"base64": base64.b64encode(wav_buffer.getvalue()).decode("ascii"), "format": "wav"},
-            )
-        except Exception as error:
-            LOGGER.warning("Voice response failed: %s", type(error).__name__, exc_info=error)
-            self.runtime.record_upstream_error(error)
-        finally:
-            self._speaking = False
-            self.last_activity_at = time.monotonic()
+        async with self._speech_lock:
+            self._speaking = True
+            try:
+                await self.speak_llm(
+                    "请理解这段语音并自然回应。",
+                    system_prompt=self.build_system_prompt(),
+                    audio={"base64": base64.b64encode(wav_buffer.getvalue()).decode("ascii"), "format": "wav"},
+                    preempt=False,
+                )
+            except Exception as error:
+                LOGGER.warning("Voice response failed: %s", type(error).__name__, exc_info=error)
+                self.runtime.record_upstream_error(error)
+                try:
+                    await self.runtime.stage_hub.broadcast_subtitle_delta({
+                        "utterance_id": new_ulid("utt_"),
+                        "seq": 1,
+                        "text_delta": "语音处理暂时失败，可能是当前模型不支持音频输入，或语音服务连接异常。请稍后重试，或改用文字互动。",
+                        "full_text": "语音处理暂时失败，可能是当前模型不支持音频输入，或语音服务连接异常。请稍后重试，或改用文字互动。",
+                        "is_final": True,
+                        "speaker": "avatar",
+                    })
+                except Exception as subtitle_error:
+                    LOGGER.warning("Voice error subtitle broadcast failed: %s", type(subtitle_error).__name__, exc_info=subtitle_error)
+                    self.runtime.record_upstream_error(subtitle_error)
+            finally:
+                self._speaking = False
+                self.last_activity_at = time.monotonic()
 
     async def on_enter(self) -> None:
         await super().on_enter()
