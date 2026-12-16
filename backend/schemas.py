@@ -82,14 +82,39 @@ HardwareArch = Literal["arm64", "x64", "other"]
 GpuVendor = Literal["apple", "nvidia", "amd", "intel", "none"]
 Accelerator = Literal["metal", "mlx", "coreml", "cuda", "directml", "webgl2"]
 CaptureSource = Literal["electron_desktop", "backend_mss"]
-DanmakuPlatform = Literal["bilibili", "douyin", "mock"]
-DanmakuEventType = Literal["chat", "gift", "superchat", "join"]
+DanmakuPlatform = Literal[
+    "taobao",
+    "douyin",
+    "kuaishou",
+    "wechat_channels",
+    "jd",
+    "xiaohongshu",
+    "pinduoduo",
+    "bilibili",
+    "mock",
+]
+DanmakuEventType = Literal[
+    "chat",
+    "gift",
+    "superchat",
+    "join",
+    "order",
+    "like",
+]
 DanmakuPriority = Literal["P0", "P1", "P2"]
 DanmakuDropReason = Literal[
     "ttl_expired",
     "p2_aggregated",
     "p2_queue_full",
     "duplicate",
+]
+PlatformCategory = Literal["ecommerce", "live", "debug"]
+PlatformLayout = Literal["portrait", "landscape"]
+PlatformComplianceLevel = Literal[
+    "friendly",
+    "moderate",
+    "strict",
+    "restricted",
 ]
 OperatorTakeoverStateAction = Literal["none", "speak_text", "mic"]
 OperatorTakeoverAction = Literal["speak_text", "mic_start", "mic_stop", "release"]
@@ -1172,12 +1197,14 @@ StoryVoteResponse: TypeAlias = ApiResponse[StoryVoteData]
 
 
 class DanmakuInjectRequest(StrictSchema):
+    platform: DanmakuPlatform = "mock"
     user: Annotated[str, Field(min_length=1, max_length=64)]
     text: Annotated[str, Field(min_length=1, max_length=500)]
     event_type: DanmakuEventType
     priority: DanmakuPriority
     gift_name: Annotated[str, Field(max_length=64)] | None = None
     gift_value: Annotated[float, Field(ge=0)] | None = None
+    product_name: Annotated[str, Field(max_length=120)] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -1185,11 +1212,13 @@ class DanmakuInjectRequest(StrictSchema):
         if not isinstance(data, Mapping) or "priority" in data:
             return data
         values = dict(data)
-        values["priority"] = (
-            "P0"
-            if values.get("event_type") in {"gift", "superchat"}
-            else "P1"
-        )
+        event_type = values.get("event_type")
+        if event_type in {"gift", "superchat", "order"}:
+            values["priority"] = "P0"
+        elif event_type in {"join", "like"}:
+            values["priority"] = "P2"
+        else:
+            values["priority"] = "P1"
         return values
 
 
@@ -1217,6 +1246,7 @@ class DanmakuWebhookEvent(StrictSchema):
     priority: DanmakuPriority | None = None
     gift_name: Annotated[str, Field(max_length=64)] | None = None
     gift_value: Annotated[float, Field(ge=0)] | None = None
+    product_name: Annotated[str, Field(max_length=120)] | None = None
     room_id: Annotated[str, Field(max_length=64)] | None = None
 
 
@@ -1235,6 +1265,9 @@ class DanmakuWebhookData(StrictSchema):
         if self.accepted + self.dropped != len(self.danmaku_ids):
             raise ValueError("accepted 与 dropped 必须等于 danmaku_ids 长度")
         return self
+
+
+DanmakuWebhookResponse: TypeAlias = ApiResponse[DanmakuWebhookData]
 
 
 class DanmakuInjectData(StrictSchema):
@@ -1352,6 +1385,31 @@ class DanmakuConnectRequest(StrictSchema):
     platform: DanmakuPlatform
     room_id: Annotated[str, Field(min_length=1, max_length=64)]
     cookie: Annotated[str, Field(max_length=8192)] | None = None
+    bridge_ws_url: Annotated[str, Field(max_length=512)] | None = None
+
+    @model_validator(mode="after")
+    def normalize_bridge_ws_url(self) -> Self:
+        if self.bridge_ws_url is None:
+            return self
+        value = self.bridge_ws_url.strip()
+        if not value:
+            object.__setattr__(self, "bridge_ws_url", None)
+            return self
+        if any(character.isspace() for character in value):
+            raise ValueError("bridge_ws_url 不得包含空白字符")
+        try:
+            parsed = urlsplit(value)
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError(
+                "bridge_ws_url 必须是有效的 WebSocket 地址"
+            ) from exc
+        if parsed.scheme not in {"ws", "wss"} or not parsed.hostname:
+            raise ValueError(
+                "bridge_ws_url 必须使用 ws:// 或 wss:// 并包含主机名"
+            )
+        object.__setattr__(self, "bridge_ws_url", value)
+        return self
 
 
 class DanmakuConnection(StrictSchema):
@@ -1378,6 +1436,48 @@ class DanmakuDisconnectData(StrictSchema):
 
 DanmakuConnectResponse: TypeAlias = ApiResponse[DanmakuConnectData]
 DanmakuDisconnectResponse: TypeAlias = ApiResponse[DanmakuDisconnectData]
+
+
+class PlatformMetadata(StrictSchema):
+    platform: DanmakuPlatform
+    display_name: str
+    category: PlatformCategory
+    recommended_layout: PlatformLayout
+    resolution: str
+    stream_method: str
+    compliance_level: PlatformComplianceLevel
+    compliance_note: str
+    ai_badge_recommended: bool
+    supports_native_ws: bool
+    supports_bridge_ws: bool
+    supports_browser_bridge: bool
+    console_url: str
+    webhook_url: str
+    connected: bool
+    connection_state: str | None
+    room_id: str | None
+    adapter: str | None
+    bridge_ws_url: str | None
+    reconnect_count: Annotated[int, Field(ge=0)]
+    last_error: str | None
+
+
+class DanmakuPlatformsData(StrictSchema):
+    platforms: list[PlatformMetadata]
+    active_count: Annotated[int, Field(ge=0)]
+
+
+class DanmakuBridgeScriptData(StrictSchema):
+    platform: DanmakuPlatform
+    display_name: str
+    filename: str
+    console_url: str
+    webhook_url: str
+    script: str
+
+
+DanmakuPlatformsResponse: TypeAlias = ApiResponse[DanmakuPlatformsData]
+DanmakuBridgeScriptResponse: TypeAlias = ApiResponse[DanmakuBridgeScriptData]
 
 
 class ScreenCaptureConfigData(StrictSchema):
@@ -1596,6 +1696,7 @@ class DanmakuEventPayload(StrictSchema):
     text: Annotated[str, Field(min_length=1, max_length=500)]
     event_type: DanmakuEventType
     priority: DanmakuPriority
+    product_name: Annotated[str, Field(max_length=120)] | None = None
     dropped: bool
     drop_reason: DanmakuDropReason | None
     created_at_ms: TimestampMs

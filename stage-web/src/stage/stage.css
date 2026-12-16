@@ -165,6 +165,37 @@ button {
   animation: stage-pulse 1.5s infinite;
 }
 
+.stage-ai-badge {
+  position: absolute;
+  z-index: 5;
+  top: 56px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  transform: translateX(-50%);
+  padding: 10px 20px;
+  border: 1px solid rgba(174, 202, 255, 0.26);
+  border-radius: 999px;
+  background: rgba(10, 16, 31, 0.78);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.22), inset 0 1px rgba(255, 255, 255, 0.08);
+  color: rgba(242, 246, 255, 0.96);
+  font: 600 14px 'DM Sans', 'Segoe UI', sans-serif;
+  letter-spacing: 0.045em;
+  white-space: nowrap;
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+}
+
+.stage-ai-badge__dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #79efff, #8c91ff);
+  box-shadow: 0 0 12px rgba(111, 216, 255, 0.75), 0 0 22px rgba(145, 126, 255, 0.38);
+}
+
 @keyframes stage-pulse {
   50% {
     opacity: 0.4;
@@ -555,6 +586,129 @@ button {
   color: #bbc6dc;
   font-size: 16px;
   line-height: 1.6;
+}
+
+.stage-world--portrait {
+  width: 1080px;
+  height: 1920px;
+}
+
+.stage-world--portrait .stage-halo {
+  top: 280px;
+  left: 145px;
+  width: 790px;
+  height: 790px;
+}
+
+.stage-world--portrait .stage-avatar {
+  left: 0;
+  top: 210px;
+  width: 1080px;
+  height: 1120px;
+  transform: translateY(0);
+}
+
+.stage-world--portrait .stage-avatar--shifted {
+  transform: translateY(-40px);
+}
+
+.stage-world--portrait .stage-brand {
+  top: 68px;
+  left: 48px;
+}
+
+.stage-world--portrait .stage-live {
+  top: 70px;
+  right: 48px;
+}
+
+.stage-world--portrait .stage-ai-badge {
+  top: 132px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 22px;
+  font-size: 20px;
+}
+
+.stage-world--portrait .stage-alert {
+  top: 210px;
+  left: 50%;
+  width: 920px;
+  max-width: 920px;
+  font-size: 24px;
+  text-align: center;
+}
+
+.stage-world--portrait .stage-vote {
+  top: 210px;
+  left: 60px;
+  right: 60px;
+  width: auto;
+}
+
+.stage-world--portrait .stage-danmaku {
+  top: auto;
+  bottom: 525px;
+  left: 54px;
+  right: auto;
+  max-width: 760px;
+  font-size: 22px;
+}
+
+.stage-world--portrait .stage-coupon {
+  top: auto;
+  bottom: 530px;
+  right: 54px;
+  min-width: 280px;
+  transform: rotate(-1.5deg);
+  animation: stage-portrait-coupon-in 0.3s ease both;
+}
+
+@keyframes stage-portrait-coupon-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) rotate(-1.5deg);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(-1.5deg);
+  }
+}
+
+.stage-world--portrait .stage-product {
+  top: auto;
+  bottom: 370px;
+  left: 54px;
+  right: 54px;
+  width: auto;
+  min-height: 176px;
+}
+
+.stage-world--portrait .stage-subtitle {
+  bottom: 235px;
+  left: 50%;
+  width: 972px;
+}
+
+.stage-world--portrait .stage-subtitle span {
+  font-size: 32px;
+  padding: 16px 28px;
+}
+
+.stage-world--portrait .stage-preview-status {
+  bottom: 36px;
+  left: 48px;
+}
+
+.stage-world--portrait .stage-enable-audio {
+  bottom: 32px;
+  right: 48px;
+}
+
+.stage-world--portrait .stage-asset-notice {
+  bottom: 92px;
+  left: 48px;
+  max-width: 984px;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -10,6 +10,7 @@ import type {
   CreateStoryRequest,
   DanmakuConnectData,
   DanmakuConnectRequest,
+  DanmakuBridgeScriptData,
   DanmakuDisconnectData,
   DanmakuDisconnectRequest,
   DanmakuInjectData,
@@ -17,6 +18,7 @@ import type {
   DanmakuWebhookData,
   DanmakuWebhookEventInput,
   DanmakuPlatform,
+  DanmakuPlatformsData,
   DeletedProductData,
   DeletedStoryData,
   HardwareProfile,
@@ -29,6 +31,7 @@ import type {
   OperatorTakeoverRequest,
   ProductData,
   ProductInput,
+  PlatformLayout,
   ProductsData,
   ScreenCaptureConfigData,
   ScreenCaptureConfigUpdateRequest,
@@ -189,6 +192,10 @@ export interface PersonaCastApi {
   connectDanmaku(
     request: DanmakuConnectRequest,
   ): Promise<DanmakuConnectData>;
+  getDanmakuPlatforms(): Promise<DanmakuPlatformsData>;
+  getDanmakuBridgeScript(
+    platform: DanmakuPlatform,
+  ): Promise<DanmakuBridgeScriptData>;
   disconnectDanmaku(
     request: DanmakuDisconnectRequest,
   ): Promise<DanmakuDisconnectData>;
@@ -233,6 +240,8 @@ export interface StageUrlOptions {
   transparent?: boolean;
   preview?: boolean;
   ws?: string;
+  layout?: PlatformLayout;
+  aiBadge?: boolean;
 }
 
 export function stageUrl(options: StageUrlOptions = {}): string {
@@ -245,6 +254,12 @@ export function stageUrl(options: StageUrlOptions = {}): string {
   }
   if (options.preview) {
     params.set("preview", "1");
+  }
+  if (options.layout === "portrait") {
+    params.set("layout", "portrait");
+  }
+  if (options.aiBadge !== undefined) {
+    params.set("ai_badge", options.aiBadge ? "1" : "0");
   }
 
   const pageWs = new URLSearchParams(window.location.search).get("ws");
@@ -482,6 +497,18 @@ export const api: PersonaCastApi = {
       method: "POST",
       body: connection,
     });
+  },
+
+  getDanmakuPlatforms(): Promise<DanmakuPlatformsData> {
+    return request<DanmakuPlatformsData>("/api/danmaku/platforms");
+  },
+
+  getDanmakuBridgeScript(
+    platform: DanmakuPlatform,
+  ): Promise<DanmakuBridgeScriptData> {
+    return request<DanmakuBridgeScriptData>(
+      `/api/danmaku/bridge-script/${encodeURIComponent(platform)}`,
+    );
   },
 
   disconnectDanmaku(

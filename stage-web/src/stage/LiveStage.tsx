@@ -17,6 +17,7 @@ import type {
   HighlightPriceUIData,
   Motion,
   Product,
+  PlatformLayout,
   RealFrame,
   ServerMessage,
   Story,
@@ -30,15 +31,16 @@ import { ProductCard } from './ProductCard';
 import { SubtitleOverlay } from './SubtitleOverlay';
 import { VoteOverlay } from './VoteOverlay';
 
-function useTransparentMode() {
-  return new URLSearchParams(window.location.search).get('transparent') === '1';
-}
+const stageParams = new URLSearchParams(window.location.search);
+const transparent = stageParams.get('transparent') === '1';
+const preview = stageParams.get('preview') === '1';
+const layout: PlatformLayout = stageParams.get('layout') === 'portrait' ? 'portrait' : 'landscape';
+const aiBadgeParam = stageParams.get('ai_badge');
+const showAiBadge = aiBadgeParam === '1' || (aiBadgeParam === null && layout === 'portrait');
 
 export function LiveStage() {
   type OverlayTimerKey = 'highlight_price' | 'show_coupon' | 'flash_alert' | 'danmaku';
 
-  const transparent = useTransparentMode();
-  const preview = new URLSearchParams(window.location.search).get('preview') === '1';
   const [viewport, setViewport] = useState({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -395,7 +397,9 @@ export function LiveStage() {
     audio.setBgm,
   ]);
 
-  const scale = Math.min(viewport.width / 1920, viewport.height / 1080);
+  const stageWidth = layout === 'portrait' ? 1080 : 1920;
+  const stageHeight = layout === 'portrait' ? 1920 : 1080;
+  const scale = Math.min(viewport.width / stageWidth, viewport.height / stageHeight);
   const shifted = productVisible || couponVisible || voteState?.voting_active === true;
   const avatar = snapshot?.avatar;
   const activeChapter: Chapter | null = snapshot?.story_state
@@ -431,7 +435,7 @@ export function LiveStage() {
   return (
     <main className={`stage-root${transparent ? ' stage-root--transparent' : ''}`}>
       <div
-        className="stage-world"
+        className={`stage-world${layout === 'portrait' ? ' stage-world--portrait' : ''}`}
         onPointerMove={followPointer}
         style={{ transform: `translate(-50%, -50%) scale(${scale})` }}
       >
@@ -456,6 +460,12 @@ export function LiveStage() {
         <div className="stage-live">
           <span /> 直播中
         </div>
+        {showAiBadge && (
+          <div className="stage-ai-badge" role="note" aria-label="AI 虚拟主播实时互动标识">
+            <span className="stage-ai-badge__dot" aria-hidden="true" />
+            AI 虚拟主播实时互动
+          </div>
+        )}
         <SubtitleOverlay subtitle={subtitle} />
         <ProductCard product={product} visible={productVisible} highlight={highlightPrice} />
         <CouponBadge text={couponText} visible={couponVisible} />

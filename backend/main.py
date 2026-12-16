@@ -35,6 +35,7 @@ from backend.routers.story import router as story_router
 from backend.routers.system import router as system_router
 from backend.routers.templates import router as templates_router
 from backend.routers.viewers import router as viewers_router
+from backend.services.platform_catalog import BRIDGE_ALLOWED_ORIGINS
 
 APP_VERSION = os.environ.get("PERSONACAST_APP_VERSION", "1.0.0")
 CONTRACT_VERSION = "1.0.0"
@@ -113,12 +114,13 @@ def create_app() -> FastAPI:
     app = FastAPI(title="PersonaCast Backend", version=APP_VERSION, lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
+        allow_origins=list(dict.fromkeys((
             "http://127.0.0.1:5173",
             "http://localhost:5173",
             "http://127.0.0.1:8765",
             "http://localhost:8765",
-        ],
+            *BRIDGE_ALLOWED_ORIGINS,
+        ))),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization"],

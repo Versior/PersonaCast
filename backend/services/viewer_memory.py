@@ -92,7 +92,7 @@ class ViewerMemory:
         gift_name: str | None = None,
         gift_value: float | None = None,
     ) -> dict[str, Any]:
-        if event_type not in {"chat", "gift", "superchat", "join"}:
+        if event_type not in {"chat", "gift", "superchat", "join", "order", "like"}:
             raise ValueError("unsupported viewer interaction type")
         if gift_value is not None and gift_value < 0:
             raise ValueError("gift value cannot be negative")
@@ -120,7 +120,13 @@ class ViewerMemory:
                 gift_count=gift_count,
                 total_gift_value=total_gift_value,
                 recent_messages=recent_messages,
-                tags=self._tags(interactions, gift_count, total_gift_value, recent_messages),
+                tags=self._tags(
+                    interactions,
+                    gift_count,
+                    total_gift_value,
+                    recent_messages,
+                    is_order=event_type == "order",
+                ),
                 first_seen_ms=current.first_seen_ms,
                 last_seen_ms=timestamp,
             )
@@ -179,6 +185,7 @@ class ViewerMemory:
         gift_count: int,
         total_gift_value: float,
         recent_messages: list[str],
+        is_order: bool,
     ) -> list[str]:
         tags = []
         if interactions >= 10:
@@ -187,12 +194,14 @@ class ViewerMemory:
             tags.append("VIP")
         if gift_count >= 3 or total_gift_value >= 50:
             tags.append("送礼大佬")
+        if is_order:
+            tags.append("已下单")
         combined_messages = " ".join(recent_messages)
         tags.extend(
             f"关注{topic}" for topic, keywords in _TOPIC_KEYWORDS.items()
             if any(keyword in combined_messages for keyword in keywords)
         )
-        return tags
+        return tags[:16]
 
     @staticmethod
     def _public_record(record: ViewerRecord) -> dict[str, Any]:

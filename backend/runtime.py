@@ -21,9 +21,12 @@ from backend.schemas import (
     ConfigTestLLMData,
     ConfigTestRequest,
     ConfigTestTTSData,
+    DanmakuBridgeScriptData,
     DanmakuConnectRequest,
+    DanmakuInjectData,
     DanmakuInjectRequest,
     DanmakuPlatform,
+    DanmakuPlatformsData,
     DanmakuWebhookBatchRequest,
     DanmakuWebhookData,
     DanmakuWebhookEvent,
@@ -66,6 +69,10 @@ from backend.services.compliance_filter import ComplianceFilter
 from backend.services.danmaku_hub import DanmakuHub
 from backend.services.hardware_detector import HardwareDetector
 from backend.services.llm_client import LLMClient
+from backend.services.platform_catalog import (
+    build_platform_metadata_list,
+    generate_bridge_script,
+)
 from backend.services.real_avatar_engine import RealAvatarEngine
 from backend.services.screen_capture import ScreenCaptureService
 from backend.services.stage_hub import StageHub
@@ -1120,16 +1127,11 @@ class AppRuntime:
         return result
 
     async def inject_danmaku(self, payload: DanmakuInjectRequest) -> dict[str, Any]:
+        await self.initialize()
         if self.danmaku_hub is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
         result = await self.danmaku_hub.inject(model_data(payload))
-        return {
-            "danmaku_id": result["event"]["id"],
-            "priority": result["event"]["priority"],
-            "queued": result["queued"],
-            "dropped": result["dropped"],
-            "drop_reason": result["drop_reason"],
-        }
+        return DanmakuInjectData.model_validate(result).model_dump(mode="json")
 
     async def ingest_webhook_danmaku(
         self,
@@ -1180,20 +1182,51 @@ class AppRuntime:
         self.last_tts_ttfb_ms = ms
 
     async def connect_danmaku(self, payload: DanmakuConnectRequest) -> dict[str, Any]:
+        await self.initialize()
         if self.danmaku_hub is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
         try:
-            return await self.danmaku_hub.connect(**model_data(payload))
+            connection = await self.danmaku_hub.connect(
+                platform=payload.platform,
+                room_id=payload.room_id,
+                cookie=payload.cookie,
+                bridge_ws_url=payload.bridge_ws_url,
+            )
+            await self.broadcast_snapshot()
+            return connection
         except RuntimeError:
             raise
         except Exception as error:
             self.record_upstream_error(error)
             raise RuntimeError("PLATFORM_CONNECT_FAILED") from error
 
-    async def disconnect_danmaku(self, platform: str, room_id: str | None = None) -> bool:
+    async def disconnect_danmaku(
+        self, platform: DanmakuPlatform, room_id: str | None = None
+    ) -> bool:
+        await self.initialize()
         if self.danmaku_hub is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
-        return await self.danmaku_hub.disconnect(platform, room_id)
+        disconnected = await self.danmaku_hub.disconnect(platform, room_id)
+        if disconnected:
+            await self.broadcast_snapshot()
+        return disconnected
+
+    async def list_danmaku_platforms(self) -> DanmakuPlatformsData:
+        await self.initialize()
+        connections = self.danmaku_hub.connections if self.danmaku_hub is not None else {}
+        platforms = build_platform_metadata_list(connections)
+        return DanmakuPlatformsData(
+            platforms=platforms,
+            active_count=sum(1 for platform in platforms if platform.connected),
+        )
+
+    async def get_danmaku_bridge_script(
+        self, platform: DanmakuPlatform
+    ) -> DanmakuBridgeScriptData:
+        await self.initialize()
+        return DanmakuBridgeScriptData.model_validate(
+            generate_bridge_script(platform)
+        )
 
     async def update_screen_config(
         self, payload: ScreenCaptureConfigUpdate

@@ -21,6 +21,18 @@ async def inject(request: Request, body: DanmakuInjectRequest):
     return ok_response(await runtime.inject_danmaku(body))
 
 
+@router.get("/api/danmaku/platforms")
+async def list_platforms(request: Request):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.list_danmaku_platforms())
+
+
+@router.get("/api/danmaku/bridge-script/{platform}")
+async def get_bridge_script(request: Request, platform: DanmakuPlatform):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.get_danmaku_bridge_script(platform))
+
+
 @router.post("/api/danmaku/webhook/{platform}")
 async def ingest_webhook(
     request: Request,

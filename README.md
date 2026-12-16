@@ -33,6 +33,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V3.0 运营台**：快捷话术板、`Ctrl/Cmd+Shift+X` 硬打断、实时麦克风 VU、4 个内置人设预设与抖音 Webhook 外部转发。
 - **V4.0 稳定性**：代理/VPN 下的回环安全、透明桌面挂件舞台（`CmdOrCtrl+Shift+T`）与舞台预览置顶切换（`CmdOrCtrl+Shift+A`）。
 - **V5.0 导播工作台**：4 模式分段顶部导播条、实时开播计时器与常驻紧急硬打断，内置实时 AI 对话与多轮记忆面板，支持弹幕筛选与一键回复、全中文形象调节及定时暖场轮播。
+- **V6.0 多平台直播**：9 平台统一弹幕接入、原生 / 外部 WebSocket / 官方中控台桥接三轨并行，新增 `order` 实时播报、`like` 聚合与 `product_name` 商品关联，以及 `1080×1920` 竖屏电商舞台和 AI 合规角标。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -105,7 +106,54 @@ V5.0 在 Contract `v1.0.0` 内引入导播工作台与 AI 交互面板，本地�
 | 舞台与形象 | 总览页一键启动透明桌面挂件舞台；形象面板提供全中文情绪/动作标签、构图缩放与 X/Y 偏移滑块，以及开播前本地实时预览。 |
 | 弹幕与人工接管 | 按优先级（P0/P1/P2）与关键词实时筛选，单条弹幕一键 AI 回复；定时暖场话术轮播器与快捷键速查条。 |
 
+## V6.0 多电商平台矩阵接入 · Multi-Ecommerce Live Platforms
+
+V6.0 在 Contract `v1.0.0` 内把弹幕接入扩展到 8 个真实直播与电商平台，并保留 `mock` 作为本地调试平台。9 个规范值统一使用 `DanmakuPlatform`。
+
+### 8 大直播与电商平台矩阵
+
+| 平台 | `platform` | 推荐画幅 | 合规等级 | 接入轨道 |
+| :--- | :--- | :--- | :--- | :--- |
+| 淘宝直播 | `taobao` | `9:16` 竖屏 | `moderate` | `bridge_ws`（采集器支持时）/ `browser_script` + `webhook` |
+| 抖音电商 | `douyin` | `9:16` 竖屏 | `strict` | `bridge_ws`（采集器支持时）/ `browser_script` + `webhook` |
+| 快手电商 | `kuaishou` | `9:16` 竖屏 | `strict` | `bridge_ws`（采集器支持时）/ `browser_script` + `webhook` |
+| 微信视频号 | `wechat_channels` | `9:16` 竖屏 | `restricted` | `bridge_ws`（采集器支持时）/ `browser_script` + `webhook` |
+| 京东直播 | `jd` | `9:16` 竖屏 | `moderate` | `bridge_ws`（采集器支持时）/ `browser_script` + `webhook` |
+| 小红书 | `xiaohongshu` | `9:16` 竖屏 | `strict` | `bridge_ws`（采集器支持时）/ `browser_script` + `webhook` |
+| 拼多多 | `pinduoduo` | `9:16` 竖屏 | `moderate` | `bridge_ws`（采集器支持时）/ `browser_script` + `webhook` |
+| 哔哩哔哩 | `bilibili` | `16:9` 横屏 | `moderate` | `native` / `bridge_ws` / `browser_script` + `webhook` |
+
+合规等级是 PersonaCast 接入元数据的风险提示，不替代各平台最新规则；实际等级、推荐画幅与可用轨道以 `GET /api/danmaku/platforms` 和平台官方说明为准。
+
+### 三轨接入架构
+
+1. **轨道一：原生直连。** 例如 Bilibili WebSocket 弹幕直连，断线后按自动退避策略重连。
+2. **轨道二：外部 WS 采集器直连。** 在 `POST /api/danmaku/connect` 中填入 `bridge_ws_url`，对接 BarrageGrab、douyinLive 等第三方本地采集器；不同平台可以并发连接，每个平台最多一个活动连接。
+3. **轨道三：官方中控台油猴 / 控制台桥接脚本。** 通过 `GET /api/danmaku/bridge-script/{platform}` 获取 Tampermonkey 或浏览器控制台脚本，在官方直播中控台监听弹幕与下单通知，并 POST 到本机回环 `http://127.0.0.1:8765/api/danmaku/webhook/{platform}`。
+
+### `order` 下单实时播报与互动增强
+
+- 新增 `order` 事件，默认优先级为 `P0`，可附带 `product_name`（0 到 120 字符）让带货导演实时播报成单并衔接商品讲解。
+- 新增 `like` 事件，默认优先级为 `P2`，进入聚合窗口，避免高频点赞打断主播。
+- `priority` 省略时，`gift` / `superchat` / `order` 为 `P0`，`chat` / `join` 为 `P1`，`like` 为 `P2`。
+
+### 9:16 竖屏电商舞台与 AI 合规角标
+
+OBS 竖屏浏览器源使用：
+
+```text
+http://127.0.0.1:8765/stage?transparent=1&layout=portrait
+```
+
+竖屏画幅为 `1080×1920`、`60fps`、透明背景；省略 `layout` 时保持横屏 `1920×1080`。`ai_badge=1|0` 控制“AI 虚拟主播” / compliance indicator 合规角标：竖屏默认开启，横屏默认关闭，可通过查询参数显式覆盖。
+
+### 平台合规提示
+
+各平台对虚拟主播 / AI 标识、实时互动、禁止纯录播及审核规范的要求不同，对应 `friendly`、`moderate`、`strict`、`restricted` 四档接入提示。使用者须遵循平台官方规则并开启 AI 合规标识，不得绕过平台鉴权或反风控机制。
+
 ## 抖音弹幕外部转发 · Douyin Webhook
+
+从 V6.0 起，`/api/danmaku/webhook/{platform}` 接受全部 9 个平台，并支持 `order`、`like` 与可选 `product_name`；以下保留抖音转发示例。
 
 抖音或第三方弹幕转发器向以下固定回环地址 `POST` JSON：
 
@@ -170,7 +218,7 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 ```
 
 - `accepted + dropped` 等于 `danmaku_ids` 长度；每个输入事件都会返回一个 `dm_` ID，被丢弃事件也有 ID。
-- `event_type` 可省略，默认 `chat`；`gift`/`superchat` 省略 `priority` 时按 `P0` 处理，其他按 `P1`。
+- `event_type` 可省略，默认 `chat`；`gift` / `superchat` / `order` 省略 `priority` 时按 `P0` 处理，`chat` / `join` 按 `P1`，`like` 按 `P2`。
 - 兼容别名：`nickname`、`content`、`comment` 与 `type`。未知字段返回 `400 INVALID_ARGUMENT`。
 - 事件进入统一弹幕队列，复用 P0/P1/P2 优先级、去重、P2 聚合与 TTL 规则；重复、P2 聚合或 P2 队列满计入响应 `dropped`，HTTP 仍为 `200`。TTL 过期在出队时标记为 `dropped` 并广播，不回溯修改该响应计数。
 - 该端点无需先连接抖音平台，转发器与 PersonaCast 运行在同一台电脑即可；服务只监听 `127.0.0.1`，不会暴露到局域网。

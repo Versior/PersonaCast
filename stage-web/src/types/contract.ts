@@ -312,8 +312,28 @@ export interface OperatorTakeover {
 }
 
 export type DanmakuPriority = "P0" | "P1" | "P2";
-export type DanmakuPlatform = "bilibili" | "douyin" | "mock";
-export type DanmakuEventType = "chat" | "gift" | "superchat" | "join";
+export const DANMAKU_PLATFORMS = [
+  "taobao",
+  "douyin",
+  "kuaishou",
+  "wechat_channels",
+  "jd",
+  "xiaohongshu",
+  "pinduoduo",
+  "bilibili",
+  "mock",
+] as const;
+
+export type DanmakuPlatform = (typeof DANMAKU_PLATFORMS)[number];
+export type DanmakuEventType = "chat" | "gift" | "superchat" | "join" | "order" | "like";
+export type PlatformCategory = "ecommerce" | "live" | "debug";
+export type PlatformLayout = "portrait" | "landscape";
+export type PlatformComplianceLevel = "friendly" | "moderate" | "strict" | "restricted";
+export type DanmakuAdapterMode =
+  | "native_ws"
+  | "bridge_ws"
+  | "external_webhook"
+  | "mock";
 export type DanmakuDropReason =
   | "ttl_expired"
   | "p2_aggregated"
@@ -326,6 +346,7 @@ export interface DanmakuEvent {
   user: string;
   text: string;
   event_type: DanmakuEventType;
+  product_name?: string | null;
   priority: DanmakuPriority;
   dropped: boolean;
   drop_reason: DanmakuDropReason | null;
@@ -836,6 +857,7 @@ export interface DanmakuInjectRequest {
   user: string;
   text: string;
   event_type: DanmakuEventType;
+  product_name?: string | null;
   priority?: DanmakuPriority;
   gift_name: string | null;
   gift_value: number | null;
@@ -855,6 +877,7 @@ export interface DanmakuWebhookEventInput {
   user: string;
   text: string;
   event_type?: DanmakuEventType;
+  product_name?: string | null;
   gift_name?: string;
   gift_value?: number;
   room_id?: string;
@@ -871,6 +894,47 @@ export interface DanmakuWebhookData {
   dropped: number;
   danmaku_ids: string[];
 }
+
+export interface PlatformMetadata {
+  platform: DanmakuPlatform;
+  display_name: string;
+  category: PlatformCategory;
+  recommended_layout: PlatformLayout;
+  resolution: string;
+  stream_method: string;
+  compliance_level: PlatformComplianceLevel;
+  compliance_note: string;
+  ai_badge_recommended: boolean;
+  supports_native_ws: boolean;
+  supports_bridge_ws: boolean;
+  supports_browser_bridge: boolean;
+  console_url: string;
+  webhook_url: string;
+  connected: boolean;
+  connection_state: string | null;
+  room_id: string | null;
+  adapter: string | null;
+  bridge_ws_url: string | null;
+  reconnect_count: number;
+  last_error: string | null;
+}
+
+export interface DanmakuPlatformsData {
+  platforms: PlatformMetadata[];
+  active_count: number;
+}
+
+export interface DanmakuBridgeScriptData {
+  platform: DanmakuPlatform;
+  display_name: string;
+  filename: string;
+  console_url: string;
+  webhook_url: string;
+  script: string;
+}
+
+export type DanmakuPlatformsResponse = ApiResponse<DanmakuPlatformsData>;
+export type DanmakuBridgeScriptResponse = ApiResponse<DanmakuBridgeScriptData>;
 
 export type OperatorTakeoverRequest =
   | {
@@ -921,12 +985,13 @@ export interface DanmakuConnectRequest {
   platform: DanmakuPlatform;
   room_id: string;
   cookie?: string | null;
+  bridge_ws_url?: string | null;
 }
 
 export interface DanmakuConnection {
   platform: DanmakuPlatform;
   room_id: string;
-  connected: true;
+  connected: boolean;
   connected_at_ms: number;
 }
 

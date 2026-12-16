@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
 import { MODES } from '@/types/contract';
-import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, Product, ServerMessage, SessionHistoryData, Story, StoryState, SubtitleDelta } from '@/types/contract';
+import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, PlatformLayout, Product, ServerMessage, SessionHistoryData, Story, StoryState, SubtitleDelta } from '@/types/contract';
 import { useStageSocket } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
@@ -16,7 +16,7 @@ import { ScreenCapturePanel } from './ScreenCapturePanel';
 
 const sections = [
   ['overview', '总览'], ['avatar', '形象'], ['products', '商品'], ['story', '故事'],
-  ['gaming', '游戏采集'], ['danmaku', '弹幕'], ['operator', '人工接管'], ['config', '设置'],
+  ['gaming', '游戏采集'], ['danmaku', '平台与弹幕'], ['operator', '人工接管'], ['config', '设置'],
 ] as const;
 type Section = (typeof sections)[number][0];
 
@@ -67,6 +67,7 @@ export function ConsoleApp() {
   const [working, setWorking] = useState(false);
   const [seedBusy, setSeedBusy] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(true);
+  const [stageLayout, setStageLayout] = useState<PlatformLayout>('landscape');
   const toastTimer = useRef<number | undefined>(undefined);
   const historyRequestRef = useRef(0);
   const finalUtteranceRef = useRef<string | null>(null);
@@ -153,7 +154,8 @@ export function ConsoleApp() {
   const compatible = health?.contract_version.split('.')[0] === String(CONTRACT_MAJOR);
   const llmReadiness = health ? health.llm_configured ? '就绪' : '未配置' : healthError ? '不可用' : '检测中';
   const ttsReadiness = health ? health.tts_connected ? '就绪' : '未连接' : healthError ? '不可用' : '检测中';
-  const obsUrl = stageUrl({ transparent: true });
+  const obsUrl = stageUrl({ transparent: true, layout: stageLayout, aiBadge: stageLayout === 'portrait' ? true : undefined });
+  const previewUrl = stageUrl({ transparent: true, preview: true, layout: stageLayout, aiBadge: stageLayout === 'portrait' ? true : undefined });
   const currentProduct = products.find((product) => product.id === activeProductId) ?? (snapshot?.active_product?.id === activeProductId ? snapshot?.active_product : null);
 
   useEffect(() => {
@@ -365,10 +367,17 @@ export function ConsoleApp() {
           </section>
           <div className="pc-overview-grid">
             <article className="pc-panel pc-live-panel">
-              <div className="pc-heading"><h2>舞台预览</h2><span className={`pc-status ${active ? 'pc-status-live' : ''}`}>{active ? '直播中' : '待机'}</span></div>
+              <div className="pc-heading">
+                <h2>舞台预览</h2>
+                <div className="pc-preview-toggle" role="group" aria-label="舞台画幅">
+                  <button type="button" className={stageLayout === 'landscape' ? 'is-active' : ''} aria-pressed={stageLayout === 'landscape'} onClick={() => setStageLayout('landscape')}>横屏 16:9</button>
+                  <button type="button" className={stageLayout === 'portrait' ? 'is-active' : ''} aria-pressed={stageLayout === 'portrait'} onClick={() => setStageLayout('portrait')}>竖屏 9:16 电商</button>
+                </div>
+                <span className={`pc-status ${active ? 'pc-status-live' : ''}`}>{active ? '直播中' : '待机'}</span>
+              </div>
               {previewVisible && (
-                <div className="pc-preview-frame">
-                  <iframe title="静音舞台预览" src={stageUrl({ transparent: true, preview: true })} />
+                <div className={`pc-preview-frame${stageLayout === 'portrait' ? ' pc-preview-frame--portrait' : ''}`}>
+                  <iframe title="静音舞台预览" src={previewUrl} />
                 </div>
               )}
               <div className="pc-actions pc-obs-actions">
@@ -377,7 +386,7 @@ export function ConsoleApp() {
                 </button>
                 <button type="button" onClick={() => void copyStage()}>复制 OBS 地址</button>
                 <button type="button" onClick={() => void openStage()}>打开 OBS 舞台 ↗</button>
-                <span>1920 × 1080 · 60 FPS</span>
+                <span>{stageLayout === 'portrait' ? '1080 × 1920 竖屏电商 · 60 FPS' : '1920 × 1080 · 60 FPS'}</span>
               </div>
               {subtitle && <p className="pc-subtitle-line">{subtitle.full_text}</p>}
             </article>
@@ -432,7 +441,7 @@ export function ConsoleApp() {
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
         {section === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}
-        <div hidden={section !== 'danmaku'}><DanmakuPanel events={events} connected={snapshot?.danmaku_connected ?? false} sessionActive={active} onChanged={notify} /></div>
+        <div hidden={section !== 'danmaku'}><DanmakuPanel events={events} sessionActive={active} onChanged={notify} /></div>
         {snapshot ? <>
           <div hidden={section !== 'gaming'}><ScreenCapturePanel config={snapshot.screen_capture_config} connected={status === 'open'} send={send} onChanged={notify} /></div>
           <div hidden={section !== 'operator'}><OperatorPanel takeover={snapshot.operator_takeover} sessionActive={active} connected={status === 'open'} send={send} onChanged={notify} /></div>

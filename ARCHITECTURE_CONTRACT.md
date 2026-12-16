@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V5.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V6.0 Delivery Baseline**
 
 > 冻结日期：2026-12-16
 >
@@ -25,9 +25,15 @@ PersonaCast 是独立跨平台桌面软件，由三层组成：
 本地 Sidecar 只监听回环地址 `127.0.0.1:8765`。它同时提供：
 
 - 运营控制台：`http://127.0.0.1:8765/console`
-- OBS 透明舞台：`http://127.0.0.1:8765/stage?transparent=1`
+- OBS 透明舞台（横屏默认）：`http://127.0.0.1:8765/stage?transparent=1`
+- OBS 竖屏透明舞台：`http://127.0.0.1:8765/stage?transparent=1&layout=portrait`
 - 不透明预览舞台：`http://127.0.0.1:8765/stage`
 - 全双工 WebSocket：`ws://127.0.0.1:8765/ws/stage`
+
+舞台查询参数：
+
+- `layout=portrait`：启用 `1080×1920`（9:16）竖屏电商舞台；省略时默认横屏 `1920×1080`（16:9）。
+- `ai_badge=1|0`：控制 AI 虚拟主播合规角标（“AI 虚拟主播” / compliance indicator）。竖屏模式默认 `1`，横屏模式默认 `0`；显式参数覆盖默认值。
 
 付费云服务只有两项：
 
@@ -142,8 +148,11 @@ ULID 使用 26 位 Crockford Base32 大写字符，字符集为 `0123456789ABCDE
 | 监听端口 | `8765` |
 | Sidecar Base URL | `http://127.0.0.1:8765` |
 | 控制台 | `http://127.0.0.1:8765/console` |
-| 透明舞台 | `http://127.0.0.1:8765/stage?transparent=1` |
+| 透明舞台（横屏默认） | `http://127.0.0.1:8765/stage?transparent=1` |
+| 透明舞台（竖屏电商） | `http://127.0.0.1:8765/stage?transparent=1&layout=portrait` |
 | 不透明预览 | `http://127.0.0.1:8765/stage` |
+| 舞台画幅 | `layout=portrait` 对应 `1080×1920`（9:16）；省略或 `landscape` 对应 `1920×1080`（16:9） |
+| AI 合规角标 | `ai_badge=1\|0`；竖屏默认 `1`，横屏默认 `0`，显式查询参数优先 |
 | WebSocket | `ws://127.0.0.1:8765/ws/stage` |
 | WebSocket 角色查询参数 | `?role=stage` 或 `?role=console`，缺省为 `stage` |
 
@@ -158,7 +167,8 @@ ULID 使用 26 位 Crockford Base32 大写字符，字符集为 `0123456789ABCDE
 | `GET` | `/console/` | 同上 |
 | `GET` | `/stage` | 返回 `backend/static/stage.html`；无 `transparent` 参数时为不透明预览 |
 | `GET` | `/stage/` | 同上 |
-| `GET` | `/stage?transparent=1` | 返回同一 HTML；页面根背景为 `rgba(0,0,0,0)`，供 OBS 浏览器源采集 Alpha |
+| `GET` | `/stage?transparent=1` | 返回同一 HTML；默认横屏 `1920×1080`，页面根背景为 `rgba(0,0,0,0)`，供 OBS 浏览器源采集 Alpha |
+| `GET` | `/stage?transparent=1&layout=portrait` | 返回同一 HTML；启用 `1080×1920`（9:16）竖屏电商舞台与透明背景 |
 | `GET` | `/assets/*` | 前端构建产物，长缓存 `Cache-Control: public, max-age=31536000, immutable` |
 | `GET` | `/demo/*` | 内置演示肖像与视频，随安装包分发，长缓存 `Cache-Control: public, max-age=31536000, immutable` |
 | `GET` | `/media/*` | 用户上传资产，`Cache-Control: public, max-age=3600` |
@@ -167,29 +177,34 @@ ULID 使用 26 位 Crockford Base32 大写字符，字符集为 `0123456789ABCDE
 
 `backend/static/` 由 CI 从 `stage-web/dist/` 复制生成，不提交到 Git。`/assets/*`、`/demo/*` 与 `/media/*` 必须分离，避免前端构建文件名、内置演示资源与用户上传文件名冲突。
 
+舞台按 `layout` 选择画幅：省略或 `layout=landscape` 为横屏 `1920×1080`，`layout=portrait` 为竖屏 `1080×1920`。`ai_badge=1` 显示合规角标，`ai_badge=0` 关闭；省略时仅竖屏默认显示，横屏默认关闭。
+
 ### 1.4 OBS Browser Source 契约
 
 OBS 使用以下固定配置：
 
-| 配置项 | 值 |
-| :--- | :--- |
-| URL | `http://127.0.0.1:8765/stage?transparent=1` |
-| 宽 | `1920` |
-| 高 | `1080` |
-| FPS | `60` |
-| 使用自定义帧率 | 开启 |
-| 关闭源时关闭 | 关闭 |
-| 场景激活时刷新浏览器 | 关闭 |
-| 通过 OBS 控制音频 | 开启 |
-| 自定义 CSS | `body { background: rgba(0,0,0,0); margin: 0; overflow: hidden; }` |
+| 配置项 | 横屏（默认） | 竖屏电商 |
+| :--- | :--- | :--- |
+| URL | `http://127.0.0.1:8765/stage?transparent=1` | `http://127.0.0.1:8765/stage?transparent=1&layout=portrait` |
+| 宽 | `1920` | `1080` |
+| 高 | `1080` | `1920` |
+| 画幅 | `16:9` | `9:16` |
+| FPS | `60` | `60` |
+| AI 合规角标 | 默认关闭；`ai_badge=1` 开启 | 默认开启；`ai_badge=0` 关闭 |
+| 使用自定义帧率 | 开启 | 开启 |
+| 关闭源时关闭 | 关闭 | 关闭 |
+| 场景激活时刷新浏览器 | 关闭 | 关闭 |
+| 通过 OBS 控制音频 | 开启 | 开启 |
+| 自定义 CSS | `body { background: rgba(0,0,0,0); margin: 0; overflow: hidden; }` | `body { background: rgba(0,0,0,0); margin: 0; overflow: hidden; }` |
 
 舞台页面在 `transparent=1` 时必须：
 
 1. 设置 `html`、`body`、`#root` 背景为透明。
 2. 不渲染控制台导航、边栏、提示条与调试面板。
-3. 以 `1920×1080` 逻辑坐标渲染，使用 CSS `transform: scale()` 适配实际视口，保持 16:9。
+3. 按 `layout` 使用对应逻辑坐标：横屏 `1920×1080`（16:9），竖屏 `1080×1920`（9:16）；使用 CSS `transform: scale()` 适配实际视口并保持画幅比例。
 4. 字幕、商品卡、优惠券、投票浮层必须位于舞台安全区内。
-5. 不自动播放带声音的音频，所有声音由 WebSocket `audio_chunk` 驱动。
+5. `ai_badge` 生效时显示“AI 虚拟主播” / compliance indicator 合规角标；竖屏默认开启，横屏默认关闭，显式 `ai_badge=1|0` 覆盖默认值。
+6. 不自动播放带声音的音频，所有声音由 WebSocket `audio_chunk` 驱动。
 
 ### 1.5 WebSocket 角色
 
@@ -1820,7 +1835,8 @@ subtitle_delta(seq=m, is_final=true)
   "event_type": "chat",
   "priority": "P1",
   "gift_name": null,
-  "gift_value": null
+  "gift_value": null,
+  "product_name": "春季通勤外套"
 }
 ```
 
@@ -1828,10 +1844,17 @@ subtitle_delta(seq=m, is_final=true)
 | :--- | :--- | :--- |
 | `user` | string | 1 到 64 字符 |
 | `text` | string | 1 到 500 字符 |
-| `event_type` | `"chat" \| "gift" \| "superchat" \| "join"` | 必填 |
-| `priority` | `"P0" \| "P1" \| "P2"` | 可省略；省略时 `gift`/`superchat` 为 `P0`，其他为 `P1` |
+| `event_type` | `"chat" \| "gift" \| "superchat" \| "join" \| "order" \| "like"` | 必填 |
+| `priority` | `"P0" \| "P1" \| "P2"` | 可省略；省略时按下方默认优先级映射 |
 | `gift_name` | string \| null | 0 到 64 字符 |
 | `gift_value` | number \| null | `>= 0` |
+| `product_name` | string \| null | 可选、可空；0 到 120 字符；用于 `order` 事件或关联商品的观众消息 |
+
+`priority` 省略时的默认映射：
+
+- `gift` / `superchat` / `order` -> `"P0"`：立即打断当前播报，执行高优先级广播。
+- `chat` -> `"P1"`：排入当前句末后的插队队列。
+- `join` / `like` -> `"P2"`：进入聚合窗口；高频 `join` / `like` 在 `P2` 窗口内聚合，避免刷屏。
 
 响应 `200`：
 
@@ -1946,21 +1969,29 @@ subtitle_delta(seq=m, is_final=true)
 
 #### 4.3.13 `POST /api/danmaku/connect` 与 `DELETE /api/danmaku/connect`
 
+`DanmakuPlatform` 的规范取值为：
+
+```text
+"taobao" | "douyin" | "kuaishou" | "wechat_channels" | "jd" | "xiaohongshu" | "pinduoduo" | "bilibili" | "mock"
+```
+
 `POST` 请求：
 
 ```json
 {
   "platform": "bilibili",
   "room_id": "123456",
-  "cookie": "SESSDATA=example"
+  "cookie": "SESSDATA=example",
+  "bridge_ws_url": null
 }
 ```
 
 | 字段 | 类型 | 约束 |
 | :--- | :--- | :--- |
-| `platform` | `"bilibili" \| "douyin" \| "mock"` | 必填 |
+| `platform` | `DanmakuPlatform` | 必填；取值见本节规范枚举 |
 | `room_id` | string | 1 到 64 字符；`mock` 可为 `"mock"` |
 | `cookie` | string \| null | 可省略，0 到 8192 字符；不返回、不落盘、不写日志 |
+| `bridge_ws_url` | string \| null | 可省略、可空；非空时必须以 `ws://` 或 `wss://` 开头，用于连接 BarrageGrab、douyinLive 等外部 WebSocket 采集器 |
 
 响应 `200`：
 
@@ -1980,10 +2011,11 @@ subtitle_delta(seq=m, is_final=true)
 
 规则：
 
-1. 每个平台最多一个活动连接。
-2. 同一平台已连接时再次 `POST` 返回 `409 DANMAKU_ALREADY_CONNECTED`。
-3. `mock` 忽略 `cookie`。
-4. 连接状态写入 `DanmakuHub._connections`；后续生成的 `state_snapshot` 通过 `danmaku_connected` 反映该状态，`connect` 与 `disconnect` 路由本身不主动广播快照。
+1. 每个平台最多一个活动连接；同一平台已连接时再次 `POST` 返回 `409 DANMAKU_ALREADY_CONNECTED`。
+2. 不同平台允许并发连接，多个平台可同时保持活动状态。
+3. `bridge_ws_url` 省略或为 `null` 时使用该平台的默认连接器；为外部采集器地址时，通过该 WebSocket 地址接收采集器转发的事件。
+4. `mock` 忽略 `cookie`。
+5. 连接状态写入 `DanmakuHub._connections`；后续生成的 `state_snapshot` 通过 `danmaku_connected` 反映该状态，`connect` 与 `disconnect` 路由本身不主动广播快照。
 
 `DELETE` 使用查询参数，不使用请求体：
 
@@ -1991,7 +2023,7 @@ subtitle_delta(seq=m, is_final=true)
 DELETE /api/danmaku/connect?platform=bilibili&room_id=123456
 ```
 
-`room_id` 可省略；省略时断开该平台全部连接。
+`platform` 必须是全部 9 个 `DanmakuPlatform` 规范值之一：`taobao`、`douyin`、`kuaishou`、`wechat_channels`、`jd`、`xiaohongshu`、`pinduoduo`、`bilibili` 或 `mock`。`room_id` 可省略；省略时断开该平台的全部连接。
 
 响应 `200`：
 
@@ -2006,11 +2038,17 @@ DELETE /api/danmaku/connect?platform=bilibili&room_id=123456
 }
 ```
 
-无匹配连接时 `disconnected=false`，HTTP 仍为 `200`。错误：`400 INVALID_ARGUMENT`、`502 PLATFORM_CONNECT_FAILED`。
+无匹配连接时 `disconnected=false`，HTTP 仍为 `200`。`DELETE` 错误：`400 INVALID_ARGUMENT`；`POST` 错误：`400 INVALID_ARGUMENT`、`409 DANMAKU_ALREADY_CONNECTED`、`502 PLATFORM_CONNECT_FAILED`。
 
 #### 4.3.14 `POST /api/danmaku/webhook/{platform}`
 
-路径参数 `platform` 为 `"bilibili" \| "douyin" \| "mock"`。请求体接受单条事件对象，或包含 `events` 数组的批量对象。抖音外部转发器固定使用：
+路径参数 `platform` 为 `DanmakuPlatform`：
+
+```text
+"taobao" | "douyin" | "kuaishou" | "wechat_channels" | "jd" | "xiaohongshu" | "pinduoduo" | "bilibili" | "mock"
+```
+
+Webhook 接入适用于全部电商与直播平台，以抖音外部转发器为例，固定使用：
 
 ```text
 http://127.0.0.1:8765/api/danmaku/webhook/douyin
@@ -2024,6 +2062,7 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
   "text": "主播，这件外套适合春天通勤穿吗？",
   "event_type": "chat",
   "priority": "P1",
+  "product_name": "春季通勤外套",
   "room_id": "douyin-room-1234567890"
 }
 ```
@@ -2038,6 +2077,7 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
       "text": "主播，这件外套适合春天通勤穿吗？",
       "event_type": "chat",
       "priority": "P1",
+      "product_name": "春季通勤外套",
       "room_id": "douyin-room-1234567890"
     },
     {
@@ -2059,10 +2099,11 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 | :--- | :--- | :--- |
 | `user` | string | 1 到 64 字符；兼容别名 `nickname` |
 | `text` | string | 1 到 500 字符；兼容别名 `content`、`comment` |
-| `event_type` | `"chat" \| "gift" \| "superchat" \| "join"` | 可省略，默认 `"chat"`；兼容别名 `type` |
-| `priority` | `"P0" \| "P1" \| "P2"` \| null | 可省略；省略时 `gift`/`superchat` 为 `P0`，其他为 `P1` |
+| `event_type` | `"chat" \| "gift" \| "superchat" \| "join" \| "order" \| "like"` | 可省略，默认 `"chat"`；兼容别名 `type` |
+| `priority` | `"P0" \| "P1" \| "P2"` \| null | 可省略、可空；省略或为 `null` 时按下方默认优先级映射 |
 | `gift_name` | string \| null | 可省略；0 到 64 字符 |
 | `gift_value` | number \| null | 可省略；`>= 0` |
+| `product_name` | string \| null | 可省略、可空；0 到 120 字符；用于 `order` 事件或关联商品的观众消息 |
 | `room_id` | string \| null | 可省略；0 到 64 字符；省略且平台已连接时回填该连接的房间号 |
 
 批量请求字段：
@@ -2070,6 +2111,34 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 | 字段 | 类型 | 约束 |
 | :--- | :--- | :--- |
 | `events` | array | 每个元素遵循上方单条事件字段；空数组合法，返回全零计数 |
+
+`priority` 省略或为 `null` 时：
+
+- `gift` / `superchat` / `order` -> `"P0"`。
+- `chat` -> `"P1"`。
+- `join` / `like` -> `"P2"`（高频 `join` / `like` 在 `P2` 窗口内聚合，避免刷屏）。
+
+`order` 与 `like` 示例：
+
+```json
+{
+  "events": [
+    {
+      "user": "橘子汽水",
+      "text": "已下单冷萃咖啡液",
+      "event_type": "order",
+      "product_name": "冷萃咖啡液",
+      "room_id": "douyin-room-1234567890"
+    },
+    {
+      "user": "夜航星",
+      "text": "点赞直播间",
+      "event_type": "like",
+      "room_id": "douyin-room-1234567890"
+    }
+  ]
+}
+```
 
 未知字段返回 `400 INVALID_ARGUMENT`。单条请求直接提交事件对象；批量请求使用 `{"events": [...]}`。两种结构不得混用，未知顶层字段返回 `400 INVALID_ARGUMENT`。
 
@@ -2099,9 +2168,98 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 
 `accepted + dropped` 必须等于 `danmaku_ids` 长度。事件逐条进入统一弹幕流水线，复用 P0/P1/P2 优先级、`1000ms` 去重、P2 聚合与 `8000ms` TTL 规则；`P0` 事件仍可触发立即打断。TTL 过期发生在出队阶段，会标记并广播 `drop_reason="ttl_expired"`，但不回溯修改本响应计数。全部事件在入库阶段被丢弃时 HTTP 仍为 `200`。
 
-该端点不要求先调用 `POST /api/danmaku/connect`。抖音平台连接只登记 `external_webhook` 适配器状态；外部转发器可直接向上述固定地址提交事件。
+该端点不要求先调用 `POST /api/danmaku/connect`。9 个规范平台均可登记 `external_webhook` 适配器状态；外部转发器或官方中控台桥接脚本可直接向对应平台的固定地址提交事件。
 
 错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`。
+
+#### 4.3.14.1 `GET /api/danmaku/platforms`
+
+请求：无。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "platforms": [
+      {
+        "platform": "mock",
+        "display_name": "Mock 调试",
+        "category": "dev",
+        "layout": "landscape",
+        "compliance_level": "friendly",
+        "compliance_note": "仅用于本地调试，不代表任何真实平台规则。",
+        "supported_modes": ["native"],
+        "streaming_guide": "仅用于本地联调，不得用于真实直播推流。",
+        "console_url": null,
+        "webhook_url": "http://127.0.0.1:8765/api/danmaku/webhook/mock",
+        "connected": false,
+        "room_id": null,
+        "connection_state": "disconnected",
+        "connected_at_ms": null
+      }
+    ],
+    "active_count": 0
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `platforms` | `PlatformMetadata[]` | 全部 9 个 `DanmakuPlatform` 的平台元数据 |
+| `platform` | `DanmakuPlatform` | 平台规范枚举值 |
+| `display_name` | string | 平台中文名称 |
+| `category` | string | 平台类别，例如 `"ecommerce"`、`"live"`、`"dev"` |
+| `layout` | `"portrait" \| "landscape"` | 推荐直播画幅 |
+| `compliance_level` | `"friendly" \| "moderate" \| "strict" \| "restricted"` | PersonaCast 平台接入元数据中的合规提示等级，不替代平台官方规则 |
+| `compliance_note` | string | 平台 AI 主播 / 虚拟直播合规提示 |
+| `supported_modes` | string[] | 该平台支持的接入轨道，例如 `"native"`、`"bridge_ws"`、`"webhook"`、`"browser_script"` |
+| `streaming_guide` | string | OBS 或平台推流建议 |
+| `console_url` | string \| null | 平台官方直播中控台 URL；没有固定地址时为 `null` |
+| `webhook_url` | string | 固定回环地址 `http://127.0.0.1:8765/api/danmaku/webhook/{platform}` |
+| `connected` | boolean | 当前平台是否已有活动连接 |
+| `room_id` | string \| null | 当前活动连接的房间号；未连接时为 `null` |
+| `connection_state` | string | 当前平台连接状态 |
+| `connected_at_ms` | integer \| null | 当前连接建立时间（Unix 毫秒，UTC）；未连接时为 `null` |
+| `active_count` | integer | `>= 0`；当前处于活动连接状态的平台数量 |
+
+错误：`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
+#### 4.3.14.2 `GET /api/danmaku/bridge-script/{platform}`
+
+路径参数：
+
+| 参数 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `platform` | `DanmakuPlatform` | 9 个规范平台枚举值之一 |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "platform": "taobao",
+    "display_name": "淘宝直播",
+    "filename": "personacast-bridge-taobao.user.js",
+    "console_url": null,
+    "webhook_url": "http://127.0.0.1:8765/api/danmaku/webhook/taobao",
+    "script": "// ==UserScript==\n// @name         PersonaCast Bridge - taobao\n// @namespace    http://127.0.0.1:8765/\n// @match        *://*.taobao.com/*\n// @grant        none\n// ==/UserScript==\n(() => {\n  const webhook_url = 'http://127.0.0.1:8765/api/danmaku/webhook/taobao';\n  window.personaCastBridge = {\n    forward(event) {\n      return fetch(webhook_url, {\n        method: 'POST',\n        headers: { 'Content-Type': 'application/json' },\n        body: JSON.stringify(event)\n      });\n    }\n  };\n})();"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `platform` | `DanmakuPlatform` | 平台规范枚举值 |
+| `display_name` | string | 平台中文名称 |
+| `filename` | string | 下载文件名，例如 `personacast-bridge-taobao.user.js` |
+| `console_url` | string \| null | 平台官方直播中控台地址，供用户在脚本运行页面打开 |
+| `webhook_url` | string | 固定回环地址 `http://127.0.0.1:8765/api/danmaku/webhook/{platform}` |
+| `script` | string | 可直接安装到 Tampermonkey 或粘贴到浏览器控制台的 Userscript；监听官方直播中控台的 DOM / 网络弹幕与下单通知，并转发至 `webhook_url` |
+
+错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
 
 #### 4.3.15 `PUT /api/screen/capture-config`
 
@@ -2774,6 +2932,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
     "text": "主播这个支持七天无理由吗？",
     "event_type": "chat",
     "priority": "P1",
+    "product_name": "春季通勤外套",
     "dropped": false,
     "drop_reason": null,
     "created_at_ms": 1765899999000
@@ -2784,11 +2943,12 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `id` | string | `dm_` + ULID |
-| `platform` | `"bilibili" \| "douyin" \| "mock"` | 来源平台 |
+| `platform` | `"taobao" \| "douyin" \| "kuaishou" \| "wechat_channels" \| "jd" \| "xiaohongshu" \| "pinduoduo" \| "bilibili" \| "mock"` | 来源平台，对应 `DanmakuPlatform` |
 | `user` | string | 用户名 |
 | `text` | string | 原文 |
-| `event_type` | `"chat" \| "gift" \| "superchat" \| "join"` | 事件类型 |
-| `priority` | `"P0" \| "P1" \| "P2"` | 调度优先级 |
+| `event_type` | `"chat" \| "gift" \| "superchat" \| "join" \| "order" \| "like"` | 事件类型 |
+| `priority` | `"P0" \| "P1" \| "P2"` | 已完成默认映射的调度优先级 |
+| `product_name` | string \| null | 关联商品名称；用于 `order` 事件或商品关联观众消息，0 到 120 字符 |
 | `dropped` | boolean | 是否被丢弃 |
 | `drop_reason` | string \| null | 见下 |
 | `created_at_ms` | integer | 事件产生时间 |
@@ -2796,6 +2956,8 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 `drop_reason` 固定枚举：`"ttl_expired"`、`"p2_aggregated"`、`"p2_queue_full"`、`"duplicate"`，未丢弃时为 `null`。
 
 同一 `id` 可以在出队时再次广播，用于把 `dropped` 从 `false` 更新为 `true`。舞台与控制台按 `id` 去重，以最后一条为准。
+
+入队请求省略 `priority` 时，`gift` / `superchat` / `order` 映射为 `"P0"`，`chat` 映射为 `"P1"`，`join` / `like` 映射为 `"P2"`（高频 `join` / `like` 在 `P2` 窗口内聚合，避免刷屏）；`danmaku_event` 广播的是映射后的最终值。
 
 #### 5.3.7 `product_update`
 
@@ -3288,7 +3450,7 @@ stage-web/dist/demo/
 | `backend/services/volcengine_tts.py` | 火山豆包 TTS WebSocket V3 双向流、PCM、时间戳、情绪映射 |
 | `backend/services/llm_client.py` | OpenAI-compatible 多模态流式请求、`<ctrl>` 前缀约束、首 token 计时 |
 | `backend/services/compliance_filter.py` | 3.6 的归一化、词库匹配、替换与日志 |
-| `backend/services/danmaku_hub.py` | B站/抖音/mock 连接器、P0/P1/P2 队列、TTL、平台去重 |
+| `backend/services/danmaku_hub.py` | 9 个 `DanmakuPlatform`（`taobao`、`douyin`、`kuaishou`、`wechat_channels`、`jd`、`xiaohongshu`、`pinduoduo`、`bilibili`、`mock`）的连接器与平台元数据、P0/P1/P2 队列、TTL、平台去重 |
 | `backend/services/stage_hub.py` | WebSocket 连接注册、角色路由、快照广播、背压 |
 | `backend/services/audio_pipeline.py` | 切句、TTS 请求、音频块队列、打断清空、字幕同步 |
 | `backend/services/screen_capture.py` | `backend_mss` 抓屏、缩放、帧差计算 |
@@ -3536,3 +3698,24 @@ V5.0 在 Contract `v1.0.0` 上增量加入导播台与 AI 交互工作台能力�
 
 - 提供定时暖场话术轮播器，按设定周期触发暖场播报。
 - 提供快捷键速查条。
+
+## 9. V6.0 多电商平台接入与竖屏直播升级
+
+V6.0 在 Contract `v1.0.0` 内扩展弹幕平台矩阵与竖屏电商舞台，不引入字段别名、兼容 Shim 或第二套执行入口。
+
+### 9.1 平台矩阵与三轨接入
+
+- `DanmakuPlatform` 统一为 `taobao`、`douyin`、`kuaishou`、`wechat_channels`、`jd`、`xiaohongshu`、`pinduoduo`、`bilibili`、`mock` 9 个值；不同平台可并发连接，每个平台最多一个活动连接。
+- 接入覆盖原生直连、通过 `bridge_ws_url` 连接外部 WebSocket 采集器、官方中控台 Userscript / 浏览器控制台脚本经 Webhook 回传三条轨道。
+- `GET /api/danmaku/platforms` 返回平台元数据、合规提示、推荐画幅、接入轨道与连接状态；`GET /api/danmaku/bridge-script/{platform}` 返回可直接安装或执行的平台桥接脚本。
+
+### 9.2 下单播报与商品关联
+
+- `DanmakuEventType` 统一为 `chat`、`gift`、`superchat`、`join`、`order`、`like`；省略 `priority` 时，`gift` / `superchat` / `order` 默认 `P0`，`chat` 默认 `P1`，`join` / `like` 默认 `P2`（高频 `join` / `like` 在 `P2` 窗口内聚合，避免刷屏）。
+- `order` 可携带 `product_name`，让带货导演立即播报成单并衔接对应商品讲解；`join` / `like` 进入聚合窗口，避免低价值高频事件打断主播。
+
+### 9.3 竖屏电商舞台与合规角标
+
+- `layout=portrait` 启用 `1080×1920`（9:16）竖屏电商舞台；省略时保持 `1920×1080`（16:9）横屏。
+- `ai_badge=1|0` 控制“AI 虚拟主播” / compliance indicator 合规角标；竖屏默认开启，横屏默认关闭，显式查询参数覆盖默认值。
+- OBS 竖屏浏览器源地址为 `http://127.0.0.1:8765/stage?transparent=1&layout=portrait`，使用 `60fps` 与透明背景。

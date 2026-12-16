@@ -14,6 +14,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from backend.services.platform_catalog import CANONICAL_PLATFORMS
+
 try:
     import brotli  # type: ignore
 except ImportError:  # pragma: no cover
@@ -28,6 +30,7 @@ except ImportError:  # pragma: no cover
     websockets = None
 
 LOGGER = logging.getLogger(__name__)
+EVENT_TYPES = {"chat", "gift", "superchat", "join", "order", "like"}
 BILI_ROOM_INIT = "https://api.live.bilibili.com/room/v1/Room/room_init"
 BILI_DANMU_INFO = "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo"
 BILI_BUVID_SPI = "https://api.bilibili.com/x/frontend/finger/spi"
@@ -61,7 +64,7 @@ class _QueueItem:
 
 
 class DanmakuHub:
-    """Unified Bilibili, Douyin and mock event hub with priority scheduling."""
+    """Unified multi-platform event hub with priority scheduling."""
 
     def __init__(
         self,
@@ -92,15 +95,15 @@ class DanmakuHub:
 
     @property
     def connected(self) -> bool:
-        return bool(self._connections)
+        return any(connection.get("connected", False) for connection in self._connections.values())
 
     def _priority(self, event_type: str, priority: str | None) -> tuple[str, int]:
         if priority in {"P0", "P1", "P2"}:
             value = priority
-        elif event_type in {"gift", "superchat"}:
+        elif event_type in {"gift", "superchat", "order"}:
             value = "P0"
-        elif event_type == "chat":
-            value = "P1"
+        elif event_type in {"join", "like"}:
+            value = "P2"
         else:
             value = "P1"
         return value, int(value[1])
@@ -125,12 +128,13 @@ class DanmakuHub:
         priority: str | None = None,
         gift_name: str | None = None,
         gift_value: float | None = None,
+        product_name: str | None = None,
         room_id: str | None = None,
         created_at_ms: int | None = None,
     ) -> dict[str, Any]:
-        if platform not in {"bilibili", "douyin", "mock"}:
+        if platform not in CANONICAL_PLATFORMS:
             raise ValueError("invalid platform")
-        if event_type not in {"chat", "gift", "superchat", "join"}:
+        if event_type not in EVENT_TYPES:
             raise ValueError("invalid event_type")
         if not user or not text:
             raise ValueError("user and text are required")
@@ -143,6 +147,7 @@ class DanmakuHub:
             "text": text[:500],
             "event_type": event_type,
             "priority": priority_name,
+            "product_name": product_name[:120] if product_name else None,
             "dropped": False,
             "drop_reason": None,
             "created_at_ms": timestamp,
@@ -259,6 +264,7 @@ class DanmakuHub:
             priority=payload.get("priority"),
             gift_name=payload.get("gift_name"),
             gift_value=payload.get("gift_value"),
+            product_name=payload.get("product_name"),
             room_id=str(payload.get("room_id", "")),
         )
         event = result["event"]
@@ -271,22 +277,51 @@ class DanmakuHub:
         }
 
     async def ingest_external_event(self, event: Mapping[str, Any], platform: str = "douyin") -> dict[str, Any]:
+        raw_event_type = str(event.get("event_type") or event.get("type") or "chat").strip().casefold()
+        aliases = {
+            "comment": "chat",
+            "message": "chat",
+            "enter": "join",
+            "joined": "join",
+            "purchase": "order",
+            "buy": "order",
+            "paid": "order",
+        }
+        event_type = aliases.get(raw_event_type, raw_event_type)
+        user_value = event.get("user") or event.get("User") or event.get("nickname") or event.get("Nickname")
+        if isinstance(user_value, Mapping):
+            user_value = user_value.get("Nickname") or user_value.get("Name") or "unknown"
+        text_value = event.get("text") or event.get("content") or event.get("Content") or event.get("comment") or event.get("Message") or ""
         return await self.ingest_event(
             platform=platform,
-            user=str(event.get("user") or event.get("nickname") or "unknown"),
-            text=str(event.get("text") or event.get("content") or event.get("comment") or ""),
-            event_type=str(event.get("event_type") or event.get("type") or "chat"),
+            user=str(user_value or "unknown"),
+            text=str(text_value),
+            event_type=event_type,
             priority=event.get("priority"),
             gift_name=event.get("gift_name"),
             gift_value=event.get("gift_value"),
+            product_name=event.get("product_name"),
             room_id=str(event.get("room_id") or self._connections.get(platform, {}).get("room_id", "")),
         )
 
-    async def connect(self, platform: str, room_id: str, cookie: str | None = None) -> dict[str, Any]:
-        if platform not in {"bilibili", "douyin", "mock"}:
+    async def connect(
+        self,
+        platform: str,
+        room_id: str,
+        cookie: str | None = None,
+        bridge_ws_url: str | None = None,
+    ) -> dict[str, Any]:
+        if platform not in CANONICAL_PLATFORMS:
             raise ValueError("invalid platform")
         if platform in self._connections:
             raise RuntimeError("already_connected")
+        adapter = (
+            "native_ws"
+            if platform == "bilibili"
+            else "mock"
+            if platform == "mock"
+            else "external_webhook"
+        )
         connection = {
             "platform": platform,
             "room_id": room_id,
@@ -295,19 +330,28 @@ class DanmakuHub:
             "connected_at_ms": _now_ms(),
             "reconnect_count": 0,
             "last_error": None,
+            "adapter": adapter,
+            "bridge_ws_url": bridge_ws_url,
         }
         self._connections[platform] = connection
         try:
-            if platform == "bilibili":
+            if bridge_ws_url:
+                connection["adapter"] = "bridge_ws"
+                connection["connection_state"] = "connecting"
+                self._tasks[platform] = asyncio.create_task(
+                    self._bridge_ws_loop(platform, room_id, bridge_ws_url),
+                    name=f"danmaku-bridge-{platform}",
+                )
+            elif platform == "bilibili":
                 room = await self._lookup_bilibili(room_id, cookie)
-                task = asyncio.create_task(self._bilibili_loop(room, cookie))
+                task = asyncio.create_task(self._bilibili_loop(room, cookie), name="danmaku-bilibili")
                 self._tasks[platform] = task
             elif platform == "mock":
-                self._tasks[platform] = asyncio.create_task(self._mock_loop(room_id))
+                self._tasks[platform] = asyncio.create_task(self._mock_loop(room_id), name="danmaku-mock")
                 connection["connection_state"] = "connected"
             else:
                 connection["adapter"] = "external_webhook"
-                connection["connection_state"] = "external_webhook"
+                connection["connection_state"] = "webhook_ready"
         except Exception:
             self._connections.pop(platform, None)
             raise
@@ -482,6 +526,131 @@ class DanmakuHub:
                 await asyncio.sleep(reconnect_delay)
                 reconnect_delay = min(reconnect_delay * 2, 30.0)
 
+    async def _bridge_ws_loop(self, platform: str, room_id: str, bridge_ws_url: str) -> None:
+        if websockets is None:
+            connection = self._connections.get(platform)
+            if connection is not None:
+                connection["connected"] = False
+                connection["connection_state"] = "error"
+                connection["reconnect_count"] += 1
+                connection["last_error"] = "websockets package unavailable"
+            LOGGER.warning("websockets package unavailable for danmaku bridge")
+            return
+
+        reconnect_delay = 2.0
+        while not self._stopping and platform in self._connections:
+            connected_since: float | None = None
+            try:
+                async with websockets.connect(bridge_ws_url, open_timeout=10) as websocket:
+                    connection = self._connections.get(platform)
+                    if connection is None:
+                        return
+                    connection["connected"] = True
+                    connection["connection_state"] = "connected"
+                    connection["last_error"] = None
+                    connected_since = time.monotonic()
+                    async for raw in websocket:
+                        for event in self._parse_bridge_message(raw):
+                            event.setdefault("room_id", room_id)
+                            await self.ingest_external_event(event, platform=platform)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                connection = self._connections.get(platform)
+                if self._stopping or connection is None:
+                    return
+                if connected_since is not None and time.monotonic() - connected_since > 30:
+                    reconnect_delay = 2.0
+                connection["connected"] = False
+                connection["connection_state"] = "reconnecting"
+                connection["reconnect_count"] += 1
+                connection["last_error"] = f"{type(error).__name__}: {error}"
+                LOGGER.warning(
+                    "Danmaku bridge disconnected. Reconnecting in %.0fs after %s",
+                    reconnect_delay,
+                    type(error).__name__,
+                )
+                await asyncio.sleep(reconnect_delay)
+                reconnect_delay = min(reconnect_delay * 2, 30.0)
+
+    @staticmethod
+    def _parse_bridge_message(raw: str | bytes) -> list[dict[str, Any]]:
+        try:
+            value = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return []
+
+        if isinstance(value, Mapping) and isinstance(value.get("events"), list):
+            messages = value["events"]
+        else:
+            messages = value if isinstance(value, list) else [value]
+        parsed: list[dict[str, Any]] = []
+        type_map = {1: "chat", 2: "like", 3: "join", 4: "join", 5: "gift", 6: "order"}
+        aliases = {
+            "comment": "chat", "message": "chat", "danmu": "chat", "barrage": "chat",
+            "joined": "join", "enter": "join", "enter_room": "join",
+            "purchase": "order", "buy": "order", "paid": "order",
+            "purchased": "order", "follow": "like", "favorite": "like",
+        }
+        for message in messages:
+            if not isinstance(message, Mapping):
+                continue
+            data = message.get("Data", message.get("data", message))
+            if isinstance(data, str):
+                try:
+                    data = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+            if not isinstance(data, Mapping):
+                continue
+            raw_type = message.get("Type", message.get("type", data.get("event_type", data.get("type", "chat"))))
+            type_code = int(raw_type) if isinstance(raw_type, int) or (isinstance(raw_type, str) and raw_type.isdigit()) else None
+            if type_code is not None:
+                event_type = type_map.get(type_code, "chat")
+            else:
+                normalized_type = str(raw_type).strip().casefold().replace("-", "_").replace(" ", "_")
+                event_type = aliases.get(normalized_type, normalized_type)
+                if event_type not in EVENT_TYPES:
+                    event_type = "chat"
+            user = data.get("user", data.get("User", data.get("nickname", data.get("Nickname", data.get("username", data.get("uname", data.get("UserName", "unknown")))))))
+            if isinstance(user, Mapping):
+                user = user.get("Nickname") or user.get("Name") or user.get("nickname") or user.get("name") or "unknown"
+            text = data.get("text", data.get("content", data.get("Content", data.get("comment", data.get("message", data.get("Message", data.get("Msg", "")))))))
+            gift_name = data.get("gift_name", data.get("giftName", data.get("GiftName")))
+            product_name = data.get("product_name", data.get("ProductName", data.get("productName", data.get("goods_name", data.get("GoodsName")))))
+            if product_name is not None:
+                event_type = "order"
+            fallback_text = {
+                "chat": "发送了弹幕",
+                "like": "点赞了直播间",
+                "join": "进入了直播间",
+                "gift": f"赠送了{gift_name or '礼物'}",
+                "superchat": "发送了醒目留言",
+                "order": f"下单了{product_name}" if product_name else "下单了商品",
+            }[event_type]
+            if type_code == 4 and event_type == "join":
+                fallback_text = "关注了主播"
+            normalized: dict[str, Any] = {
+                "user": str(user or "unknown"),
+                "text": str(text or fallback_text),
+                "event_type": event_type,
+            }
+            priority = data.get("priority", message.get("priority"))
+            if priority is not None:
+                normalized["priority"] = priority
+            if gift_name is not None:
+                normalized["gift_name"] = gift_name
+            gift_value = data.get("gift_value", data.get("GiftValue", data.get("giftValue", data.get("DiamondCount", data.get("GiftCount", data.get("price"))))))
+            if gift_value is not None:
+                normalized["gift_value"] = gift_value
+            if product_name is not None:
+                normalized["product_name"] = product_name
+            room_id = data.get("room_id", data.get("roomId"))
+            if room_id is not None:
+                normalized["room_id"] = room_id
+            parsed.append(normalized)
+        return parsed
+
     async def _handle_bili_notice(self, notice: Mapping[str, Any], room_id: str) -> None:
         command = notice.get("cmd", "")
         base = command.split(":", 1)[0]
@@ -498,13 +667,24 @@ class DanmakuHub:
             await self.ingest_event(platform="bilibili", room_id=room_id, user=str(data.get("user_info", {}).get("uname", "unknown")), text=str(data.get("message", "")), event_type="superchat", gift_value=float(data.get("price", 0) or 0))
 
     async def _mock_loop(self, room_id: str) -> None:
-        samples = [("小星", "这个产品适合学生党吗？", "chat"), ("阿乐", "主播讲得很清楚！", "chat"), ("热心观众", "投1", "chat"), ("打赏用户", "送出小心心", "gift")]
+        samples = [
+            ("小星", "这个产品适合学生党吗？", "chat", "冷萃咖啡液"),
+            ("阿乐", "主播讲得很清楚！", "chat", "冷萃咖啡液"),
+            ("热心观众", "点了赞", "like", None),
+            ("打赏用户", "送出小心心", "gift", "冷萃咖啡液"),
+            ("下单观众", "已下单", "order", "冷萃咖啡液"),
+        ]
         index = 0
         while True:
             await asyncio.sleep(4.0)
-            user, text, event_type = samples[index % len(samples)]
+            user, text, event_type, product_name = samples[index % len(samples)]
             index += 1
-            await self.ingest_event(platform="mock", room_id=room_id, user=user, text=text, event_type=event_type, gift_name="小心心" if event_type == "gift" else None, gift_value=1 if event_type == "gift" else None)
+            await self.ingest_event(
+                platform="mock", room_id=room_id, user=user, text=text,
+                event_type=event_type, product_name=product_name,
+                gift_name="小心心" if event_type == "gift" else None,
+                gift_value=1 if event_type == "gift" else None,
+            )
 
 
 def build_bili_packet(body: bytes, operation: int, proto_ver: int = 1, sequence: int = 1) -> bytes:
