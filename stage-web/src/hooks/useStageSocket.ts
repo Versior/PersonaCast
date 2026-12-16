@@ -13,6 +13,7 @@ import type {
 
 const RECONNECT_DELAYS_MS = [500, 1000, 2000, 4000, 5000] as const;
 const PING_INTERVAL_MS = 15000;
+const HEARTBEAT_TIMEOUT_MS = 35000;
 
 const SERVER_MESSAGE_TYPES = new Set<ServerMessageType>([
   "state_snapshot",
@@ -147,6 +148,7 @@ export function useStageSocket({
     let reconnectTimer: number | null = null;
     let pingTimer: number | null = null;
     let socket: WebSocket | null = null;
+    let lastActivityAt = Date.now();
 
     const clearTimers = () => {
       if (reconnectTimer !== null) {
@@ -160,6 +162,7 @@ export function useStageSocket({
     };
 
     const handleMessage = (event: MessageEvent<unknown>) => {
+      lastActivityAt = Date.now();
       if (typeof event.data !== "string") {
         return;
       }
@@ -196,6 +199,7 @@ export function useStageSocket({
         }
 
         reconnectAttempt = 0;
+        lastActivityAt = Date.now();
         setStatus("open");
         const ts = Date.now();
         const ready: ClientMessage = {
@@ -214,6 +218,13 @@ export function useStageSocket({
         }
         pingTimer = window.setInterval(() => {
           if (socket?.readyState !== WebSocket.OPEN) {
+            return;
+          }
+          if (Date.now() - lastActivityAt > HEARTBEAT_TIMEOUT_MS) {
+            if (!disposed) {
+              setLastError("WebSocket 心跳超时，正在重新连接。");
+            }
+            socket.close(4000, "heartbeat_timeout");
             return;
           }
           const pingTs = Date.now();

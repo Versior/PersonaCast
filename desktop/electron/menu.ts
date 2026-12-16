@@ -2,6 +2,8 @@ import { app, dialog, Menu, type MenuItemConstructorOptions } from "electron";
 
 export interface ApplicationMenuActions {
   openStageWindow(): Promise<void>;
+  openDesktopPetWindow(): Promise<void>;
+  toggleStageAlwaysOnTop(): boolean;
   copyObsUrl(): Promise<string>;
   openModelsFolder(): Promise<void>;
   openLogsFolder(): Promise<void>;
@@ -46,6 +48,18 @@ export function installApplicationMenu(actions: ApplicationMenuActions): void {
         label: "打开 1080p 舞台预览",
         accelerator: "CmdOrCtrl+Shift+P",
         click: () => runMenuAction(actions.openStageWindow),
+      },
+      {
+        label: "打开透明桌面挂件舞台",
+        accelerator: "CmdOrCtrl+Shift+T",
+        click: () => runMenuAction(actions.openDesktopPetWindow),
+      },
+      {
+        label: "切换舞台预览置顶",
+        accelerator: "CmdOrCtrl+Shift+A",
+        click: () => {
+          actions.toggleStageAlwaysOnTop();
+        },
       },
       {
         label: "复制 OBS 浏览器源地址",

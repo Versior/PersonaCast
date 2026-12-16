@@ -33,6 +33,7 @@ const LOG_MAX_BYTES = 10 * 1024 * 1024;
 const LOG_MAX_BACKUPS = 3;
 const LOG_PENDING_FLUSH_BYTES = 16 * 1024;
 const MAX_HTTP_RESPONSE_BYTES = 1024 * 1024;
+const LOOPBACK_NO_PROXY_ENTRIES = ["127.0.0.1", "localhost", "::1"] as const;
 
 export type SidecarPhase =
   | "idle"
@@ -122,6 +123,37 @@ function delay(milliseconds: number): Promise<void> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function mergeLoopbackNoProxy(...values: Array<string | undefined>): string {
+  const entries: string[] = [];
+  const seen = new Set<string>();
+
+  for (const value of values) {
+    for (const candidate of (value ?? "").split(",")) {
+      const entry = candidate.trim();
+      if (entry === "") {
+        continue;
+      }
+      const normalized = entry.toLowerCase();
+      if (seen.has(normalized)) {
+        continue;
+      }
+      seen.add(normalized);
+      entries.push(entry);
+    }
+  }
+
+  for (const entry of LOOPBACK_NO_PROXY_ENTRIES) {
+    const normalized = entry.toLowerCase();
+    if (seen.has(normalized)) {
+      continue;
+    }
+    seen.add(normalized);
+    entries.push(entry);
+  }
+
+  return entries.join(",");
 }
 
 function expandHome(input: string): string {
@@ -719,6 +751,7 @@ export class SidecarManager {
     }
 
     const args = [...launch.args, "--host", SIDECAR_HOST, "--port", String(SIDECAR_PORT)];
+    const noProxy = mergeLoopbackNoProxy(process.env.NO_PROXY, process.env.no_proxy);
     const environment: NodeJS.ProcessEnv = {
       ...process.env,
       PERSONACAST_APP_VERSION: this.appVersion,
@@ -729,6 +762,8 @@ export class SidecarManager {
       PERSONACAST_HOST: SIDECAR_HOST,
       PERSONACAST_PORT: String(SIDECAR_PORT),
       PYTHONUNBUFFERED: "1",
+      NO_PROXY: noProxy,
+      no_proxy: noProxy,
     };
 
     if (launch.dev) {

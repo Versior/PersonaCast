@@ -7,7 +7,7 @@ import secrets
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Any
@@ -73,6 +73,30 @@ class _AudioState:
 
 _PRODUCER_DONE = _ProducerDone.DONE
 _PipelineItem = _CtrlItem | _TextItem | _ProducerFailure | _ProducerDone
+
+
+async def _get_queue_item(
+    queue: asyncio.Queue[_PipelineItem],
+    cancel_event: asyncio.Event,
+) -> _PipelineItem:
+    if cancel_event.is_set():
+        return _PRODUCER_DONE
+
+    queue_task = asyncio.create_task(queue.get())
+    cancel_task = asyncio.create_task(cancel_event.wait())
+    try:
+        done, _ = await asyncio.wait(
+            (queue_task, cancel_task),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if cancel_task in done or cancel_event.is_set():
+            return _PRODUCER_DONE
+        return queue_task.result()
+    finally:
+        for task in (queue_task, cancel_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(queue_task, cancel_task, return_exceptions=True)
 
 
 _FILLER_MOTION = {
@@ -197,7 +221,8 @@ class AudioPipeline:
         user_text: str,
         images: list[Mapping[str, str]] | None = None,
         audio: Mapping[str, str] | None = None,
-    ) -> None:
+        history: Sequence[Mapping[str, str]] | None = None,
+    ) -> str:
         utterance_id = utterance_id or _new_utterance_id()
         cancel_event = await self._begin_after_interrupt(utterance_id)
         queue: asyncio.Queue[_PipelineItem] = asyncio.Queue(maxsize=16)
@@ -209,6 +234,7 @@ class AudioPipeline:
                 user_text=user_text,
                 images=images,
                 audio=audio,
+                history=history,
                 cancel_event=cancel_event,
                 utterance_id=utterance_id,
             ),
@@ -219,6 +245,7 @@ class AudioPipeline:
             name=f"tts-consumer-{utterance_id}",
         )
         cancel_task = asyncio.create_task(cancel_event.wait())
+        spoken_text = ""
         try:
             while not cancel_event.is_set():
                 if producer_task.done() and consumer_task.done():
@@ -243,6 +270,11 @@ class AudioPipeline:
                         error = task.exception()
                         if error is not None:
                             raise error
+            if not cancel_event.is_set():
+                spoken_text = producer_task.result()
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
         except _TTSFailure:
             raise
         except Exception:
@@ -260,6 +292,7 @@ class AudioPipeline:
             if self._active_queue is queue:
                 self._active_queue = None
             self._end(utterance_id)
+        return "" if cancel_event.is_set() else spoken_text
 
     async def _produce_llm(
         self,
@@ -269,9 +302,10 @@ class AudioPipeline:
         user_text: str,
         images: list[Mapping[str, str]] | None,
         audio: Mapping[str, str] | None,
+        history: Sequence[Mapping[str, str]] | None,
         cancel_event: asyncio.Event,
         utterance_id: str,
-    ) -> None:
+    ) -> str:
         parser = CtrlParser()
         splitter = SentenceSplitter()
         current_emotion: Emotion = "neutral"
@@ -323,6 +357,7 @@ class AudioPipeline:
                 user_text=user_text,
                 images=images,
                 audio=audio,
+                history=history,
                 cancel_event=cancel_event,
             ):
                 if cancel_event.is_set():
@@ -358,8 +393,34 @@ class AudioPipeline:
             if not cancel_event.is_set():
                 await queue.put(_ProducerFailure(error))
         finally:
-            if not cancel_event.is_set():
-                await queue.put(_PRODUCER_DONE)
+            await self._signal_producer_done(queue, cancel_event)
+
+        return spoken_text
+
+    @staticmethod
+    async def _signal_producer_done(
+        queue: asyncio.Queue[_PipelineItem],
+        cancel_event: asyncio.Event,
+    ) -> None:
+        try:
+            queue.put_nowait(_PRODUCER_DONE)
+            return
+        except asyncio.QueueFull:
+            if cancel_event.is_set():
+                return
+
+        put_task = asyncio.create_task(queue.put(_PRODUCER_DONE))
+        cancel_task = asyncio.create_task(cancel_event.wait())
+        try:
+            await asyncio.wait(
+                (put_task, cancel_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for task in (put_task, cancel_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(put_task, cancel_task, return_exceptions=True)
 
     async def _consume_llm_queue(
         self,
@@ -371,7 +432,7 @@ class AudioPipeline:
         audio_state = _AudioState()
 
         while not cancel_event.is_set():
-            item = ready_items.popleft() if ready_items else await queue.get()
+            item = ready_items.popleft() if ready_items else await _get_queue_item(queue, cancel_event)
             if isinstance(item, _ProducerDone):
                 break
             if isinstance(item, _ProducerFailure):
@@ -440,7 +501,9 @@ class AudioPipeline:
     ) -> AsyncIterator[str]:
         yield first.text
         while not cancel_event.is_set():
-            item = await queue.get()
+            item = await _get_queue_item(queue, cancel_event)
+            if item is None:
+                return
             if isinstance(item, _TextItem) and item.emotion == first.emotion:
                 yield item.text
             else:
@@ -495,15 +558,27 @@ class AudioPipeline:
         self._active_done.clear()
         return cancel_event
 
-    async def _begin_after_interrupt(self, utterance_id: str) -> asyncio.Event:
+    async def _begin_after_interrupt(
+        self,
+        utterance_id: str,
+        preempt: bool = True,
+    ) -> asyncio.Event:
         async with self._start_lock:
-            if (
-                self._active_id is not None
-                and self._active_cancel is not None
-                and self._active_cancel.is_set()
-            ):
-                await self._active_done.wait()
+            while self._active_id is not None:
+                active_cancel = self._active_cancel
+                if active_cancel is not None and not active_cancel.is_set() and preempt:
+                    await self.interrupt(reason="user_barge_in", utterance_id=self._active_id)
+                await self._wait_for_active_done()
             return self._begin(utterance_id)
+
+    async def _wait_for_active_done(self) -> None:
+        wait_task = asyncio.create_task(self._active_done.wait())
+        try:
+            await asyncio.shield(wait_task)
+        except asyncio.CancelledError:
+            wait_task.cancel()
+            await asyncio.gather(wait_task, return_exceptions=True)
+            raise
 
     def _end(self, utterance_id: str) -> None:
         if self._active_id == utterance_id:
@@ -626,15 +701,21 @@ class AudioPipeline:
             self._real_avatar_hook(pcm_bytes, utterance_id, seq, 24000, is_final)
         )
         cancel_task = asyncio.create_task(cancel_event.wait())
-        done, pending = await asyncio.wait((hook_task, cancel_task), return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        if cancel_task in done and cancel_task.result():
-            hook_task.cancel()
-            await asyncio.gather(hook_task, return_exceptions=True)
-            return
-        await hook_task
-        await asyncio.gather(cancel_task, return_exceptions=True)
+        try:
+            done, _ = await asyncio.wait(
+                (hook_task, cancel_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancel_task in done or cancel_event.is_set():
+                hook_task.cancel()
+                await asyncio.gather(hook_task, return_exceptions=True)
+                return
+            await hook_task
+        finally:
+            for task in (hook_task, cancel_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(hook_task, cancel_task, return_exceptions=True)
 
     async def _send_ctrl(
         self,

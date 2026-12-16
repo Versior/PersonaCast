@@ -306,6 +306,7 @@ class AppRuntime:
         self._products: list[dict[str, Any]] = []
         self._stories: list[dict[str, Any]] = []
         self._runtime_config: dict[str, Any] = {}
+        self._conversation_history: dict[str, list[dict[str, str]]] = {}
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._data_lock: asyncio.Lock = asyncio.Lock()
         self._seed_lock: asyncio.Lock = asyncio.Lock()
@@ -409,30 +410,69 @@ class AppRuntime:
         self._create_task(self._telemetry_loop(), "hardware-telemetry")
 
     async def shutdown(self) -> None:
-        await self.stop_session()
-        await self._cancel_welcome_task()
-        self._running = False
-        self._shutdown_event.set()
-        for task in tuple(self._tasks):
-            task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
-        if self.asset_store is not None:
-            self.asset_store.close()
-        if self.audio_pipeline is not None:
-            await self.audio_pipeline.close()
-        elif self.tts_client is not None:
-            await self.tts_client.close()
-        for service in (self.danmaku_hub, self.screen_capture, self.real_avatar_engine, self.llm_client):
-            if service is not None:
-                await service.close()
+        try:
+            await self.stop_session()
+            await self._cancel_welcome_task()
+            self._running = False
+            self._shutdown_event.set()
+            for task in tuple(self._tasks):
+                task.cancel()
+            if self._tasks:
+                await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._tasks.clear()
+            if self.asset_store is not None:
+                self.asset_store.close()
+            if self.audio_pipeline is not None:
+                await self.audio_pipeline.close()
+            elif self.tts_client is not None:
+                await self.tts_client.close()
+            for service in (self.danmaku_hub, self.screen_capture, self.real_avatar_engine):
+                if service is not None:
+                    await service.close()
+        finally:
+            if self.llm_client is not None:
+                await self.llm_client.close()
 
     def _create_task(self, coroutine: Coroutine[Any, Any, Any], name: str) -> asyncio.Task[Any]:
         task = asyncio.create_task(coroutine, name=name)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+
+        def handle_task_completion(completed_task: asyncio.Task[Any]) -> None:
+            self._tasks.discard(completed_task)
+            if completed_task.cancelled():
+                return
+            error = completed_task.exception()
+            if error is not None:
+                try:
+                    raise error.with_traceback(error.__traceback__)
+                except Exception:
+                    LOGGER.exception("Background task %s failed", completed_task.get_name())
+
+        task.add_done_callback(handle_task_completion)
         return task
+
+    def get_conversation_history(self, mode: str) -> list[dict[str, str]]:
+        return [dict(message) for message in self._conversation_history.get(mode, ())]
+
+    def record_conversation_turn(self, mode: str, user_text: str, assistant_text: str) -> None:
+        user_content = user_text.strip()
+        assistant_content = assistant_text.strip()
+        if not user_content or not assistant_content:
+            return
+        history = self._conversation_history.setdefault(mode, [])
+        history.extend(
+            (
+                {"role": "user", "content": user_content},
+                {"role": "assistant", "content": assistant_content},
+            )
+        )
+        del history[:-12]
+
+    def clear_conversation_history(self, mode: str | None = None) -> None:
+        if mode is None:
+            self._conversation_history.clear()
+        else:
+            self._conversation_history.pop(mode, None)
 
     async def health(self) -> dict[str, Any]:
         raw = await self.config_store.get_raw() if self.config_store is not None else {}
@@ -463,6 +503,8 @@ class AppRuntime:
                 return dict(self._runtime_config)
             config = await self.config_store.get_raw()
         self._runtime_config = dict(config)
+        if self.llm_client is not None:
+            await self.llm_client.update_config(self._runtime_config)
         if self.tts_client is not None:
             await self.tts_client.update_config(self._runtime_config.get("tts", {}))
         self.compliance_filter.enabled = bool(self._runtime_config.get("compliance_filter_enabled", True))
@@ -735,6 +777,7 @@ class AppRuntime:
 
     async def stop_session(self) -> dict[str, Any]:
         async with self._session_lock:
+            self.clear_conversation_history()
             if not self.session_active:
                 return {"session_id": None, "stopped": False, "stopped_at_ms": None}
             session_id = self.session_id
@@ -777,6 +820,7 @@ class AppRuntime:
         await self.initialize()
         if mode == self.mode:
             return {"mode": mode}
+        await self._cancel_welcome_task()
         if self.session_active and self.audio_pipeline is not None:
             await self.audio_pipeline.interrupt(reason="mode_switch")
         if self.current_director is not None:

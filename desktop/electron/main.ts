@@ -35,6 +35,7 @@ const ALLOWED_WEB_PERMISSIONS = new Set(["media", "display-capture", "clipboard-
 
 let mainWindow: BrowserWindow | null = null;
 let stageWindow: BrowserWindow | null = null;
+let desktopPetWindow: BrowserWindow | null = null;
 let sidecar: SidecarManager | null = null;
 let screenCapture: ScreenCaptureManager | null = null;
 let latestStatus: SidecarStatus | null = null;
@@ -374,9 +375,84 @@ async function openStageWindow(): Promise<void> {
   }
 }
 
+async function openDesktopPetWindow(): Promise<void> {
+  const manager = requireSidecar();
+  if (manager.getStatus().phase !== "ready") {
+    throw new Error("本地引擎尚未就绪，暂时无法打开透明桌面挂件舞台。");
+  }
+
+  if (desktopPetWindow && !desktopPetWindow.isDestroyed()) {
+    if (desktopPetWindow.isMinimized()) {
+      desktopPetWindow.restore();
+    }
+    desktopPetWindow.show();
+    desktopPetWindow.focus();
+    return;
+  }
+
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const margin = 24;
+  const width = Math.min(420, Math.max(1, workArea.width - margin * 2));
+  const height = Math.min(640, Math.max(1, workArea.height - margin * 2));
+  const x = Math.max(workArea.x + margin, workArea.x + workArea.width - width - margin);
+  const y = Math.max(workArea.y + margin, workArea.y + workArea.height - height - margin);
+
+  const window = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    transparent: true,
+    frame: false,
+    hasShadow: false,
+    alwaysOnTop: true,
+    resizable: true,
+    show: false,
+    backgroundColor: "#00000000",
+    title: "PersonaCast Desktop Pet",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      spellcheck: false,
+    },
+  });
+
+  desktopPetWindow = window;
+  installWindowNavigationGuards(window.webContents);
+  window.once("ready-to-show", () => {
+    if (!window.isDestroyed()) {
+      window.show();
+    }
+  });
+  window.on("closed", () => {
+    if (desktopPetWindow === window) {
+      desktopPetWindow = null;
+    }
+  });
+  await window.loadURL(`${SIDECAR_BASE_URL}/stage?transparent=1`);
+  if (!window.isDestroyed() && !window.isVisible()) {
+    window.show();
+  }
+}
+
+function toggleStageAlwaysOnTop(): boolean {
+  if (!stageWindow || stageWindow.isDestroyed()) {
+    return false;
+  }
+  const next = !stageWindow.isAlwaysOnTop();
+  stageWindow.setAlwaysOnTop(next);
+  return next;
+}
+
 function installMenuItemActions(): ApplicationMenuActions {
   return {
     openStageWindow,
+    openDesktopPetWindow,
+    toggleStageAlwaysOnTop,
     copyObsUrl: async () => {
       clipboard.writeText(OBS_BROWSER_SOURCE_URL);
       return OBS_BROWSER_SOURCE_URL;
@@ -413,6 +489,9 @@ function installIpcHandlers(): void {
   });
   ipcMain.handle("personacast:openStageWindow", async () => {
     await openStageWindow();
+  });
+  ipcMain.handle("personacast:openDesktopPetWindow", async () => {
+    await openDesktopPetWindow();
   });
   ipcMain.handle("personacast:copyObsUrl", async () => {
     clipboard.writeText(OBS_BROWSER_SOURCE_URL);
@@ -530,6 +609,10 @@ async function bootstrap(): Promise<void> {
 }
 
 app.setName("PersonaCast");
+app.commandLine.appendSwitch(
+  "proxy-bypass-list",
+  "127.0.0.1;localhost;::1;<local>",
+);
 app.setAppUserModelId(APP_ID);
 if (!app.isPackaged && process.env.PERSONACAST_DEV === undefined) {
   process.env.PERSONACAST_DEV = "1";
@@ -569,6 +652,10 @@ if (!hasSingleInstanceLock) {
     }
 
     quitPromise = (async () => {
+      const petWindow = desktopPetWindow;
+      if (petWindow && !petWindow.isDestroyed()) {
+        petWindow.close();
+      }
       try {
         await screenCapture?.stop();
       } catch (error) {

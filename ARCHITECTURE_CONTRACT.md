@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V3.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V4.0 Delivery Baseline**
 
 > 冻结日期：2026-12-16
 >
@@ -240,6 +240,12 @@ Electron 注入以下环境变量：
 
 `PERSONACAST_DATA_DIR` 存在时优先于默认路径。Sidecar 启动时创建目录，权限为当前用户可读写。
 
+用户启用 VPN、Clash 或系统代理时，本机回环流量必须绕过代理：
+
+- Electron 在 `app.whenReady()` 前调用 `app.commandLine.appendSwitch("proxy-bypass-list", "127.0.0.1;localhost;::1;<local>")`，renderer 对 `http://127.0.0.1:8765` 的 HTTP 与 WebSocket 连接不经过系统代理。
+- 启动 Sidecar 时，Electron 合并既有 `NO_PROXY` 与 `no_proxy` 的条目，按逗号拆分、去除首尾空白、忽略空项、大小写不敏感去重，保留首次出现的写法与顺序，并补齐 `127.0.0.1`、`localhost`、`::1`，再将同一个去重结果同时写入两个变量。
+- `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写形式保持原值，LLM 与火山引擎 API 的外部请求仍可使用用户代理。
+
 #### 1.6.3 就绪探测
 
 1. Electron 每 `250ms` 轮询 `GET http://127.0.0.1:8765/api/health`，单次超时 `500ms`。
@@ -259,19 +265,46 @@ Electron 注入以下环境变量：
 
 Sidecar 自身每 `5000ms` 检查 `PERSONACAST_PARENT_PID`。父进程不存在时，执行与 `POST /api/session/stop` 等价的清理并退出，避免孤儿进程占用 `8765`。
 
-#### 1.6.5 日志与单实例
+#### 1.6.5 日志、单实例与桌面窗口
 
 - Sidecar 的 `stdout`、`stderr` 写入 `PERSONACAST_LOG_DIR/backend.log`。
 - 单文件上限 `10MB`，保留 `3` 个滚动文件。
 - 日志中的 `api_key`、`access_token`、`cookie` 必须脱敏为 `****` 加末四位。
 - Electron 使用 `app.requestSingleInstanceLock()`。第二次启动只聚焦已有窗口，不启动第二个 Sidecar。
-- 所有外部链接通过 `shell.openExternal` 打开，Electron 窗口禁止新建任意 `BrowserWindow`。
+- 主进程只创建主控制台窗口、16:9 舞台预览窗口与透明桌面挂件窗口。透明桌面挂件由 `openDesktopPetWindow()` 创建，仅在 Sidecar `ready` 后可用；尺寸约 `420×640`，按 `screen.getPrimaryDisplay().workArea` 右下角定位并保留 `24px` 边距，启用 `transparent: true`、`frame: false`、`hasShadow: false`、`alwaysOnTop: true`、`resizable: true`，加载 `http://127.0.0.1:8765/stage?transparent=1`。
+- 桌面挂件窗口使用与主窗口、舞台预览相同的严格 `webPreferences` 与导航守卫；窗口关闭时清空 `desktopPetWindow`，`before-quit` 在停止 Sidecar 前先关闭该窗口。
+- `CmdOrCtrl+Shift+T` 打开透明桌面挂件舞台；`CmdOrCtrl+Shift+A` 切换已存在舞台预览的置顶状态，没有舞台预览时返回 `false`，不新开窗口。
+- 所有外部链接通过 `shell.openExternal` 打开；renderer 不得创建任意 `BrowserWindow`，受控窗口只能由主进程固定入口创建。
 
 #### 1.6.6 Preload 暴露接口
 
 `desktop/electron/preload.ts` 通过 `contextBridge.exposeInMainWorld("personacast", api)` 暴露以下接口，字段名固定：
 
 ```ts
+type SidecarPhase =
+  | "idle"
+  | "preflight"
+  | "starting"
+  | "waiting"
+  | "ready"
+  | "stopping"
+  | "stopped"
+  | "error";
+
+interface SidecarStatus {
+  phase: SidecarPhase;
+  message: string;
+  detail: string | null;
+  base_url: string;
+  port: number;
+  app_version: string;
+  data_dir: string;
+  models_dir: string;
+  log_dir: string;
+  log_path: string;
+  timestamp_ms: number;
+}
+
 interface PersonaCastBridge {
   getSidecarInfo(): Promise<{
     base_url: string;
@@ -287,13 +320,27 @@ interface PersonaCastBridge {
   getScreenCaptureSources(): Promise<Array<{
     id: string;
     name: string;
+    type: "screen" | "window";
     thumbnail_data_url: string;
   }>>;
   quit(): void;
+  getLoadingState(): Promise<SidecarStatus>;
+  onLoadingStatus(listener: (status: SidecarStatus) => void): () => void;
+  openStageWindow(): Promise<void>;
+  openDesktopPetWindow(): Promise<void>;
+  copyObsUrl(): Promise<string>;
+  startScreenCapture(config: {
+    source_id: string;
+    width?: number;
+    height?: number;
+    fps?: number;
+    jpeg_quality?: number;
+  }): Promise<void>;
+  stopScreenCapture(): Promise<void>;
 }
 ```
 
-`stage-web` 只能依赖 `window.personacast`，不得直接调用 Electron 模块。`getScreenCaptureSources` 仅用于控制台选择显示器；实际抓帧由 `desktop/electron/screen-capture.ts` 在主进程完成。`openExternal` 只允许打开以 `http://127.0.0.1:8765/stage` 开头的舞台预览地址，其他 URL 一律拒绝。
+`stage-web` 只能依赖 `window.personacast`，不得直接调用 Electron 模块。`openStageWindow` 打开 16:9 舞台预览；`openDesktopPetWindow` 打开透明桌面挂件舞台，两者均要求本地引擎 `ready`。`getScreenCaptureSources` 仅用于控制台选择显示器；实际抓帧由 `desktop/electron/screen-capture.ts` 在主进程完成。`openExternal` 只允许打开以 `http://127.0.0.1:8765/stage` 开头的舞台预览地址，其他 URL 一律拒绝。`onLoadingStatus` 返回取消订阅函数。
 
 ### 1.7 会话状态机与并发约束
 
@@ -3309,3 +3356,28 @@ Electron Builder 契约：
 4. 对应平台的 `package-macos` 或 `package-windows` 通过，产物可启动。
 5. 不新增测试文件、不引入本地构建、不泄露密钥。
 6. 变更说明明确指出影响面、验证结果与未覆盖项。
+
+## 7. V4.0 运行时增强摘要
+
+V4.0 在 Contract `v1.0.0` 的既有语义内强化长时间直播稳定性，不新增 REST 或 WebSocket 端点，不引入字段别名、兼容 Shim 或第二套执行入口。
+
+### 7.1 Backend
+
+- LLM HTTP 连接池持久复用，配置保存后热更新下一次请求参数，无需重启 Sidecar。
+- 流式响应中的 `<think>...</think>` 推理片段在进入字幕与 TTS 前过滤，不对外输出。
+- 对话按直播模式维护有界多轮记忆，跨模式隔离，避免上下文无限增长。
+- `AudioPipeline` 使用取消安全队列与并发串行化，旧 utterance 在打断后不再输出音频。
+
+### 7.2 Stage/Web
+
+- VRM 根据头部骨骼与 `THREE.Box3` 包围盒自动完成半身构图，适配不同身高的模型。
+- WebGL 上下文丢失与恢复有明确处理路径，舞台不因驱动重置而永久黑屏。
+- WebSocket 心跳增加 pong 超时判定并触发重连，覆盖半开连接。
+- 舞台浮层计时器在卸载与切换时清理，避免重复计时与过期回调。
+- React 根节点使用 `ErrorBoundary` 隔离渲染异常，保留可恢复的舞台壳层。
+
+### 7.3 Desktop
+
+- Electron renderer 通过 `proxy-bypass-list` 绕过本机回环代理；Sidecar 的 `NO_PROXY` 与 `no_proxy` 合并回环条目，同时保留外部 HTTPS 代理配置。
+- 新增无边框透明置顶桌面挂件舞台，快捷键 `CmdOrCtrl+Shift+T`。
+- 舞台预览支持置顶切换，快捷键 `CmdOrCtrl+Shift+A`。

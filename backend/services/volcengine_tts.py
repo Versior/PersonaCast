@@ -190,9 +190,11 @@ class VolcengineTTS:
     async def update_config(self, config: Mapping[str, Any] | object) -> None:
         updated_config = config.get("tts", config) if isinstance(config, Mapping) else getattr(config, "tts", config)
         async with self._connection_lock:
-            previous_fingerprint = self._current_fingerprint()
             self._config = updated_config
-            if previous_fingerprint != self._current_fingerprint():
+            if (
+                self._websocket is not None
+                and self._connection_fingerprint != self._current_fingerprint()
+            ):
                 await self._close_connection(send_finish=True)
 
     async def close(self) -> None:
@@ -353,8 +355,24 @@ class VolcengineTTS:
                                     style_rejected = True
                                     break
                             if message.event_id in {350, 351, 352}:
-                                if message.payload.startswith(b"{"):
-                                    response = json.loads(message.payload.decode("utf-8"))
+                                is_metadata = (
+                                    message.event_id in {350, 351}
+                                    or message.payload.lstrip().startswith(b"{")
+                                )
+                                if is_metadata:
+                                    try:
+                                        response = json.loads(message.payload.decode("utf-8"))
+                                    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                                        LOGGER.warning(
+                                            "Skipping malformed Volcengine TTS metadata frame (%s)",
+                                            type(error).__name__,
+                                        )
+                                        continue
+                                    if not isinstance(response, Mapping):
+                                        LOGGER.warning(
+                                            "Skipping malformed Volcengine TTS metadata frame (expected object)"
+                                        )
+                                        continue
                                     words.extend(_timestamps(response.get("result", response)))
                                 elif message.event_id == 352:
                                     audio_started = audio_started or bool(message.payload)

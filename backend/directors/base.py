@@ -101,9 +101,27 @@ class BaseDirector(ABC):
                 speaker=speaker,
             )
 
-    async def speak_llm(self, user_text: str, *, system_prompt: str, images: list[Mapping[str, str]] | None = None, audio: Mapping[str, str] | None = None) -> None:
-        if self.runtime.audio_pipeline is not None:
-            await self.runtime.audio_pipeline.speak_llm(system_prompt=system_prompt, user_text=user_text, images=images, audio=audio)
+    async def speak_llm(
+        self,
+        user_text: str,
+        *,
+        system_prompt: str,
+        images: list[Mapping[str, str]] | None = None,
+        audio: Mapping[str, str] | None = None,
+    ) -> str:
+        pipeline = self.runtime.audio_pipeline
+        if pipeline is None:
+            return ""
+        spoken_text = await pipeline.speak_llm(
+            system_prompt=system_prompt,
+            user_text=user_text,
+            images=images,
+            audio=audio,
+            history=self.runtime.get_conversation_history(self.mode),
+        )
+        if spoken_text:
+            self.runtime.record_conversation_turn(self.mode, user_text, spoken_text)
+        return spoken_text
 
     def build_system_prompt(self, scene_rules: str = "") -> str:
         persona = self.runtime._runtime_config.get("persona", {})

@@ -21,6 +21,7 @@ import type {
   ServerMessage,
   Story,
   StoryState,
+  StateSnapshot,
   SubtitleDelta,
 } from '@/types/contract';
 import { AvatarCanvas, type StagePerformance } from './AvatarCanvas';
@@ -34,6 +35,8 @@ function useTransparentMode() {
 }
 
 export function LiveStage() {
+  type OverlayTimerKey = 'highlight_price' | 'show_coupon' | 'flash_alert' | 'danmaku';
+
   const transparent = useTransparentMode();
   const preview = new URLSearchParams(window.location.search).get('preview') === '1';
   const [viewport, setViewport] = useState({
@@ -68,15 +71,18 @@ export function LiveStage() {
   const [motionAt, setMotionAt] = useState(0);
   const latestFrame = useRef<RealFrame | null>(null);
   const gaze = useRef({ x: 0, y: 0 });
+  const timersRef = useRef<Record<OverlayTimerKey, number | null>>({
+    highlight_price: null,
+    show_coupon: null,
+    flash_alert: null,
+    danmaku: null,
+  });
+  const snapshotRef = useRef<StateSnapshot | null>(null);
+  const productRef = useRef<Product | null>(null);
   const previewSilent = preview;
   const audio = useAudioQueue({ muted: previewSilent });
-  const socket = useStageSocket({
-    role: 'stage',
-    transparent,
-    enabled: health === 'ready',
-    onMessage: handleServerMessage,
-  });
-  const snapshot = socket.last_snapshot;
+  const audioRef = useRef(audio);
+  audioRef.current = audio;
 
   const setMotionState = useCallback((nextEmotion: Emotion, nextMotion: Motion) => {
     setEmotion(nextEmotion);
@@ -86,11 +92,31 @@ export function LiveStage() {
 
   const updateProduct = useCallback(
     (next: Product | null, visible: boolean, coupon: boolean) => {
+      productRef.current = next;
       setProduct(next);
       setProductVisible(visible);
       setCouponVisible(coupon);
     },
     [],
+  );
+
+  const clearOverlayTimer = useCallback((key: OverlayTimerKey) => {
+    const timer = timersRef.current[key];
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timersRef.current[key] = null;
+    }
+  }, []);
+
+  const scheduleOverlayTimer = useCallback(
+    (key: OverlayTimerKey, callback: () => void, delay: number) => {
+      clearOverlayTimer(key);
+      timersRef.current[key] = window.setTimeout(() => {
+        timersRef.current[key] = null;
+        callback();
+      }, delay);
+    },
+    [clearOverlayTimer],
   );
 
   const onServerMessage = useCallback((message: ServerMessage) => {
@@ -100,19 +126,15 @@ export function LiveStage() {
         setMotionState(ctrl.emotion, ctrl.motion);
         if (ctrl.ui === 'highlight_price') {
           setHighlightPrice(ctrl.ui_data);
-          updateProduct(
-            snapshot ? snapshot.active_product : product,
-            true,
-            false,
-          );
-          window.setTimeout(() => setProductVisible(false), 6000);
+          updateProduct(productRef.current, true, false);
+          scheduleOverlayTimer('highlight_price', () => setProductVisible(false), 6000);
         } else if (ctrl.ui === 'show_coupon') {
           setCouponText(ctrl.ui_data.coupon_text);
           setCouponVisible(true);
-          window.setTimeout(() => setCouponVisible(false), 6000);
+          scheduleOverlayTimer('show_coupon', () => setCouponVisible(false), 6000);
         } else if (ctrl.ui === 'flash_alert') {
           setAlert({ text: ctrl.ui_data.text, level: ctrl.ui_data.level });
-          window.setTimeout(() => setAlert(null), 6000);
+          scheduleOverlayTimer('flash_alert', () => setAlert(null), 6000);
         } else if (ctrl.ui === 'vote_start') {
           setVotePrompt('');
         }
@@ -122,11 +144,11 @@ export function LiveStage() {
         setSubtitle(message.payload);
         break;
       case 'audio_chunk':
-        audio.enqueueAudioChunk(message.payload as AudioChunk);
-        setAudioContextState(audio.context_state);
+        audioRef.current.enqueueAudioChunk(message.payload as AudioChunk);
+        setAudioContextState(audioRef.current.context_state);
         break;
       case 'interrupt':
-        audio.clearAudioQueue();
+        audioRef.current.clearAudioQueue();
         latestFrame.current = null;
         setMotionState('surprised', message.payload.filler_motion);
         break;
@@ -134,6 +156,8 @@ export function LiveStage() {
         latestFrame.current = message.payload;
         break;
       case 'product_update': {
+        clearOverlayTimer('highlight_price');
+        clearOverlayTimer('show_coupon');
         const update = message.payload;
         const active = update.products.find((item) => item.id === update.active_product_id) ?? null;
         updateProduct(active, update.highlight_price, update.show_coupon);
@@ -147,37 +171,55 @@ export function LiveStage() {
       case 'danmaku_event':
         if (!message.payload.dropped && message.payload.text) {
           setDanmaku(message.payload.text);
-          window.setTimeout(() => setDanmaku(''), 5000);
+          scheduleOverlayTimer('danmaku', () => setDanmaku(''), 5000);
         }
         break;
-      case 'state_snapshot':
-        setProduct(message.payload.active_product);
-        setProductVisible(
+      case 'state_snapshot': {
+        clearOverlayTimer('highlight_price');
+        clearOverlayTimer('show_coupon');
+        const previousSnapshot = snapshotRef.current;
+        snapshotRef.current = message.payload;
+        updateProduct(
+          message.payload.active_product,
           message.payload.mode === 'ECOMMERCE' &&
             message.payload.active_product !== null,
+          false,
         );
-        setCouponVisible(false);
         setHighlightPrice(null);
         setCouponText(message.payload.active_product?.coupon_text ?? '');
         setVoteState(message.payload.story_state);
         if (
-          snapshot &&
-          (snapshot.avatar.avatar_type !== message.payload.avatar.avatar_type ||
-            snapshot.avatar.asset_id !== message.payload.avatar.asset_id ||
-            snapshot.avatar.model_url !== message.payload.avatar.model_url ||
-            snapshot.avatar.real_driver !== message.payload.avatar.real_driver)
+          previousSnapshot &&
+          (previousSnapshot.avatar.avatar_type !== message.payload.avatar.avatar_type ||
+            previousSnapshot.avatar.asset_id !== message.payload.avatar.asset_id ||
+            previousSnapshot.avatar.model_url !== message.payload.avatar.model_url ||
+            previousSnapshot.avatar.real_driver !== message.payload.avatar.real_driver)
         ) {
           latestFrame.current = null;
         }
         break;
+      }
       default:
         break;
     }
-  }, [audio, product, setMotionState, snapshot, updateProduct]);
+  }, [clearOverlayTimer, scheduleOverlayTimer, setMotionState, updateProduct]);
 
-  function handleServerMessage(message: ServerMessage) {
-    onServerMessage(message);
-  }
+  const socket = useStageSocket({
+    role: 'stage',
+    transparent,
+    enabled: health === 'ready',
+    onMessage: onServerMessage,
+  });
+  const snapshot = socket.last_snapshot;
+  snapshotRef.current = snapshot;
+
+  useEffect(() => {
+    productRef.current = product;
+  }, [product]);
+
+  useEffect(() => () => {
+    (Object.keys(timersRef.current) as OverlayTimerKey[]).forEach(clearOverlayTimer);
+  }, [clearOverlayTimer]);
 
   const performanceSample = useCallback(
     (now: number): StagePerformance => {

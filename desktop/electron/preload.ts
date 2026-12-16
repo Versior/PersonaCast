@@ -16,6 +16,7 @@ export interface PersonaCastBridge {
   getLoadingState(): Promise<SidecarStatus>;
   onLoadingStatus(listener: (status: SidecarStatus) => void): () => void;
   openStageWindow(): Promise<void>;
+  openDesktopPetWindow(): Promise<void>;
   copyObsUrl(): Promise<string>;
   startScreenCapture(config: ScreenCaptureStartConfig): Promise<void>;
   stopScreenCapture(): Promise<void>;
@@ -56,6 +57,9 @@ const bridge: PersonaCastBridge = {
   },
   openStageWindow: async () => {
     await ipcRenderer.invoke("personacast:openStageWindow");
+  },
+  openDesktopPetWindow: async () => {
+    await ipcRenderer.invoke("personacast:openDesktopPetWindow");
   },
   copyObsUrl: async () =>
     (await ipcRenderer.invoke("personacast:copyObsUrl")) as string,

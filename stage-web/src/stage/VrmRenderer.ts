@@ -204,7 +204,22 @@ export class VrmRenderer implements AvatarRenderer {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
+  private contextLost = false;
+  private lastRenderedWidth = -1;
+  private lastRenderedHeight = -1;
+  private lastRequestedWidth = -1;
+  private lastRequestedHeight = -1;
   private readonly lookAtTarget = new THREE.Object3D();
+  private readonly onContextLost = (event: Event) => {
+    event.preventDefault();
+    this.contextLost = true;
+    this.notice('WebGL 图形上下文已丢失，正在等待恢复。');
+  };
+  private readonly onContextRestored = () => {
+    this.contextLost = false;
+    this.notice('');
+    this.syncViewport(true);
+  };
   private vrm: VRM | null = null;
   private loadToken = 0;
   private readonly emotionWeights: Record<EmotionExpression, number> = {
@@ -226,6 +241,8 @@ export class VrmRenderer implements AvatarRenderer {
       return;
     }
     try {
+      const initialWidth = canvas.width;
+      const initialHeight = canvas.height;
       this.renderer = new THREE.WebGLRenderer({
         canvas,
         alpha: true,
@@ -233,7 +250,12 @@ export class VrmRenderer implements AvatarRenderer {
         premultipliedAlpha: false,
       });
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      this.renderer.setSize(canvas.width, canvas.height, false);
+      this.lastRequestedWidth = initialWidth;
+      this.lastRequestedHeight = initialHeight;
+      this.lastRenderedWidth = canvas.width;
+      this.lastRenderedHeight = canvas.height;
+      this.canvas.addEventListener('webglcontextlost', this.onContextLost);
+      this.canvas.addEventListener('webglcontextrestored', this.onContextRestored);
       this.renderer.setClearColor(0x000000, 0);
       this.scene = new THREE.Scene();
       this.fallback = createProceduralAvatar();
@@ -241,6 +263,8 @@ export class VrmRenderer implements AvatarRenderer {
       this.camera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
       this.camera.position.set(0, 1.25, 4.6);
       this.camera.add(this.lookAtTarget);
+      this.scene.add(this.camera);
+      this.syncViewport(true);
       this.scene.add(new THREE.HemisphereLight(0xcbdcff, 0x192033, 1.35));
 
       const key = new THREE.DirectionalLight(0xffe4c5, 2.6);
@@ -285,8 +309,11 @@ export class VrmRenderer implements AvatarRenderer {
         }
         this.vrm = loaded;
         this.scene.add(loaded.scene);
+        this.frameModel(loaded);
       }, undefined, () => notice('VRM 资产加载失败，已启用程序化形象。'));
     } catch {
+      this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
       notice('VRM WebGL 初始化失败，已启用程序化形象。');
       this.renderer = null;
     }
@@ -294,6 +321,8 @@ export class VrmRenderer implements AvatarRenderer {
 
   draw(frame: AvatarFrame) {
     if (!this.renderer || !this.scene || !this.camera) return;
+    this.syncViewport();
+    if (this.contextLost) return;
     if (!this.vrm) {
       if (this.fallback) this.drawFallback(frame);
       this.renderer.render(this.scene, this.camera);
@@ -317,6 +346,8 @@ export class VrmRenderer implements AvatarRenderer {
 
   dispose() {
     this.loadToken += 1;
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     if (this.vrm && this.scene) {
       this.scene.remove(this.vrm.scene);
       VRMUtils.deepDispose(this.vrm.scene);
@@ -330,6 +361,63 @@ export class VrmRenderer implements AvatarRenderer {
     }
     this.fallback = null;
     this.scene = null;
+  }
+
+  private syncViewport(force = false) {
+    if (!this.renderer || !this.camera) return;
+    const width = this.canvas.width;
+    const height = this.canvas.height;
+    if (!force && width === this.lastRenderedWidth && height === this.lastRenderedHeight) {
+      return;
+    }
+
+    this.camera.aspect = Math.max(1, width) / Math.max(1, height);
+    this.camera.updateProjectionMatrix();
+    const canvasMatchesLastRender =
+      width === this.lastRenderedWidth && height === this.lastRenderedHeight;
+    const requestedWidth =
+      force && canvasMatchesLastRender ? this.lastRequestedWidth : width;
+    const requestedHeight =
+      force && canvasMatchesLastRender ? this.lastRequestedHeight : height;
+    this.renderer.setSize(requestedWidth, requestedHeight, false);
+    this.lastRequestedWidth = requestedWidth;
+    this.lastRequestedHeight = requestedHeight;
+    this.lastRenderedWidth = this.canvas.width;
+    this.lastRenderedHeight = this.canvas.height;
+  }
+
+  private frameModel(model: VRM) {
+    const camera = this.camera;
+    if (!camera) return;
+
+    model.scene.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(model.scene);
+    const size = bounds.getSize(new THREE.Vector3());
+    const center = bounds.getCenter(new THREE.Vector3());
+    const head = model.humanoid?.getNormalizedBoneNode('head');
+    const chest =
+      model.humanoid?.getNormalizedBoneNode('chest') ??
+      model.humanoid?.getNormalizedBoneNode('neck');
+    const headPosition = head?.getWorldPosition(new THREE.Vector3());
+    const chestPosition = chest?.getWorldPosition(new THREE.Vector3());
+    const modelHeight = Math.max(size.y, 0.1);
+    const headY = headPosition?.y ?? bounds.max.y - modelHeight * 0.12;
+    const chestY = chestPosition?.y ?? headY - modelHeight * 0.42;
+    const frameTop = Math.max(bounds.max.y, headY + modelHeight * 0.04) + modelHeight * 0.04;
+    const frameHeight = Math.max(frameTop - chestY, modelHeight * 0.2) * 1.08;
+    const targetY = frameTop - frameHeight / 2;
+    const verticalFov = THREE.MathUtils.degToRad(camera.fov);
+    const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * camera.aspect);
+    const verticalDistance = frameHeight / (2 * Math.tan(verticalFov / 2));
+    const horizontalDistance = Math.max(size.x, modelHeight * 0.2) / (2 * Math.tan(horizontalFov / 2));
+    const distance = Math.max(verticalDistance, horizontalDistance) * 1.08;
+
+    camera.position.set(center.x, targetY, center.z + distance);
+    camera.near = Math.max(0.01, distance / 100);
+    camera.far = Math.max(20, distance * 10);
+    camera.lookAt(center.x, targetY, center.z);
+    camera.updateProjectionMatrix();
+    this.scene?.updateMatrixWorld(true);
   }
 
   private drawFallback(frame: AvatarFrame) {
