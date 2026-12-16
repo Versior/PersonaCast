@@ -26,10 +26,13 @@ const WEBHOOK_SAMPLE_EVENTS: DanmakuWebhookEventInput[] = [
 interface DanmakuPanelProps {
   events: DanmakuEvent[];
   connected: boolean;
+  sessionActive: boolean;
   onChanged: () => void;
 }
 
-export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps) {
+type EventFilter = 'ALL' | DanmakuPriority | 'DROPPED';
+
+export function DanmakuPanel({ events, connected, sessionActive, onChanged }: DanmakuPanelProps) {
   const [platform, setPlatform] = useState<DanmakuPlatform>('mock');
   const [room, setRoom] = useState('mock');
   const [cookie, setCookie] = useState('');
@@ -41,6 +44,9 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
   const [viewerError, setViewerError] = useState('');
   const [webhookFeedback, setWebhookFeedback] = useState('');
   const [webhookResult, setWebhookResult] = useState<{ accepted: number; dropped: number } | null>(null);
+  const [eventFilter, setEventFilter] = useState<EventFilter>('ALL');
+  const [eventSearch, setEventSearch] = useState('');
+  const [replyingId, setReplyingId] = useState<string | null>(null);
 
   const refreshViewers = useCallback(async () => {
     setViewerBusy(true);
@@ -140,6 +146,36 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
     }
   }
 
+  async function replyToEvent(event: DanmakuEvent) {
+    setReplyingId(event.id);
+    setError('');
+    try {
+      await api.chatSession({ user: event.user, text: event.text, interrupt: true });
+      onChanged();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setReplyingId(null);
+    }
+  }
+
+  const matchingEvents = [...events]
+    .sort((left, right) => right.created_at_ms - left.created_at_ms)
+    .filter((event) => {
+      if (eventFilter === 'DROPPED' && !event.dropped) return false;
+      if (eventFilter !== 'ALL' && eventFilter !== 'DROPPED' && event.priority !== eventFilter) return false;
+      const query = eventSearch.trim().toLocaleLowerCase();
+      return query === '' || `${event.user} ${event.text}`.toLocaleLowerCase().includes(query);
+    })
+    .slice(0, 60);
+  const eventFilterCounts: Record<EventFilter, number> = {
+    ALL: events.length,
+    P0: events.filter((event) => event.priority === 'P0').length,
+    P1: events.filter((event) => event.priority === 'P1').length,
+    P2: events.filter((event) => event.priority === 'P2').length,
+    DROPPED: events.filter((event) => event.dropped).length,
+  };
+
   return (
     <section className="pc-panel">
       <div className="pc-heading">
@@ -192,13 +228,26 @@ export function DanmakuPanel({ events, connected, onChanged }: DanmakuPanelProps
         <button type="submit" disabled={busy}>发送到队列</button>
       </form>
       {error && <p className="pc-error" role="alert">{error}</p>}
+      <div className="pc-danmaku-toolbar">
+        <div className="pc-filter-tabs" role="group" aria-label="弹幕优先级与状态筛选">
+          {(['ALL', 'P0', 'P1', 'P2', 'DROPPED'] as const).map((filter) => <button
+            type="button"
+            className={eventFilter === filter ? 'is-active' : ''}
+            aria-pressed={eventFilter === filter}
+            key={filter}
+            onClick={() => setEventFilter(filter)}
+          ><span>{filter === 'ALL' ? '全部' : filter === 'DROPPED' ? '已过滤' : filter}</span><small>{eventFilterCounts[filter]}</small></button>)}
+        </div>
+        <input type="search" value={eventSearch} onChange={(event) => setEventSearch(event.target.value)} placeholder="搜索观众昵称或弹幕内容…" aria-label="搜索弹幕" />
+      </div>
       <div className="pc-event-list">
-        {events.slice(-12).reverse().map((event) => (
-          <div className={`pc-event ${event.dropped ? 'is-dropped' : ''}`} key={event.id}>
-            <div><strong>{event.user}</strong><span>{event.priority}</span></div>
+        {matchingEvents.length === 0 && <p className="pc-muted">没有符合条件的弹幕。</p>}
+        {matchingEvents.map((event) => (
+          <article className={`pc-event ${event.dropped ? 'is-dropped' : ''}`} key={event.id}>
+            <div className="pc-event-head"><strong>{event.user}</strong><span>{event.priority}</span><time>{new Date(event.created_at_ms).toLocaleTimeString()}</time></div>
             <p>{event.text}</p>
-            {event.dropped && <small>{event.drop_reason}</small>}
-          </div>
+            {event.dropped ? <small>{event.drop_reason}</small> : <button className="pc-event-reply" type="button" disabled={!sessionActive || replyingId !== null} onClick={() => void replyToEvent(event)}>{replyingId === event.id ? '回复中…' : '让主播回复'}</button>}
+          </article>
         ))}
       </div>
       <section className="pc-viewer-memory">

@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V4.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V5.0 Delivery Baseline**
 
 > 冻结日期：2026-12-16
 >
@@ -1385,6 +1385,129 @@ subtitle_delta(seq=m, is_final=true)
 空闲态调用返回 `session_id=null`、`stopped=false`、`stopped_at_ms=null`，HTTP 仍为 `200`。
 
 副作用：活动会话时清空音频队列，发送 `interrupt(reason="session_stop")`，取消未完成的欢迎任务，将 `tts_connected` 置为 `false`，广播 `state_snapshot`。复用的 TTS WebSocket 在正常停止路径不关闭；取消排空失败时按 3.10.2 关闭。空闲态不发送 `interrupt`。弹幕连接与屏幕采集配置保留。
+
+#### 4.3.5.1 `POST /api/session/chat`
+
+请求：
+
+```json
+{
+  "text": "这款冷萃咖啡液适合什么人群？",
+  "user": "运营",
+  "interrupt": true
+}
+```
+
+`extra="forbid"`，未知字段返回 `400 INVALID_ARGUMENT`。
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `text` | string | 必填；去首尾空白后 1 到 500 字符 |
+| `user` | string | 可省略，默认 `"主播测试"`；提供时为 1 到 64 字符，例如 `"运营"` 或观众昵称 |
+| `interrupt` | boolean | 可省略，默认 `true`；回复前是否打断当前正在播报的语音 |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "mode": "ECOMMERCE",
+    "user_text": "这款冷萃咖啡液适合什么人群？",
+    "spoken_text": "这款零糖零脂，特别适合上班族和减脂期家人日常提神。",
+    "history_turns": 1
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `mode` | `Mode` | 本次回复使用的当前模式 |
+| `user_text` | string | 服务端校验并 trim 后的用户输入 |
+| `spoken_text` | string | 剥离 `<ctrl>` 标签后进入字幕与 TTS 的播报文本 |
+| `history_turns` | integer | 写入本次问答后，当前模式历史中已保存的对话轮数（每轮包含 1 条 `user` 与 1 条 `assistant` 消息） |
+
+语义：
+
+1. 要求存在活动会话；无活动会话返回 `409 SESSION_NOT_ACTIVE`。
+2. 请求经当前模式的 director 处理，携带当前场景上下文与观众记忆，回复追加到当前模式的有界多轮历史，不跨模式共享。
+3. 回复通过 `/ws/stage` 流式下发 `<ctrl>` 标签、字幕与 TTS 音频。
+
+错误：`400 INVALID_ARGUMENT`、`409 SESSION_NOT_ACTIVE`、`502 UPSTREAM_AUTH_FAILED`、`502 UPSTREAM_UNAVAILABLE`、`503 SERVICE_UNAVAILABLE`。
+
+#### 4.3.5.2 `GET /api/session/history`
+
+查询参数：
+
+| 参数 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `mode` | `Mode` | 可省略；省略时取当前生效模式；`Mode` 为 `"ECOMMERCE" \| "GAMING" \| "STORY" \| "VOICE_CHAT"` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "mode": "ECOMMERCE",
+    "max_turns": 6,
+    "messages": [
+      {
+        "role": "user",
+        "content": "这款冷萃咖啡液适合什么人群？"
+      },
+      {
+        "role": "assistant",
+        "content": "这款零糖零脂，特别适合上班族和减脂期家人日常提神。"
+      }
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `mode` | `Mode` | 本次查询的模式 |
+| `max_turns` | integer | 该模式历史保留的对话轮数上限（默认 `6` 轮，对应最多 `12` 条 `user`/`assistant` 消息） |
+| `messages` | array | 按时间顺序排列的历史消息，最多保留最近 `max_turns` 轮（`max_turns * 2` 条） |
+| `messages[].role` | `"user" \| "assistant"` | 消息角色 |
+| `messages[].content` | string | 消息文本 |
+
+错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`。
+
+#### 4.3.5.3 `DELETE /api/session/history`
+
+查询参数：
+
+| 参数 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `mode` | `Mode` | 可省略；`all=false` 时省略取当前生效模式；`Mode` 为 `"ECOMMERCE" \| "GAMING" \| "STORY" \| "VOICE_CHAT"` |
+| `all` | boolean | 可省略，默认 `false`；仅接受 `true` 或 `false`；`true` 时清空全部 4 个模式 |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "mode": "ECOMMERCE",
+    "cleared_count": 4
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `mode` | `Mode \| null` | 本次清理的模式；`all=true` 时为 `null` |
+| `cleared_count` | integer | 实际清除的消息条数 |
+
+语义：
+
+1. `all=true` 时清空全部 4 个模式的对话历史，`mode` 不限定清理范围。
+2. `all=false` 时清空指定 `mode`，未提供 `mode` 时清空当前生效模式。
+3. 清理幂等；历史已空时返回 `cleared_count=0`，HTTP 仍为 `200`。
+
+错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`。
 
 #### 4.3.6 `PUT /api/mode`
 
@@ -3381,3 +3504,35 @@ V4.0 在 Contract `v1.0.0` 的既有语义内强化长时间直播稳定性，�
 - Electron renderer 通过 `proxy-bypass-list` 绕过本机回环代理；Sidecar 的 `NO_PROXY` 与 `no_proxy` 合并回环条目，同时保留外部 HTTPS 代理配置。
 - 新增无边框透明置顶桌面挂件舞台，快捷键 `CmdOrCtrl+Shift+T`。
 - 舞台预览支持置顶切换，快捷键 `CmdOrCtrl+Shift+A`。
+
+## 8. V5.0 导播台与多功能工作台升级
+
+V5.0 在 Contract `v1.0.0` 上增量加入导播台与 AI 交互工作台能力，不引入字段别名、兼容 Shim 或第二套执行入口。会话对话与历史接口见 4.3.5.1 到 4.3.5.3。
+
+### 8.1 顶部导播条
+
+- 提供 4 模式分段切换栏：电商带货（`ECOMMERCE`）、游戏陪玩（`GAMING`）、深夜故事（`STORY`）、语音连麦（`VOICE_CHAT`）。
+- 提供直播实时计时器，随活动会话推进计时。
+- 常驻紧急硬打断按钮，与全局快捷键 `Cmd/Ctrl+Shift+X` 同步。
+
+### 8.2 总览工作台
+
+- 内置实时 AI 对话输入框，对接 `POST /api/session/chat`。
+- 多轮记忆面板支持查看与清空，分别对接 `GET /api/session/history` 与 `DELETE /api/session/history`，可按模式清理或全量清空。
+- 提供一键启动透明桌面挂件舞台的入口。
+
+### 8.3 形象面板
+
+- 情绪与动作标签使用全中文名称选择。
+- 提供构图缩放与 X/Y 偏移滑块调节。
+- 支持开播前本地实时预览。
+
+### 8.4 弹幕面板
+
+- 支持按优先级（`P0`、`P1`、`P2`）与关键词实时筛选弹幕。
+- 支持对单条弹幕一键发起 AI 回复。
+
+### 8.5 人工接管面板
+
+- 提供定时暖场话术轮播器，按设定周期触发暖场播报。
+- 提供快捷键速查条。

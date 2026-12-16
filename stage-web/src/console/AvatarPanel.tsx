@@ -4,10 +4,28 @@ import { AVATAR_TYPES, EMOTIONS, MOTIONS, REAL_DRIVERS } from '@/types/contract'
 import type { AvatarState, Emotion, HardwareProfile, Motion } from '@/types/contract';
 
 const slots = ['idle', 'talk', 'wave', 'point_card', 'nod', 'cheer', 'shocked', 'listen'] as const;
-const previewEmotions: Emotion[] = ['happy', 'surprised', 'angry', 'sad', 'neutral'];
-const previewMotions: Motion[] = ['wave', 'cheer', 'point_card', 'nod', 'shocked', 'listen', 'talk', 'idle'];
-interface AvatarPanelProps { avatar: AvatarState; hardware: HardwareProfile | null; onSaved: () => void; }
-export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
+const EMOTION_LABELS: Record<Emotion, string> = {
+  neutral: '自然',
+  happy: '开心',
+  excited: '兴奋',
+  surprised: '惊讶',
+  sad: '难过',
+  angry: '生气',
+  thinking: '思考',
+  whisper: '耳语',
+};
+const MOTION_LABELS: Record<Motion, string> = {
+  idle: '待机',
+  talk: '说话',
+  wave: '挥手',
+  point_card: '指商品卡',
+  nod: '点头',
+  cheer: '欢呼',
+  shocked: '震惊',
+  listen: '倾听',
+};
+interface AvatarPanelProps { avatar: AvatarState; hardware: HardwareProfile | null; sessionActive: boolean; onSaved: () => void; }
+export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: AvatarPanelProps) {
   const [type, setType] = useState(avatar.avatar_type);
   const [driver, setDriver] = useState(avatar.real_driver ?? 'realtime-video-canvas');
   const [modelUrl, setModelUrl] = useState(avatar.model_url ?? '');
@@ -42,6 +60,7 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
     setEmotion(nextEmotion);
     setMotion(nextMotion);
     preview(nextEmotion, nextMotion);
+    if (!sessionActive) return;
     setPreviewBusy(true);
     setError('');
     try {
@@ -116,9 +135,27 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
         </select>
       </label>}
       <label className="pc-wide">模型地址<input value={modelUrl} onChange={(event) => setModelUrl(event.target.value)} placeholder="上传资产后自动填入" /></label>
-      <label>缩放<input type="number" min={0.1} max={4} step={0.01} value={position.scale} onChange={(event) => setPosition({ ...position, scale: Number(event.target.value) })} /></label>
-      <label>水平偏移<input type="number" min={-1920} max={1920} value={position.offset_x} onChange={(event) => setPosition({ ...position, offset_x: Number(event.target.value) })} /></label>
-      <label>垂直偏移<input type="number" min={-1080} max={1080} value={position.offset_y} onChange={(event) => setPosition({ ...position, offset_y: Number(event.target.value) })} /></label>
+    </div>
+    <div className="pc-transform-grid">
+      <label className="pc-slider-field">缩放
+        <div className="pc-slider-control">
+          <input type="range" min={0.5} max={2} step={0.01} value={Math.min(2, Math.max(0.5, position.scale))} onChange={(event) => setPosition((current) => ({ ...current, scale: Number(event.target.value) }))} />
+          <input type="number" min={0.1} max={4} step={0.01} value={position.scale} onChange={(event) => setPosition((current) => ({ ...current, scale: Number(event.target.value) }))} />
+        </div>
+      </label>
+      <label className="pc-slider-field">水平偏移
+        <div className="pc-slider-control">
+          <input type="range" min={-480} max={480} step={1} value={Math.min(480, Math.max(-480, position.offset_x))} onChange={(event) => setPosition((current) => ({ ...current, offset_x: Number(event.target.value) }))} />
+          <input type="number" min={-1920} max={1920} step={1} value={position.offset_x} onChange={(event) => setPosition((current) => ({ ...current, offset_x: Number(event.target.value) }))} />
+        </div>
+      </label>
+      <label className="pc-slider-field">垂直偏移
+        <div className="pc-slider-control">
+          <input type="range" min={-360} max={360} step={1} value={Math.min(360, Math.max(-360, position.offset_y))} onChange={(event) => setPosition((current) => ({ ...current, offset_y: Number(event.target.value) }))} />
+          <input type="number" min={-1080} max={1080} step={1} value={position.offset_y} onChange={(event) => setPosition((current) => ({ ...current, offset_y: Number(event.target.value) }))} />
+        </div>
+      </label>
+      <button type="button" onClick={() => setPosition({ scale: 1, offset_x: 0, offset_y: 0 })}>一键归位</button>
     </div>
     <div className="pc-upload-row">
       <label className="pc-upload">上传 {assetLabel}
@@ -126,7 +163,7 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
       </label>
       {type === 'real_human' && <>
         <label>视频状态
-          <select disabled={busy} value={videoSlot} onChange={(event) => setVideoSlot(event.target.value as typeof videoSlot)}>{slots.map((slot) => <option key={slot}>{slot}</option>)}</select>
+          <select disabled={busy} value={videoSlot} onChange={(event) => setVideoSlot(event.target.value as typeof videoSlot)}>{slots.map((slot) => <option key={slot} value={slot}>{MOTION_LABELS[slot]}</option>)}</select>
         </label>
         <label className="pc-upload">上传状态视频
           <input type="file" accept=".mp4,.webm,.mov" disabled={busy} onChange={(event) => void upload(event.target.files?.[0], 'real_video')} />
@@ -134,7 +171,7 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
       </>}
     </div>
     {type === 'real_human' && <div className="pc-video-grid">
-      {slots.map((slot) => <label key={slot}>{slot}
+      {slots.map((slot) => <label key={slot}>{MOTION_LABELS[slot]}
         <input value={videos[slot] ?? ''} onChange={(event) => setVideos((current) => ({ ...current, [slot]: event.target.value || null }))} placeholder="未配置" />
       </label>)}
     </div>}
@@ -142,8 +179,8 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
       <div>
         <h3>动作预览</h3>
         <div className="pc-fields">
-          <label>情绪<select value={emotion} onChange={(event) => changeEmotion(event.target.value as Emotion)}>{EMOTIONS.map((item) => <option key={item}>{item}</option>)}</select></label>
-          <label>动作<select value={motion} onChange={(event) => changeMotion(event.target.value as Motion)}>{MOTIONS.map((item) => <option key={item}>{item}</option>)}</select></label>
+          <label>情绪<select value={emotion} onChange={(event) => changeEmotion(event.target.value as Emotion)}>{EMOTIONS.map((item) => <option key={item} value={item}>{EMOTION_LABELS[item]}</option>)}</select></label>
+          <label>动作<select value={motion} onChange={(event) => changeMotion(event.target.value as Motion)}>{MOTIONS.map((item) => <option key={item} value={item}>{MOTION_LABELS[item]}</option>)}</select></label>
         </div>
         <p className="pc-muted">舞台帧率 {fps === null ? '—' : `${fps.toFixed(0)} FPS`}</p>
       </div>
@@ -151,25 +188,26 @@ export function AvatarPanel({ avatar, hardware, onSaved }: AvatarPanelProps) {
     </div>
     <section className="pc-action-toolbar" aria-label="动作与表情现场联调">
       <div className="pc-heading"><h3>动作与表情现场联调</h3>{previewBusy && <span className="pc-muted" role="status">正在触发舞台播报…</span>}</div>
+      {!sessionActive && <p className="pc-toolbar-hint">当前未开播，已同步局部动作预览；开播后点击将同步舞台语音播报</p>}
       <section>
         <strong>情绪</strong>
-        <div>{previewEmotions.map((value) => <button
+        <div>{EMOTIONS.map((value) => <button
           type="button"
           className={emotion === value ? 'is-selected' : ''}
           disabled={previewBusy}
           key={value}
           onClick={() => void takePreview(value, motion)}
-        >{value}</button>)}</div>
+        >{EMOTION_LABELS[value]}</button>)}</div>
       </section>
       <section>
         <strong>动作</strong>
-        <div>{previewMotions.map((value) => <button
+        <div>{MOTIONS.map((value) => <button
           type="button"
           className={motion === value ? 'is-selected' : ''}
           disabled={previewBusy}
           key={value}
           onClick={() => void takePreview(emotion, value)}
-        >{value}</button>)}</div>
+        >{MOTION_LABELS[value]}</button>)}</div>
       </section>
     </section>
     {error && <p className="pc-error" role="alert">{error}</p>}

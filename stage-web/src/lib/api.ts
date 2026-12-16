@@ -22,6 +22,7 @@ import type {
   HardwareProfile,
   HardwareResponseData,
   HealthData,
+  Mode,
   OperatorInterruptData,
   OperatorInterruptRequest,
   OperatorTakeoverData,
@@ -31,6 +32,10 @@ import type {
   ProductsData,
   ScreenCaptureConfigData,
   ScreenCaptureConfigUpdateRequest,
+  SessionChatData,
+  SessionChatRequest,
+  SessionHistoryClearData,
+  SessionHistoryData,
   SessionStartData,
   SessionStartRequest,
   SessionStopData,
@@ -154,6 +159,9 @@ export interface PersonaCastApi {
   startSession(request?: SessionStartRequest): Promise<SessionStartData>;
   stopSession(): Promise<SessionStopData>;
   updateMode(request: UpdateModeRequest): Promise<UpdateModeData>;
+  chatSession(request: SessionChatRequest): Promise<SessionChatData>;
+  getSessionHistory(mode?: Mode): Promise<SessionHistoryData>;
+  clearSessionHistory(options?: { mode?: Mode; all?: boolean }): Promise<SessionHistoryClearData>;
   updateAvatar(request: UpdateAvatarRequest): Promise<UpdateAvatarData>;
   getProducts(): Promise<ProductsData>;
   createProduct(request: CreateProductRequest): Promise<ProductData>;
@@ -317,6 +325,37 @@ export const api: PersonaCastApi = {
     return request<SessionStopData>("/api/session/stop", {
       method: "POST",
       body: {},
+    });
+  },
+
+  chatSession(chat: SessionChatRequest): Promise<SessionChatData> {
+    return request<SessionChatData>("/api/session/chat", {
+      method: "POST",
+      body: chat,
+    });
+  },
+
+  getSessionHistory(mode?: Mode): Promise<SessionHistoryData> {
+    const query = new URLSearchParams();
+    if (mode !== undefined) {
+      query.set("mode", mode);
+    }
+    const queryString = query.toString();
+    const suffix = queryString === "" ? "" : `?${queryString}`;
+    return request<SessionHistoryData>(`/api/session/history${suffix}`);
+  },
+
+  clearSessionHistory(options?: { mode?: Mode; all?: boolean }): Promise<SessionHistoryClearData> {
+    const query = new URLSearchParams();
+    if (options?.all) {
+      query.set("all", "true");
+    } else if (options?.mode !== undefined) {
+      query.set("mode", options.mode);
+    }
+    const queryString = query.toString();
+    const suffix = queryString === "" ? "" : `?${queryString}`;
+    return request<SessionHistoryClearData>(`/api/session/history${suffix}`, {
+      method: "DELETE",
     });
   },
 

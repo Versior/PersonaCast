@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
 import { MODES } from '@/types/contract';
-import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, Product, ServerMessage, Story, StoryState, SubtitleDelta } from '@/types/contract';
+import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, Product, ServerMessage, SessionHistoryData, Story, StoryState, SubtitleDelta } from '@/types/contract';
 import { useStageSocket } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
@@ -19,8 +20,26 @@ const sections = [
 ] as const;
 type Section = (typeof sections)[number][0];
 
+const sectionIcons: Record<Section, ReactNode> = {
+  overview: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>,
+  avatar: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="5" r="2.5" /><path d="M3 14c.4-2.5 2.1-4 5-4s4.6 1.5 5 4" /></svg>,
+  products: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h10l-.8 9H3.8L3 5Z" /><path d="M5.5 6V4a2.5 2.5 0 0 1 5 0v2" /></svg>,
+  story: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 3.5c2.2-.8 4.2-.5 6 1v9c-1.8-1.5-3.8-1.8-6-1v-9Z" /><path d="M14 3.5c-2.2-.8-4.2-.5-6 1v9c1.8-1.5 3.8-1.8 6-1v-9Z" /></svg>,
+  gaming: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 5h6a3 3 0 0 1 2.8 2l1 3.1a1.8 1.8 0 0 1-2.8 2l-2-1.6H6l-2 1.6a1.8 1.8 0 0 1-2.8-2l1-3.1A3 3 0 0 1 5 5Z" /><path d="M5 7v3M3.5 8.5h3M11 8h.01M13 10h.01" /></svg>,
+  danmaku: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 3.5h12v8H7l-3.5 2v-2H2v-8Z" /><path d="M5 6.5h6M5 9h4" /></svg>,
+  operator: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8V7a5 5 0 0 1 10 0v1" /><path d="M3 8h2v4H4a1 1 0 0 1-1-1V8ZM13 8h-2v4h1a1 1 0 0 0 1-1V8ZM11 13c-.7.7-1.7 1-3 1" /></svg>,
+  config: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 4h4M9 4h5M2 8h1M6 8h8M2 12h6M11 12h3" /><circle cx="7.5" cy="4" r="1.5" /><circle cx="4.5" cy="8" r="1.5" /><circle cx="9.5" cy="12" r="1.5" /></svg>,
+};
+
 const modeNames: Record<Mode, string> = { ECOMMERCE: '电商带货', GAMING: '游戏陪玩', STORY: '深夜故事', VOICE_CHAT: '语音连麦' };
 const avatarNames = { vrm: 'VRM', live2d: 'Live2D', real_human: '真人' };
+
+function formatElapsedTime(totalSeconds: number): string {
+  const hours = Math.floor(totalSeconds / 3600).toString().padStart(2, '0');
+  const minutes = Math.floor((totalSeconds % 3600) / 60).toString().padStart(2, '0');
+  const seconds = (totalSeconds % 60).toString().padStart(2, '0');
+  return `${hours}:${minutes}:${seconds}`;
+}
 
 export function ConsoleApp() {
   const [section, setSection] = useState<Section>('overview');
@@ -37,10 +56,21 @@ export function ConsoleApp() {
   const [subtitle, setSubtitle] = useState<SubtitleDelta | null>(null);
   const [toast, setToast] = useState('');
   const [actionError, setActionError] = useState('');
+  const [history, setHistory] = useState<SessionHistoryData | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [chatText, setChatText] = useState('');
+  const [chatInterrupt, setChatInterrupt] = useState(true);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [working, setWorking] = useState(false);
   const [seedBusy, setSeedBusy] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(true);
   const toastTimer = useRef<number | undefined>(undefined);
+  const historyRequestRef = useRef(0);
+  const finalUtteranceRef = useRef<string | null>(null);
+  const chatFeedRef = useRef<HTMLDivElement>(null);
 
   const handleSocketMessage = useCallback((message: ServerMessage) => {
     switch (message.type) {
@@ -85,6 +115,20 @@ export function ConsoleApp() {
     try { setStories((await api.getStories()).stories); }
     catch (cause) { setActionError(String(cause)); }
   }, []);
+  const refreshHistory = useCallback(async (mode?: Mode) => {
+    const requestId = historyRequestRef.current + 1;
+    historyRequestRef.current = requestId;
+    setHistoryBusy(true);
+    setHistoryError('');
+    try {
+      const result = await api.getSessionHistory(mode);
+      if (requestId === historyRequestRef.current) setHistory(result);
+    } catch (cause) {
+      if (requestId === historyRequestRef.current) setHistoryError(String(cause));
+    } finally {
+      if (requestId === historyRequestRef.current) setHistoryBusy(false);
+    }
+  }, []);
   useEffect(() => {
     void refreshHealth();
     void refreshAudit();
@@ -92,14 +136,37 @@ export function ConsoleApp() {
     return () => window.clearInterval(timer);
   }, [refreshAudit, refreshHealth, status]);
   useEffect(() => { if (status === 'open') { void refreshProducts(); void refreshStories(); } }, [status, refreshProducts, refreshStories]);
+  useEffect(() => { if (status === 'open') void refreshHistory(snapshot?.mode); }, [refreshHistory, snapshot?.mode, snapshot?.session_active, status]);
+  useEffect(() => {
+    if (status !== 'open' || !subtitle?.is_final || !subtitle.utterance_id || finalUtteranceRef.current === subtitle.utterance_id) return;
+    finalUtteranceRef.current = subtitle.utterance_id;
+    void refreshHistory(snapshot?.mode);
+  }, [refreshHistory, snapshot?.mode, status, subtitle?.is_final, subtitle?.utterance_id]);
+  useEffect(() => {
+    const feed = chatFeedRef.current;
+    if (feed) feed.scrollTop = feed.scrollHeight;
+  }, [history?.messages, subtitle?.full_text]);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
   const active = snapshot?.session_active ?? health?.session_active ?? false;
+  const currentMode = snapshot?.mode ?? MODES[0];
   const compatible = health?.contract_version.split('.')[0] === String(CONTRACT_MAJOR);
   const llmReadiness = health ? health.llm_configured ? '就绪' : '未配置' : healthError ? '不可用' : '检测中';
   const ttsReadiness = health ? health.tts_connected ? '就绪' : '未连接' : healthError ? '不可用' : '检测中';
   const obsUrl = stageUrl({ transparent: true });
   const currentProduct = products.find((product) => product.id === activeProductId) ?? (snapshot?.active_product?.id === activeProductId ? snapshot?.active_product : null);
+
+  useEffect(() => {
+    if (!active) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const updateElapsed = () => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
 
   function notify(text = '已同步') {
     setToast(text);
@@ -129,6 +196,49 @@ export function ConsoleApp() {
     finally { setWorking(false); }
   }
 
+  async function emergencyInterrupt() {
+    setWorking(true);
+    setActionError('');
+    try {
+      await api.operatorInterrupt({ reason: 'operator_manual', play_filler: true });
+      notify('已急停打断');
+    } catch (cause) {
+      setActionError(String(cause));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function clearHistory() {
+    setHistoryBusy(true);
+    setHistoryError('');
+    try {
+      const result = await api.clearSessionHistory({ mode: snapshot?.mode });
+      await refreshHistory(snapshot?.mode);
+      notify(`已清空 ${result.cleared_count} 条上下文记录`);
+    } catch (cause) {
+      setHistoryError(String(cause));
+      setHistoryBusy(false);
+    }
+  }
+
+  async function submitChat(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = chatText.trim();
+    if (!active || chatBusy || !text) return;
+    setChatBusy(true);
+    setChatError('');
+    try {
+      await api.chatSession({ text, interrupt: chatInterrupt });
+      setChatText('');
+      await refreshHistory(snapshot?.mode);
+    } catch (cause) {
+      setChatError(String(cause));
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
   async function openStage() {
     try {
       if (window.personacast) await window.personacast.openExternal(obsUrl);
@@ -139,6 +249,14 @@ export function ConsoleApp() {
   async function openDesktopStage() {
     try {
       await window.personacast?.openStageWindow?.();
+    } catch (cause) {
+      setActionError(String(cause));
+    }
+  }
+
+  async function openDesktopPet() {
+    try {
+      await window.personacast?.openDesktopPetWindow?.();
     } catch (cause) {
       setActionError(String(cause));
     }
@@ -178,8 +296,11 @@ export function ConsoleApp() {
           key={id}
           onClick={() => setSection(id)}
         >
-          <span className={`pc-nav-icon pc-icon-${id}`} aria-hidden="true" />
-          <span>{label}</span>
+          <span className="pc-nav-svg" aria-hidden="true">{sectionIcons[id]}</span>
+          <span className="pc-nav-label">{label}</span>
+          {id === 'config' && !health?.llm_configured && <span className="pc-nav-dot pc-nav-dot-amber" title="LLM 未配置" />}
+          {id === 'danmaku' && events.length > 0 && <span className="pc-nav-pill">{events.length > 99 ? '99+' : events.length}</span>}
+          {id === 'operator' && snapshot?.operator_takeover.active && <span className="pc-nav-pill pc-nav-pill-danger">接管</span>}
         </button>)}
       </nav>
       <div className="pc-side-bottom">
@@ -192,9 +313,9 @@ export function ConsoleApp() {
       <header className="pc-topbar">
         <h1>{sections.find(([id]) => id === section)?.[1]}</h1>
         <div className="pc-session-controls">
-          <select aria-label="直播模式" value={snapshot?.mode ?? ''} disabled={!snapshot || status !== 'open' || working} onChange={(event) => void updateMode(event.target.value as Mode)}>
-            {!snapshot && <option value="">直播模式</option>}{MODES.map((mode) => <option key={mode} value={mode}>{modeNames[mode]}</option>)}
-          </select>
+          <div className="pc-mode-segmented" role="group" aria-label="直播模式">
+            {MODES.map((mode) => <button type="button" className={snapshot?.mode === mode ? 'is-active' : ''} aria-pressed={snapshot?.mode === mode} disabled={!snapshot || status !== 'open' || working} key={mode} onClick={() => void updateMode(mode)}>{modeNames[mode]}</button>)}
+          </div>
           <button
             className={active ? 'pc-stop' : 'pc-go-live'}
             type="button"
@@ -203,6 +324,8 @@ export function ConsoleApp() {
           >
             <span aria-hidden="true" />{active ? '结束直播' : '开始直播'}
           </button>
+          {active && <span className="pc-live-timer" role="timer" aria-label={`直播时长 ${formatElapsedTime(elapsedSeconds)}`}>{formatElapsedTime(elapsedSeconds)}</span>}
+          <button type="button" className="pc-danger pc-topbar-interrupt" disabled={!active || working} onClick={() => void emergencyInterrupt()}>急停打断 <kbd>⌘⇧X</kbd></button>
         </div>
       </header>
       <div className="pc-content">
@@ -224,6 +347,7 @@ export function ConsoleApp() {
             <div className="pc-readiness-actions">
               <button type="button" disabled={seedBusy} onClick={() => void seedExamples()}>{seedBusy ? '正在载入示例…' : '一键载入示例商品与互动剧本'}</button>
               {window.personacast?.openStageWindow && <button type="button" onClick={() => void openDesktopStage()}>弹出桌面舞台窗口</button>}
+              {window.personacast?.openDesktopPetWindow && <button type="button" onClick={() => void openDesktopPet()}>透明桌面挂件</button>}
             </div>
             <details className="pc-audit-drawer">
               <summary><span>近期合规过滤命中 · {audit?.total_records ?? 0}</span><span>{audit ? audit.enabled ? '已启用' : '已关闭' : auditError ? '读取失败' : '读取中'}</span></summary>
@@ -273,13 +397,42 @@ export function ConsoleApp() {
               </div>
             </article>
           </div>
+          <section className="pc-panel pc-chat-workbench" aria-label="实时对话与多轮记忆工作台">
+            <div className="pc-heading">
+              <h2>实时对话与多轮记忆工作台</h2>
+              <span className="pc-chat-mode">{modeNames[currentMode]}</span>
+              <span className="pc-chat-memory">已记住 {Math.floor((history?.messages.length ?? 0) / 2)} / {history?.max_turns ?? 0} 轮</span>
+              <div className="pc-chat-history-actions">
+                <button type="button" disabled={status !== 'open' || historyBusy} onClick={() => void refreshHistory(snapshot?.mode)}>{historyBusy ? '读取中…' : '刷新'}</button>
+                <button type="button" disabled={status !== 'open' || historyBusy} onClick={() => void clearHistory()}>清空上下文</button>
+              </div>
+            </div>
+            {historyError && <p className="pc-error" role="alert">{historyError}</p>}
+            <div className="pc-chat-feed" ref={chatFeedRef} aria-label="实时对话记录">
+              {(history?.messages.length ?? 0) === 0 && !(subtitle && subtitle.full_text && !subtitle.is_final) && <p className="pc-chat-empty">开播后可直接输入消息，查看数字人的实时回复与多轮记忆。</p>}
+              {history?.messages.map((message, index) => <article className={`pc-chat-message ${message.role === 'user' ? 'is-user' : 'is-assistant'}`} key={`${message.role}-${index}`}>
+                <span>{message.role === 'user' ? '你' : '数字人'}</span>
+                <p className="pc-chat-bubble">{message.content}</p>
+              </article>)}
+              {subtitle && subtitle.full_text && !subtitle.is_final && <article className="pc-chat-message is-assistant is-streaming">
+                <span>数字人 <i aria-hidden="true" />正在播报…</span>
+                <p className="pc-chat-bubble">{subtitle.full_text}</p>
+              </article>}
+            </div>
+            <form className="pc-chat-composer" onSubmit={(event) => void submitChat(event)}>
+              <input value={chatText} onChange={(event) => setChatText(event.target.value)} disabled={!active || chatBusy} placeholder="开播后直接和数字人聊天、测试多轮记忆或商品问答…" aria-label="发送给数字人的消息" />
+              <label className="pc-chat-interrupt"><input type="checkbox" checked={chatInterrupt} onChange={(event) => setChatInterrupt(event.target.checked)} />打断当前播报</label>
+              <button className="pc-primary" type="submit" disabled={!active || chatBusy || !chatText.trim()}>{chatBusy ? '发送中…' : '发送对话'}</button>
+            </form>
+            {chatError && <p className="pc-error" role="alert">{chatError}</p>}
+          </section>
           <HardwarePanel hardware={hardware} telemetry={telemetry} loading={hardwareLoading} error={hardwareError} refresh={refreshHardware} />
         </>}
         {section === 'config' && <ConfigPanel onSaved={() => void refreshHealth()} />}
-        {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
+        {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
         {section === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}
-        <div hidden={section !== 'danmaku'}><DanmakuPanel events={events} connected={snapshot?.danmaku_connected ?? false} onChanged={notify} /></div>
+        <div hidden={section !== 'danmaku'}><DanmakuPanel events={events} connected={snapshot?.danmaku_connected ?? false} sessionActive={active} onChanged={notify} /></div>
         {snapshot ? <>
           <div hidden={section !== 'gaming'}><ScreenCapturePanel config={snapshot.screen_capture_config} connected={status === 'open'} send={send} onChanged={notify} /></div>
           <div hidden={section !== 'operator'}><OperatorPanel takeover={snapshot.operator_takeover} sessionActive={active} connected={status === 'open'} send={send} onChanged={notify} /></div>

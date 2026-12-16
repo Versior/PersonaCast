@@ -1001,6 +1001,12 @@ class SessionStartRequest(StrictSchema):
     mode: Mode | None = None
 
 
+class SessionChatRequest(StrictSchema):
+    text: Annotated[str, Field(min_length=1, max_length=500)]
+    user: Annotated[str, Field(min_length=1, max_length=64)] = "主播测试"
+    interrupt: bool = True
+
+
 class SessionStartData(StrictSchema):
     session_id: SessionId
     mode: Mode
@@ -1034,6 +1040,29 @@ class SessionStopData(StrictSchema):
                 "session_id、stopped、stopped_at_ms 必须同时有值或同时为空"
             )
         return self
+
+
+class SessionChatData(StrictSchema):
+    mode: Mode
+    user_text: str
+    spoken_text: str
+    history_turns: Annotated[int, Field(ge=0)]
+
+
+class SessionHistoryMessage(StrictSchema):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class SessionHistoryData(StrictSchema):
+    mode: Mode
+    max_turns: Annotated[int, Field(ge=1)]
+    messages: list[SessionHistoryMessage]
+
+
+class SessionHistoryClearData(StrictSchema):
+    mode: Mode | None
+    cleared_count: Annotated[int, Field(ge=0)]
 
 
 class ModeUpdateRequest(StrictSchema):
@@ -1072,6 +1101,9 @@ class ProductDeleteData(StrictSchema):
 
 SessionStartResponse: TypeAlias = ApiResponse[SessionStartData]
 SessionStopResponse: TypeAlias = ApiResponse[SessionStopData]
+SessionChatResponse: TypeAlias = ApiResponse[SessionChatData]
+SessionHistoryResponse: TypeAlias = ApiResponse[SessionHistoryData]
+SessionHistoryClearResponse: TypeAlias = ApiResponse[SessionHistoryClearData]
 ModeUpdateResponse: TypeAlias = ApiResponse[ModeUpdateData]
 AvatarUpdateRequest: TypeAlias = AvatarState
 AvatarUpdateResponse: TypeAlias = ApiResponse[AvatarData]

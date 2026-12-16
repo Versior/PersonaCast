@@ -32,6 +32,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **弹幕兼容**：Bilibili `proto_ver=2/3` 的 zlib / Brotli 压缩包在 macOS 与 Windows 打包 sidecar 中均可直接解包；抖音连接器与商品卡、故事投票、人工接管同样可用。
 - **V3.0 运营台**：快捷话术板、`Ctrl/Cmd+Shift+X` 硬打断、实时麦克风 VU、4 个内置人设预设与抖音 Webhook 外部转发。
 - **V4.0 稳定性**：代理/VPN 下的回环安全、透明桌面挂件舞台（`CmdOrCtrl+Shift+T`）与舞台预览置顶切换（`CmdOrCtrl+Shift+A`）。
+- **V5.0 导播工作台**：4 模式分段顶部导播条、实时开播计时器与常驻紧急硬打断，内置实时 AI 对话与多轮记忆面板，支持弹幕筛选与一键回复、全中文形象调节及定时暖场轮播。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -92,6 +93,17 @@ V4.0 在 Contract `v1.0.0` 内强化长时间直播稳定性，本地服务仍�
 | Backend | LLM HTTP 持久连接池与配置热更新；流式 `<think>...</think>` 过滤；按模式隔离的有界多轮记忆；`AudioPipeline` 取消安全队列与并发串行化。 |
 | Stage/Web | VRM 头部/`Box3` 自动半身构图与 WebGL 上下文恢复；心跳 pong 超时重连；舞台浮层计时器清理；React `ErrorBoundary`。 |
 | Desktop | 本地回环代理绕过，系统代理、VPN 与 Clash 不再劫持 Sidecar；透明无边框置顶桌面挂件舞台（`CmdOrCtrl+Shift+T`）；舞台预览置顶切换（`CmdOrCtrl+Shift+A`）。 |
+
+## V5.0 导播级面板与多功能升级 · Studio Console Upgrades
+
+V5.0 在 Contract `v1.0.0` 内引入导播工作台与 AI 交互面板，本地服务仍只监听 `127.0.0.1:8765`。
+
+| 范围 | 升级 |
+| :--- | :--- |
+| 导播条 | 4 模式分段顶部导播条、实时开播计时器与常驻全局紧急硬打断（`Cmd/Ctrl+Shift+X`）。 |
+| AI 对话 | 实时 AI 交互对话工作台（`POST /api/session/chat`），多轮记忆查看（`GET /api/session/history`）与按模式或全量重置（`DELETE /api/session/history`）。 |
+| 舞台与形象 | 总览页一键启动透明桌面挂件舞台；形象面板提供全中文情绪/动作标签、构图缩放与 X/Y 偏移滑块，以及开播前本地实时预览。 |
+| 弹幕与人工接管 | 按优先级（P0/P1/P2）与关键词实时筛选，单条弹幕一键 AI 回复；定时暖场话术轮播器与快捷键速查条。 |
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

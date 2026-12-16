@@ -40,6 +40,26 @@ const QUICK_PHRASES = [
   { id: 'read-danmaku', label: '稍等看弹幕', text: '稍等我看一下弹幕，刚才的问题我记下了，马上就来回答。', emotion: 'thinking', motion: 'listen' },
   { id: 'stream-ending', label: '下播预告', text: '今天的直播快要结束啦，感谢大家陪伴，我们下次开播再见。', emotion: 'happy', motion: 'wave' },
 ] satisfies readonly QuickPhrase[];
+const EMOTION_LABELS: Record<Emotion, string> = {
+  neutral: '自然',
+  happy: '开心',
+  excited: '兴奋',
+  surprised: '惊讶',
+  sad: '难过',
+  angry: '生气',
+  thinking: '思考',
+  whisper: '耳语',
+};
+const MOTION_LABELS: Record<Motion, string> = {
+  idle: '待机',
+  talk: '说话',
+  wave: '挥手',
+  point_card: '指商品卡',
+  nod: '点头',
+  cheer: '欢呼',
+  shocked: '震惊',
+  listen: '倾听',
+};
 const CUSTOM_PHRASES_KEY = 'personacast.' + 'quick_phrases.v1';
 
 function isQuickPhrase(value: unknown): value is QuickPhrase {
@@ -86,9 +106,100 @@ export function OperatorPanel({
   const [newPhraseText, setNewPhraseText] = useState('');
   const [newPhraseEmotion, setNewPhraseEmotion] = useState<Emotion>('neutral');
   const [newPhraseMotion, setNewPhraseMotion] = useState<Motion>('talk');
+  const [selectedPhraseIds, setSelectedPhraseIds] = useState<string[]>([
+    'welcome-new-fans',
+    'follow-reminder',
+    'read-danmaku',
+  ]);
+  const [intervalSec, setIntervalSec] = useState(45);
+  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
   const recorder = useRef<{ close: () => void; finish: () => void } | null>(null);
+  const countdownRef = useRef(0);
+  const rotationIndexRef = useRef(0);
+  const autoRequestInFlightRef = useRef(false);
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+  const allPhrases: QuickPhrase[] = [...QUICK_PHRASES, ...customPhrases];
+  const selectedPhrases = allPhrases.filter((phrase) => selectedPhraseIds.includes(phrase.id));
+  const autoBroadcastRef = useRef({
+    enabled: autoEnabled,
+    sessionActive,
+    mic,
+    takeoverIsMic: takeover.action === 'mic',
+    intervalSec,
+    selectedPhrases,
+  });
+  autoBroadcastRef.current = {
+    enabled: autoEnabled,
+    sessionActive,
+    mic,
+    takeoverIsMic: takeover.action === 'mic',
+    intervalSec,
+    selectedPhrases,
+  };
 
   useEffect(() => () => recorder.current?.close(), []);
+
+  useEffect(() => {
+    const validIds = new Set([...QUICK_PHRASES, ...customPhrases].map((phrase) => phrase.id));
+    setSelectedPhraseIds((current) => current.filter((id) => validIds.has(id)));
+  }, [customPhrases]);
+
+  useEffect(() => {
+    if (!autoEnabled) return;
+    const canRun = (state: typeof autoBroadcastRef.current) => state.sessionActive
+      && !state.mic
+      && !state.takeoverIsMic
+      && state.selectedPhrases.length > 0;
+    if (!canRun(autoBroadcastRef.current)) {
+      setAutoEnabled(false);
+      setCountdown(null);
+      return;
+    }
+
+    countdownRef.current = intervalSec;
+    setCountdown(intervalSec);
+    const timer = window.setInterval(() => {
+      const state = autoBroadcastRef.current;
+      if (!state.enabled || !canRun(state)) {
+        setAutoEnabled(false);
+        setCountdown(null);
+        return;
+      }
+
+      countdownRef.current -= 1;
+      if (countdownRef.current > 0) {
+        setCountdown(countdownRef.current);
+        return;
+      }
+
+      countdownRef.current = state.intervalSec;
+      setCountdown(state.intervalSec);
+      if (autoRequestInFlightRef.current) return;
+
+      const phraseIndex = rotationIndexRef.current % state.selectedPhrases.length;
+      const phrase = state.selectedPhrases[phraseIndex];
+      if (!phrase) return;
+      rotationIndexRef.current += 1;
+      autoRequestInFlightRef.current = true;
+      setError('');
+      void api.operatorTakeover({
+        action: 'speak_text',
+        text: phrase.text,
+        emotion: phrase.emotion,
+        motion: phrase.motion,
+        ui: phrase.ui ?? 'none',
+        interrupt: false,
+      }).then(() => onChangedRef.current()).catch((cause: unknown) => {
+        setError(String(cause));
+      }).finally(() => {
+        autoRequestInFlightRef.current = false;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [autoEnabled, intervalSec, mic, selectedPhrases.length, sessionActive, takeover.action]);
 
   useEffect(() => {
     // Keep the local recorder alive while the server snapshot catches up after
@@ -412,13 +523,13 @@ export function OperatorPanel({
           <label>
             情绪
             <select value={emotion} onChange={(event) => setEmotion(event.target.value as Emotion)}>
-              {EMOTIONS.map((item) => <option key={item}>{item}</option>)}
+              {EMOTIONS.map((item) => <option key={item} value={item}>{EMOTION_LABELS[item]}</option>)}
             </select>
           </label>
           <label>
             动作
             <select value={motion} onChange={(event) => setMotion(event.target.value as Motion)}>
-              {MOTIONS.map((item) => <option key={item}>{item}</option>)}
+              {MOTIONS.map((item) => <option key={item} value={item}>{MOTION_LABELS[item]}</option>)}
             </select>
           </label>
           <label>
@@ -446,14 +557,39 @@ export function OperatorPanel({
             <label>话术名称<input value={newPhraseLabel} onChange={(event) => setNewPhraseLabel(event.target.value)} maxLength={40} /></label>
             <label>播报内容<input value={newPhraseText} onChange={(event) => setNewPhraseText(event.target.value)} maxLength={200} /></label>
             <label>情绪<select value={newPhraseEmotion} onChange={(event) => setNewPhraseEmotion(event.target.value as Emotion)}>
-              {EMOTIONS.map((item) => <option key={item} value={item}>{item}</option>)}
+              {EMOTIONS.map((item) => <option key={item} value={item}>{EMOTION_LABELS[item]}</option>)}
             </select></label>
             <label>动作<select value={newPhraseMotion} onChange={(event) => setNewPhraseMotion(event.target.value as Motion)}>
-              {MOTIONS.map((item) => <option key={item} value={item}>{item}</option>)}
+              {MOTIONS.map((item) => <option key={item} value={item}>{MOTION_LABELS[item]}</option>)}
             </select></label>
             <button type="button" disabled={busy || !newPhraseLabel.trim() || !newPhraseText.trim() || customPhrases.length >= 30} onClick={addCustomPhrase}>添加</button>
           </div>
         </div>
+        <section className="pc-auto-broadcast" aria-label="定时暖场自动轮播">
+          <div className="pc-heading">
+            <h3>定时暖场自动轮播</h3>
+            {autoEnabled && countdown !== null && selectedPhrases.length > 0 && <span className="pc-countdown-badge">距下次播报 {countdown}s · 下一条：{selectedPhrases[rotationIndexRef.current % selectedPhrases.length]?.label}</span>}
+          </div>
+          <div className="pc-auto-phrase-grid">
+            {allPhrases.map((phrase) => <label key={phrase.id}>
+              <input type="checkbox" checked={selectedPhraseIds.includes(phrase.id)} onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setSelectedPhraseIds((current) => checked ? [...current, phrase.id] : current.filter((id) => id !== phrase.id));
+              }} />
+              <span>{phrase.label}</span>
+            </label>)}
+          </div>
+          <div className="pc-auto-controls">
+            <label>播报间隔
+              <select value={intervalSec} onChange={(event) => setIntervalSec(Number(event.target.value))}>
+                {[15, 30, 45, 60, 120, 180, 300].map((seconds) => <option key={seconds} value={seconds}>{seconds} 秒</option>)}
+              </select>
+            </label>
+            <button type="button" className={autoEnabled ? 'pc-danger' : 'pc-primary'} disabled={!autoEnabled && (!sessionActive || mic || takeover.action === 'mic' || selectedPhrases.length === 0)} onClick={() => { setCountdown(null); setAutoEnabled((enabled) => !enabled); }}>
+              {autoEnabled ? '停止暖场' : '开启定时暖场'}
+            </button>
+          </div>
+        </section>
         <div className={`pc-vu-meter ${mic ? 'is-active' : ''}`} role="meter" aria-label={`麦克风输入电平：${meterStatus}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meterLevel * 100)}>
           <span>麦克风电平 · <b role="status" aria-live="polite">{meterStatus}</b></span>
           <div><i style={{ width: `${meterLevel * 100}%` }} /><em style={{ left: `${meterPeak * 100}%` }} /></div>
@@ -485,6 +621,14 @@ export function OperatorPanel({
         </div>
       </form>
       {error && <p className="pc-error" role="alert">{error}</p>}
+      <section className="pc-shortcut-strip" aria-label="快捷键速查">
+        <h3>快捷键速查</h3>
+        <span><kbd>⌘/Ctrl+Shift+X</kbd> 全局急停</span>
+        <span><kbd>⌘/Ctrl+Shift+P</kbd> 1080p 舞台</span>
+        <span><kbd>⌘/Ctrl+Shift+T</kbd> 透明桌面挂件</span>
+        <span><kbd>⌘/Ctrl+Shift+A</kbd> 舞台置顶</span>
+        <span><kbd>⌘/Ctrl+Shift+U</kbd> 复制 OBS 地址</span>
+      </section>
     </section>
   );
 }

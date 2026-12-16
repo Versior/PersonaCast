@@ -686,6 +686,41 @@ export interface SessionStopData {
 
 export type SessionStopResponse = ApiResponse<SessionStopData>;
 
+export interface SessionChatRequest {
+  text: string;
+  user?: string;
+  interrupt?: boolean;
+}
+
+export interface SessionChatData {
+  mode: Mode;
+  user_text: string;
+  spoken_text: string;
+  history_turns: number;
+}
+
+export type SessionChatResponse = ApiResponse<SessionChatData>;
+
+export interface SessionHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface SessionHistoryData {
+  mode: Mode;
+  max_turns: number;
+  messages: SessionHistoryMessage[];
+}
+
+export type SessionHistoryResponse = ApiResponse<SessionHistoryData>;
+
+export interface SessionHistoryClearData {
+  mode: Mode | null;
+  cleared_count: number;
+}
+
+export type SessionHistoryClearResponse = ApiResponse<SessionHistoryClearData>;
+
 export interface UpdateModeRequest {
   mode: Mode;
 }
@@ -977,6 +1012,7 @@ export interface PersonaCastBridge {
   }): Promise<void>;
   stopScreenCapture?(): Promise<void>;
   openStageWindow?(): Promise<void>;
+  openDesktopPetWindow?(): Promise<void>;
   copyObsUrl?(): Promise<string>;
   quit(): void;
 }

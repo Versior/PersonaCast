@@ -38,6 +38,11 @@ from backend.schemas import (
     ProductUpdateRequest,
     ScreenCaptureConfig,
     ScreenCaptureConfigUpdate,
+    SessionChatData,
+    SessionChatRequest,
+    SessionHistoryClearData,
+    SessionHistoryData,
+    SessionHistoryMessage,
     StateSnapshotPayload,
     Story,
     StoryCreateRequest,
@@ -70,6 +75,7 @@ from backend.directors.base import BaseDirector, model_data, new_ulid, timestamp
 
 LOGGER = logging.getLogger(__name__)
 _CONFIG_TEST_TIMEOUT_SEC = 12
+_CONVERSATION_MAX_TURNS = 6
 _TTS_SAMPLE_RATE = 24000
 _SEED_PRODUCTS: tuple[dict[str, Any], ...] = (
     {
@@ -466,13 +472,156 @@ class AppRuntime:
                 {"role": "assistant", "content": assistant_content},
             )
         )
-        del history[:-12]
+        del history[: -(_CONVERSATION_MAX_TURNS * 2)]
 
     def clear_conversation_history(self, mode: str | None = None) -> None:
         if mode is None:
             self._conversation_history.clear()
         else:
             self._conversation_history.pop(mode, None)
+
+    async def chat_session(self, payload: SessionChatRequest) -> SessionChatData:
+        if not self.session_active:
+            raise RuntimeError("SESSION_NOT_ACTIVE")
+        director = self.current_director
+        if director is None or self.audio_pipeline is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+
+        if payload.interrupt:
+            await self._cancel_welcome_task()
+            await self.audio_pipeline.interrupt(reason="operator_manual")
+
+        scene_rules = self._build_chat_scene_rules(payload.user)
+        if self.viewer_memory is not None and payload.user != "主播测试":
+            self.viewer_memory.record_interaction(
+                payload.user,
+                "console",
+                payload.text,
+                "chat",
+            )
+
+        spoken_text = await director.speak_llm(
+            user_text=f"{payload.user}：{payload.text}",
+            system_prompt=director.build_system_prompt(scene_rules),
+        )
+        return SessionChatData(
+            mode=self.mode,
+            user_text=payload.text,
+            spoken_text=spoken_text,
+            history_turns=len(self.get_conversation_history(self.mode)) // 2,
+        )
+
+    def _build_chat_scene_rules(self, user: str) -> str:
+        scene_rules = [
+            "这是对直播间实时聊天的互动回复，请直接回应当前消息并保持主播口吻。"
+        ]
+
+        if self.mode == "ECOMMERCE":
+            from backend.directors.ecommerce import EcommerceDirector
+
+            ecommerce_director = self.directors.get("ECOMMERCE")
+            if isinstance(ecommerce_director, EcommerceDirector):
+                active_product = ecommerce_director.active_product
+                if active_product is not None:
+                    selling_points = "、".join(
+                        str(point)
+                        for point in active_product.get("selling_points", [])
+                    )
+                    scene_rules.append(
+                        "当前商品真实信息如下。回答商品事实时严格依据这些信息，不推测或编造价格、优惠与商品属性。\n"
+                        f"商品名称：{active_product.get('name', '')}。\n"
+                        f"售价：{active_product.get('price', '')}。\n"
+                        f"原价：{active_product.get('original_price', '')}。\n"
+                        f"优惠信息：{active_product.get('coupon_text', '')}。\n"
+                        f"卖点：{selling_points}。"
+                    )
+        elif self.mode == "STORY":
+            from backend.directors.story import StoryDirector
+
+            story_director = self.directors.get("STORY")
+            if isinstance(story_director, StoryDirector):
+                story_state = story_director.story_state
+                if story_state is not None:
+                    story = story_director.story
+                    if story is not None:
+                        scene_rules.append(
+                            f"当前故事：{story.get('title', '')}。"
+                            f"故事简介：{story.get('synopsis', '')}。"
+                        )
+                    chapter_id = story_state["chapter_id"]
+                    chapter = None
+                    if story is not None:
+                        chapter = next(
+                            (
+                                item
+                                for item in story.get("chapters", [])
+                                if item.get("chapter_id") == chapter_id
+                            ),
+                            None,
+                        )
+                    chapter_title = (
+                        chapter.get("title") if chapter is not None else None
+                    )
+                    chapter_context = f"当前章节 ID：{chapter_id}。"
+                    if chapter_title:
+                        chapter_context = f"当前章节：{chapter_title}（{chapter_id}）。"
+                    voting_status = (
+                        "投票进行中"
+                        if story_state["voting_active"]
+                        else "当前没有进行中的投票"
+                    )
+                    scene_rules.append(
+                        f"{chapter_context}{voting_status}。请沉浸在故事世界中回应，不改变既定剧情。"
+                    )
+        elif self.mode == "GAMING":
+            scene_rules.append(
+                "采用轻快、有活力的游戏搭档风格，反应鲜活，像直播中的游戏搭档一样陪伴观众。"
+            )
+        elif self.mode == "VOICE_CHAT":
+            scene_rules.append("采用温暖、自然、像正在实时连麦的主持人风格，认真倾听并轻松接话。")
+
+        if self.viewer_memory is not None:
+            director = self.current_director
+            if director is None:
+                raise RuntimeError("SERVICE_UNAVAILABLE")
+            viewer_ctx = director.viewer_context(user)
+            if viewer_ctx:
+                scene_rules.append(f"观众记忆上下文：{viewer_ctx}")
+
+        return "\n".join(scene_rules)
+
+    async def get_session_history(self, mode: Mode | None = None) -> SessionHistoryData:
+        target_mode = mode or self.mode
+        messages = [
+            SessionHistoryMessage.model_validate(item)
+            for item in self.get_conversation_history(target_mode)
+        ]
+        return SessionHistoryData(
+            mode=target_mode,
+            max_turns=_CONVERSATION_MAX_TURNS,
+            messages=messages,
+        )
+
+    async def clear_session_history(
+        self,
+        mode: Mode | None = None,
+        *,
+        clear_all: bool = False,
+    ) -> SessionHistoryClearData:
+        if clear_all:
+            cleared_count = sum(
+                len(messages) for messages in self._conversation_history.values()
+            )
+            self.clear_conversation_history(None)
+            return SessionHistoryClearData(mode=None, cleared_count=cleared_count)
+
+        target_mode = mode or self.mode
+        cleared_count = len(self._conversation_history.get(target_mode, ()))
+        self.clear_conversation_history(target_mode)
+        return SessionHistoryClearData(
+            mode=target_mode,
+            cleared_count=cleared_count,
+        )
 
     async def health(self) -> dict[str, Any]:
         raw = await self.config_store.get_raw() if self.config_store is not None else {}
