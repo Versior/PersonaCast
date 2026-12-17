@@ -129,6 +129,7 @@ def map_exception(exc: Exception) -> ApiRouterError:
         "SLOT_CONFLICT": "SLOT_CONFLICT",
         "UPSTREAM_AUTH_FAILED": "UPSTREAM_AUTH_FAILED",
         "UPSTREAM_UNAVAILABLE": "UPSTREAM_UNAVAILABLE",
+        "SERVICE_UNAVAILABLE": "SERVICE_UNAVAILABLE",
         "httpx_unavailable": "PLATFORM_CONNECT_FAILED",
         "websocket_unavailable": "PLATFORM_CONNECT_FAILED",
     }
@@ -143,6 +144,9 @@ def map_exception(exc: Exception) -> ApiRouterError:
             )
         if runtime_code in runtime_codes:
             code = runtime_codes[runtime_code]
+            detail = runtime_message.partition(":")[2].strip()
+            if detail and code in {"UPSTREAM_UNAVAILABLE", "SERVICE_UNAVAILABLE"}:
+                return api_error(code, detail)
     if isinstance(exc, ScreenPermissionDeniedError):
         code = "SCREEN_PERMISSION_DENIED"
     if isinstance(exc, (TimeoutError, ConnectionError)):

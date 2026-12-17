@@ -112,7 +112,10 @@ class VoiceChatDirector(BaseDirector):
             if self.runtime.mode != "VOICE_CHAT" or not self._audio_input_enabled():
                 return
         elif source == "operator_mic":
-            if not self.runtime.operator_takeover.active or self.runtime.operator_takeover.action != "mic":
+            if (
+                not self.runtime.operator_takeover_state.active
+                or self.runtime.operator_takeover_state.action != "mic"
+            ):
                 return
         else:
             return

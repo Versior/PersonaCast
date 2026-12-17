@@ -213,12 +213,12 @@ button {
 .stage-banner {
   position: absolute;
   z-index: 6;
-  top: 160px;
+  top: 18px;
   left: 50%;
   display: grid;
   gap: 4px;
   width: min(760px, calc(100% - 96px));
-  padding: 6px 18px;
+  padding: 10px 26px;
   transform: translateX(-50%);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 18px;
@@ -419,7 +419,7 @@ button {
 
 @media (max-width: 700px) {
   .stage-banner {
-    top: 160px;
+    top: 18px;
     width: calc(100% - 36px);
     padding: 12px 16px;
   }

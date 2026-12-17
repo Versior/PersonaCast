@@ -653,7 +653,7 @@ class TalentClip(StrictSchema):
     id: str
     name: Annotated[str, Field(min_length=1, max_length=80)]
     category: TalentCategory
-    video_url: AvatarMediaUrl
+    video_url: AvatarMediaUrlOrEmpty = ""
     bgm_url: AvatarMediaUrlOrEmpty = ""
     duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
     livetalking_audiotype: Annotated[int, Field(ge=0, le=99)] | None = None
@@ -664,11 +664,17 @@ class TalentClip(StrictSchema):
     created_at_ms: TimestampMs
     updated_at_ms: TimestampMs
 
+    @model_validator(mode="after")
+    def validate_media_source(self) -> Self:
+        if not self.video_url.strip() and self.livetalking_audiotype is None:
+            raise ValueError("本地视频地址与 LiveTalking 动作编号至少填写一项")
+        return self
+
 
 class TalentCreateRequest(StrictSchema):
     name: Annotated[str, Field(min_length=1, max_length=80)]
     category: TalentCategory
-    video_url: AvatarMediaUrl
+    video_url: AvatarMediaUrlOrEmpty = ""
     bgm_url: AvatarMediaUrlOrEmpty = ""
     duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
     livetalking_audiotype: Annotated[int, Field(ge=0, le=99)] | None = None
@@ -677,11 +683,17 @@ class TalentCreateRequest(StrictSchema):
     min_gift_value: Annotated[float, Field(ge=0)] = 0
     enabled: bool = True
 
+    @model_validator(mode="after")
+    def validate_media_source(self) -> Self:
+        if not self.video_url.strip() and self.livetalking_audiotype is None:
+            raise ValueError("本地视频地址与 LiveTalking 动作编号至少填写一项")
+        return self
+
 
 class TalentUpdateRequest(StrictSchema):
     name: Annotated[str, Field(min_length=1, max_length=80)] | None = None
     category: TalentCategory | None = None
-    video_url: AvatarMediaUrl | None = None
+    video_url: AvatarMediaUrlOrEmpty | None = None
     bgm_url: AvatarMediaUrlOrEmpty | None = None
     duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
     livetalking_audiotype: Annotated[int, Field(ge=0, le=99)] | None = None

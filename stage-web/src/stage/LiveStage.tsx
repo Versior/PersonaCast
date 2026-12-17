@@ -115,6 +115,7 @@ export function LiveStage() {
   const productRef = useRef<Product | null>(null);
   const mountedRef = useRef(true);
   const configRequestRef = useRef(0);
+  const engineOfferInFlightRef = useRef<boolean>(false);
   const audio = useAudioQueue({
     muted: previewMuted,
     sinkId: config?.audio.output_device,
@@ -407,11 +408,26 @@ export function LiveStage() {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') void loadConfig();
     };
+    let configChannel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        configChannel = new BroadcastChannel('personacast_config');
+        configChannel.onmessage = () => {
+          void loadConfig();
+        };
+      }
+    } catch {
+      // BroadcastChannel is unavailable in this browsing context.
+    }
     window.addEventListener('message', onConfigUpdated);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('message', onConfigUpdated);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (configChannel) {
+        configChannel.onmessage = null;
+        configChannel.close();
+      }
     };
   }, [loadConfig]);
 
@@ -423,9 +439,25 @@ export function LiveStage() {
 
   useEffect(() => {
     if (!config?.live_engine.enabled || engineStatus !== 'fallback' || health !== 'ready') return;
-    const timer = window.setTimeout(() => setEngineRetryNonce((current) => current + 1), 8000);
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const latest = await loadConfig();
+        if (cancelled) return;
+        if (
+          Boolean(latest?.live_engine.enabled) &&
+          (latest?.live_engine.base_url.trim() ?? '') !== ''
+        ) {
+          setEngineRetryNonce((current) => current + 1);
+        }
+      })();
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
+    loadConfig,
     config?.live_engine.enabled,
     config?.live_engine.base_url,
     config?.live_engine.provider,
@@ -512,14 +544,23 @@ export function LiveStage() {
         const sdp = connection.localDescription?.sdp;
         if (!active) return;
         if (!sdp) throw new Error('无法生成 LiveTalking WebRTC offer。');
-        const answer = await api.offerLiveEngine({
-          sdp,
-          type: 'offer',
-          base_url: baseUrl,
-        });
-        if (!active) return;
-        if (answer.type !== 'answer') throw new Error('LiveTalking 返回了无效的 SDP answer。');
-        await connection.setRemoteDescription({ type: answer.type, sdp: answer.sdp });
+        if (engineOfferInFlightRef.current) {
+          fallback();
+          return;
+        }
+        engineOfferInFlightRef.current = true;
+        try {
+          const answer = await api.offerLiveEngine({
+            sdp,
+            type: 'offer',
+            base_url: baseUrl,
+          });
+          if (!active) return;
+          if (answer.type !== 'answer') throw new Error('LiveTalking 返回了无效的 SDP answer。');
+          await connection.setRemoteDescription({ type: answer.type, sdp: answer.sdp });
+        } finally {
+          engineOfferInFlightRef.current = false;
+        }
       } catch {
         fallback();
       }

@@ -261,6 +261,8 @@ class AudioPipeline:
             while not cancel_event.is_set():
                 if producer_task.done() and consumer_task.done():
                     for task in (producer_task, consumer_task):
+                        if task.cancelled():
+                            continue
                         error = task.exception()
                         if error is not None:
                             raise error
@@ -274,13 +276,13 @@ class AudioPipeline:
                     wait_tasks,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                if cancel_task in done and cancel_task.result():
-                    break
                 for task in (producer_task, consumer_task):
-                    if task.done():
+                    if task.done() and not task.cancelled():
                         error = task.exception()
                         if error is not None:
                             raise error
+                if cancel_task in done and cancel_task.result():
+                    break
             if not cancel_event.is_set():
                 spoken_text = producer_task.result()
                 completed = True
@@ -288,6 +290,8 @@ class AudioPipeline:
             cancel_event.set()
             raise
         except _TTSFailure:
+            if not cancel_event.is_set():
+                await self.interrupt(reason="tts_error", utterance_id=utterance_id)
             raise
         except Exception:
             if not cancel_event.is_set():
@@ -491,8 +495,8 @@ class AudioPipeline:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                if not cancel_event.is_set():
-                    await self.interrupt(reason="tts_error", utterance_id=utterance_id)
+                if cancel_event.is_set():
+                    return
                 raise _TTSFailure("Text-to-speech failed") from error
 
         if audio_state.pending is not None and not cancel_event.is_set():

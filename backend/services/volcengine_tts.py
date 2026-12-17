@@ -1082,11 +1082,16 @@ async def probe_volcengine_resources(
             return item
         if isinstance(failure, (TimeoutError, asyncio.TimeoutError)):
             reason = "连接火山语音服务超时"
+        elif status_code == 403 and any(
+            marker in str(failure).casefold()
+            for marker in ("quota", "limit", "额度")
+        ):
+            reason = "账户调用额度不足或语音资源未授权，请在火山控制台检查资源开通状态与配额"
         elif status_code == 403 or any(
             marker in str(failure).casefold()
             for marker in ("permission", "not granted", "resource denied", "forbidden")
         ):
-            reason = "未在火山控制台开通此资源权限"
+            reason = "该语音资源未授权，请在火山控制台开通对应 Resource ID 与语音模型"
         elif status_code == 401 or any(
             marker in str(failure).casefold()
             for marker in ("auth", "signature", "token", "app_key", "appid", "unauthorized")

@@ -149,11 +149,20 @@ def _format_config_test_error(service: str, error: Exception) -> str:
         detail = str(error).casefold()
         if isinstance(error, VolcengineTTSHandshakeError):
             status_code = getattr(error, "status_code", status_code)
-        if status_code == 403 or any(
+        if status_code == 403 and any(
+            marker in detail
+            for marker in ("quota", "limit", "额度")
+        ):
+            message = (
+                "火山语音账户调用额度不足或资源未授权，请在火山控制台检查资源开通状态与配额"
+            )
+        elif status_code == 403 or any(
             marker in detail
             for marker in ("not granted", "permission", "resource denied")
         ) or ("resource" in detail and "denied" in detail):
-            message = "火山控制台尚未开通该 Resource ID 权限，请点击「自动识别已开通版本」或在火山控制台开通对应语音模型"
+            message = (
+                "该火山语音资源尚未授权，请在控制台开通对应 Resource ID 与语音模型"
+            )
         elif status_code == 401 or any(
             marker in detail
             for marker in (
@@ -433,7 +442,7 @@ class AppRuntime:
 
         self.mode: Mode = "ECOMMERCE"
         self.avatar: AvatarState = AvatarState.model_validate(DEFAULT_AVATAR_STATE)
-        self.operator_takeover: OperatorTakeover = OperatorTakeover(
+        self.operator_takeover_state: OperatorTakeover = OperatorTakeover(
             active=False, action="none", since_ms=None
         )
         self.session_id: str | None = None
@@ -663,10 +672,19 @@ class AppRuntime:
                 "chat",
             )
 
-        spoken_text = await director.speak_llm(
-            user_text=f"{payload.user}：{payload.text}",
-            system_prompt=director.build_system_prompt(scene_rules),
-        )
+        try:
+            spoken_text = await director.speak_llm(
+                user_text=f"{payload.user}：{payload.text}",
+                system_prompt=director.build_system_prompt(scene_rules),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self.record_upstream_error(error)
+            raise RuntimeError(
+                "UPSTREAM_UNAVAILABLE:LLM 或语音合成服务暂时不可用，请检查 API 配置、"
+                "语音资源授权、账户额度与网络后重试"
+            ) from error
         return SessionChatData(
             mode=self.mode,
             user_text=payload.text,
@@ -888,6 +906,25 @@ class AppRuntime:
             if self.config_store is None:
                 return dict(self._runtime_config)
             config = await self.config_store.get_raw()
+        previous_live_engine = self._live_engine_settings()
+        previous_enabled = previous_live_engine.get("enabled") is True
+        previous_base_url = str(
+            previous_live_engine.get("base_url", "http://127.0.0.1:8010")
+            or "http://127.0.0.1:8010"
+        )
+        next_live_engine = config.get("live_engine", {})
+        if not isinstance(next_live_engine, Mapping):
+            next_live_engine = {}
+        next_enabled = next_live_engine.get("enabled") is True
+        next_base_url = str(
+            next_live_engine.get("base_url", "http://127.0.0.1:8010")
+            or "http://127.0.0.1:8010"
+        )
+        if (
+            (previous_enabled and not next_enabled)
+            or previous_base_url != next_base_url
+        ):
+            self.livetalking_client.clear_session()
         self._runtime_config = dict(config)
         if self.llm_client is not None:
             await self.llm_client.update_config(self._runtime_config)
@@ -1719,6 +1756,16 @@ class AppRuntime:
                 await self.stage_hub.broadcast_stage_clip(payload)
                 return payload
 
+            if not str(talent.get("video_url") or "").strip():
+                raise RuntimeError(
+                    "UPSTREAM_UNAVAILABLE:LiveTalking GPU 动作执行失败，请检查 GPU 实时引擎状态后重试"
+                )
+
+        if not str(talent.get("video_url") or "").strip():
+            raise RuntimeError(
+                "SERVICE_UNAVAILABLE:该才艺仅绑定了 LiveTalking GPU 动作，请先开启并连接 GPU 实时引擎"
+            )
+
         clip = StageClipPayload.model_validate(
             {
                 "active": True,
@@ -2145,19 +2192,60 @@ class AppRuntime:
                 await self.audio_pipeline.interrupt(reason="operator_takeover")
         now = timestamp_ms()
         if action == "release":
-            self.operator_takeover = OperatorTakeover(active=False, action="none", since_ms=None)
+            self.operator_takeover_state = OperatorTakeover(
+                active=False,
+                action="none",
+                since_ms=None,
+            )
         elif action == "mic_stop":
-            self.operator_takeover = OperatorTakeover(active=True, action="none", since_ms=now)
+            self.operator_takeover_state = OperatorTakeover(
+                active=True,
+                action="none",
+                since_ms=now,
+            )
         elif action == "mic_start":
-            self.operator_takeover = OperatorTakeover(active=True, action="mic", since_ms=now)
+            self.operator_takeover_state = OperatorTakeover(
+                active=True,
+                action="mic",
+                since_ms=now,
+            )
         elif action == "speak_text":
-            self.operator_takeover = OperatorTakeover(active=True, action="speak_text", since_ms=now)
+            self.operator_takeover_state = OperatorTakeover(
+                active=True,
+                action="speak_text",
+                since_ms=now,
+            )
         utterance_id: str | None = None
         if action == "speak_text":
-            utterance_id = await self._operator_speak(data)
-            self.operator_takeover = OperatorTakeover(active=True, action="none", since_ms=now)
-        await self.broadcast_snapshot()
-        return {"operator_takeover": self.operator_takeover.model_dump(mode="json"), "utterance_id": utterance_id}
+            try:
+                utterance_id = await self._operator_speak(data)
+            except asyncio.CancelledError:
+                raise
+            except RuntimeError as error:
+                if str(error).partition(":")[0] != "SERVICE_UNAVAILABLE":
+                    self.record_upstream_error(error)
+                    raise RuntimeError(
+                        "UPSTREAM_UNAVAILABLE:火山语音合成失败，请检查语音资源授权、"
+                        "账户额度与网络后重试"
+                    ) from error
+                raise
+            except Exception as error:
+                self.record_upstream_error(error)
+                raise RuntimeError(
+                    "UPSTREAM_UNAVAILABLE:火山语音合成失败，请检查语音资源授权、"
+                    "账户额度与网络后重试"
+                ) from error
+            finally:
+                self.operator_takeover_state = OperatorTakeover(
+                    active=True, action="none", since_ms=now
+                )
+                await self.broadcast_snapshot()
+        else:
+            await self.broadcast_snapshot()
+        return {
+            "operator_takeover": self.operator_takeover_state.model_dump(mode="json"),
+            "utterance_id": utterance_id,
+        }
 
     async def _operator_speak(self, payload: Mapping[str, Any]) -> str | None:
         if self.audio_pipeline is None:
@@ -2248,7 +2336,7 @@ class AppRuntime:
             "danmaku_connected": bool(self.danmaku_hub and self.danmaku_hub.connected),
             "screen_capture_config": self.screen_config.model_dump(mode="json"),
             "hardware": self.hardware_detector.profile().model_dump(mode="json", by_alias=True),
-            "operator_takeover": self.operator_takeover.model_dump(mode="json"),
+            "operator_takeover": self.operator_takeover_state.model_dump(mode="json"),
         }
         return StateSnapshotPayload.model_validate(payload).model_dump(mode="json", by_alias=True)
 

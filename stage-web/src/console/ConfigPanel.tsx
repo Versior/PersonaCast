@@ -865,6 +865,15 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
       const result = await api.updateConfig(
         patchFromConfig(draft, apiKeyInput, clearApiKey, accessTokenInput, clearAccessToken),
       );
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const channel = new BroadcastChannel('personacast_config');
+          channel.postMessage({ type: 'config_updated', ts: Date.now() });
+          channel.close();
+        }
+      } catch {
+        // BroadcastChannel is unavailable in this browsing context.
+      }
       const next = cloneConfig(result.config);
       setSavedConfig(next);
       setDraft(cloneConfig(next));

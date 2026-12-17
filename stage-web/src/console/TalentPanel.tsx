@@ -118,8 +118,12 @@ export function TalentPanel() {
       trigger_keywords: keywordsText.split(/[,，]/).map((keyword) => keyword.trim()).filter(Boolean),
       livetalking_audiotype: audiotype,
     };
-    if (!request.name || !request.video_url) {
-      setError('请填写才艺名称并上传或填写动作视频 URL。');
+    if (!request.name) {
+      setError('请填写才艺名称。');
+      return;
+    }
+    if (!request.video_url && audiotype === null) {
+      setError('本地视频地址与 LiveTalking 动作编号至少填写一项');
       return;
     }
 
@@ -297,9 +301,9 @@ export function TalentPanel() {
             </label>
 
             <div className="pc-talent-media-field pc-wide">
-              <label htmlFor="talent-video-url">真人动作视频 URL (.mp4/.webm/.mov)</label>
+              <label htmlFor="talent-video-url">本地动作视频 URL（.mp4/.webm/.mov，纯 GPU 动作可留空）</label>
               <div className="pc-talent-media-control">
-                <input id="talent-video-url" value={draft.video_url} maxLength={1000} required onChange={(event) => setDraft((current) => ({ ...current, video_url: event.target.value }))} />
+                <input id="talent-video-url" value={draft.video_url} maxLength={1000} placeholder="纯 LiveTalking GPU 动作可留空" onChange={(event) => setDraft((current) => ({ ...current, video_url: event.target.value }))} />
                 <label className="pc-upload" aria-busy={busy}>
                   上传视频
                   <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" disabled={busy} onChange={(event) => uploadAsset(event, 'video_url', 'real_video')} />
@@ -337,7 +341,7 @@ export function TalentPanel() {
                 max={99}
                 step={1}
                 value={draft.livetalking_audiotype ?? ''}
-                placeholder="留空仅播本地视频，如填 4 对应跳舞"
+                placeholder="如填 4 对应全身跳舞；填写后本地视频可留空"
                 onChange={(event) => setDraft((current) => ({
                   ...current,
                   livetalking_audiotype: event.target.value === '' ? null : Number(event.target.value),

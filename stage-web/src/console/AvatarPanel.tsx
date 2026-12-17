@@ -200,7 +200,7 @@ const LIVE_TALKING_ACTIONS: LiveEngineActionRequest[] = [
 ];
 
 const LIVE_TALKING_ACTION_LABELS: Record<number, string> = {
-  0: '默认待机口播',
+  0: '待机口播',
   2: '挥手欢迎',
   3: '拿品展示',
   4: '全身跳舞',
@@ -300,6 +300,15 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
   }
 
   function notifyStageConfigUpdated() {
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel('personacast_config');
+        channel.postMessage({ type: 'config_updated', ts: Date.now() });
+        channel.close();
+      }
+    } catch {
+      // BroadcastChannel is unavailable in this browsing context.
+    }
     frame.current?.contentWindow?.postMessage({ type: 'personacast_config_updated' }, window.location.origin);
     onSaved();
   }

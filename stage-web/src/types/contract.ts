@@ -382,10 +382,11 @@ export interface TalentClip {
 
 export type TalentCreateRequest = Pick<
   TalentClip,
-  "name" | "category" | "video_url"
+  "name" | "category"
 > & Partial<
   Pick<
     TalentClip,
+    | "video_url"
     | "bgm_url"
     | "duration_sec"
     | "trigger_keywords"
