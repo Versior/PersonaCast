@@ -3,10 +3,9 @@ import type { AvatarState, Emotion, Motion, RealFrame } from '@/types/contract';
 import type { AvatarFrame, AvatarRenderer } from './AvatarCanvas';
 
 const DEMO_IMAGE = '/demo/portrait.webp';
-const DEMO_IDLE = '/demo/avatar-idle.webm';
 const FADE_SECONDS = 0.12;
-const COLS = 12;
-const ROWS = 16;
+export const PORTRAIT_MESH_COLS = 20;
+const MESH_STRIDE = (PORTRAIT_MESH_COLS + 1) * 2;
 const VIDEO_FILE = /\.(?:mp4|webm|mov)(?:[?#]|$)/i;
 const FACIAL_EXPRESSIONS = ['happy', 'sad', 'angry', 'surprised'] as const;
 type FacialExpression = (typeof FACIAL_EXPRESSIONS)[number];
@@ -14,16 +13,118 @@ type FacialExpression = (typeof FACIAL_EXPRESSIONS)[number];
 type Clip = { video: HTMLVideoElement; failed: boolean };
 type Media = HTMLImageElement | HTMLVideoElement | ImageBitmap;
 
+type FaceLandmarks = {
+  eyeY: number;
+  leftEyeX: number;
+  rightEyeX: number;
+  mouthY: number;
+};
+
+const FACE_LANDMARKS: Array<{ suffix: string; landmarks: FaceLandmarks }> = [
+  { suffix: '/demo/portrait.webp', landmarks: { eyeY: 0.275, leftEyeX: 0.38, rightEyeX: 0.62, mouthY: 0.392 } },
+  { suffix: '/demo/real-story.webp', landmarks: { eyeY: 0.285, leftEyeX: 0.38, rightEyeX: 0.62, mouthY: 0.405 } },
+  { suffix: '/demo/real-male.webp', landmarks: { eyeY: 0.315, leftEyeX: 0.38, rightEyeX: 0.62, mouthY: 0.460 } },
+  { suffix: '/demo/anime-2d.webp', landmarks: { eyeY: 0.310, leftEyeX: 0.415, rightEyeX: 0.585, mouthY: 0.398 } },
+];
+const DEFAULT_LANDMARKS: FaceLandmarks = { eyeY: 0.31, leftEyeX: 0.38, rightEyeX: 0.62, mouthY: 0.45 };
+
+export function portraitMeshRows(eyeY: number, mouthY: number): number[] {
+  const gap = mouthY - eyeY;
+  return [
+    0, eyeY * 0.4, eyeY * 0.68, eyeY - 0.066, eyeY - 0.04, eyeY - 0.023, eyeY - 0.011,
+    eyeY - 0.004, eyeY, eyeY + 0.004, eyeY + 0.011, eyeY + 0.023,
+    eyeY + gap * 0.44, eyeY + gap * 0.65, mouthY - 0.016, mouthY - 0.008,
+    mouthY, mouthY + 0.008, mouthY + 0.016, mouthY + 0.034, mouthY + 0.075,
+    0.62, 0.74, 0.86, 1,
+  ];
+}
+
+export function portraitFalloff(distance: number, inner: number, outer: number): number {
+  const weight = Math.max(0, Math.min(1, (outer - Math.abs(distance)) / (outer - inner)));
+  return weight * weight * (3 - 2 * weight);
+}
+
+export function posePortraitMesh(
+  grid: Float32Array, rows: number[], width: number, height: number, eyeY: number,
+  pose: Pick<AvatarFrame, 'yaw' | 'pitch' | 'tilt' | 'breath'>,
+) {
+  const centerX = width / 2;
+  const centerY = height * eyeY;
+  const angle = pose.tilt * 0.32;
+  const cosine = Math.cos(angle) - 1;
+  const sine = Math.sin(angle);
+  for (let row = 0; row < rows.length; row += 1) {
+    const v = rows[row];
+    const head = portraitFalloff(v - eyeY, 0.19, 0.44);
+    const body = portraitFalloff(v, 0.46, 0.85);
+    for (let col = 0; col <= PORTRAIT_MESH_COLS; col += 1) {
+      const index = row * MESH_STRIDE + col * 2;
+      const x = grid[index] - centerX;
+      const y = grid[index + 1] - centerY;
+      grid[index] += (x * cosine - y * sine + width * pose.yaw * 0.075) * head + x * pose.breath * body * 0.005;
+      grid[index + 1] += (x * sine + y * cosine + height * pose.pitch * 0.045) * head - height * pose.breath * body * 0.004;
+    }
+  }
+}
+
+export function drawPortraitMesh(
+  c: CanvasRenderingContext2D, image: HTMLImageElement, grid: Float32Array, rows: number[],
+) {
+  const { naturalWidth: width, naturalHeight: height } = image;
+  const sw = width / PORTRAIT_MESH_COLS;
+  for (let row = 0; row < rows.length - 1; row += 1) {
+    const top = rows[row] * height;
+    const bottom = rows[row + 1] * height;
+    const sh = bottom - top;
+    for (let col = 0; col < PORTRAIT_MESH_COLS; col += 1) {
+      const a = row * MESH_STRIDE + col * 2;
+      const b = a + 2;
+      const d = a + MESH_STRIDE;
+      const e = d + 2;
+      drawPortraitTriangle(c, image, grid, a, b, d, col * sw, top, sw, sh);
+      drawPortraitTriangle(c, image, grid, e, d, b, (col + 1) * sw, bottom, -sw, -sh);
+    }
+  }
+}
+
+function drawPortraitTriangle(
+  c: CanvasRenderingContext2D, image: HTMLImageElement, grid: Float32Array,
+  a: number, b: number, d: number, sx: number, sy: number, sw: number, sh: number,
+) {
+  const ax = grid[a], ay = grid[a + 1], bx = grid[b], by = grid[b + 1], dx = grid[d], dy = grid[d + 1];
+  const cx = (ax + bx + dx) / 3;
+  const cy = (ay + by + dy) / 3;
+  const pad = 1.025; // Overlap neighboring clips to hide antialiasing seams.
+  c.save();
+  c.beginPath();
+  c.moveTo(cx + (ax - cx) * pad, cy + (ay - cy) * pad);
+  c.lineTo(cx + (bx - cx) * pad, cy + (by - cy) * pad);
+  c.lineTo(cx + (dx - cx) * pad, cy + (dy - cy) * pad);
+  c.closePath();
+  c.clip();
+  const m11 = (bx - ax) / sw;
+  const m12 = (by - ay) / sw;
+  const m21 = (dx - ax) / sh;
+  const m22 = (dy - ay) / sh;
+  c.transform(m11, m12, m21, m22, ax - m11 * sx - m21 * sy, ay - m12 * sx - m22 * sy);
+  const left = Math.max(0, Math.min(sx, sx + sw) - 1);
+  const top = Math.max(0, Math.min(sy, sy + sh) - 1);
+  const width = Math.min(image.naturalWidth, Math.max(sx, sx + sw) + 1) - left;
+  const height = Math.min(image.naturalHeight, Math.max(sy, sy + sh) + 1) - top;
+  c.drawImage(image, left, top, width, height, left, top, width, height);
+  c.restore();
+}
+
 export class RealtimeVideoCanvas implements AvatarRenderer {
   private readonly context: CanvasRenderingContext2D;
   private readonly portrait = new Image();
   private readonly clips = new Map<string, Clip>();
-  private readonly idleUrl: string;
   private readonly neural: boolean;
-  private readonly grid = new Float32Array((COLS + 1) * (ROWS + 1) * 2);
+  private readonly grid: Float32Array;
+  private readonly rows: number[];
+  private readonly mouthVertex: number;
   private readonly stateUrls: AvatarState['video_states'];
-  private readonly demoFace: boolean;
-  private requested: Clip | null = null;
+  private readonly landmarks: FaceLandmarks;
   private current: Clip | null = null;
   private previous: Clip | null = null;
   private changedAt = 0;
@@ -41,15 +142,21 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
   private disposed = false;
 
   constructor(private readonly canvas: HTMLCanvasElement, config: AvatarState, private readonly notify: (message: string) => void) {
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(canvas.width * pixelRatio);
+    canvas.height = Math.round(canvas.height * pixelRatio);
     const context = canvas.getContext('2d');
     if (!context) throw new Error('无法创建真人形象画布。');
     this.context = context;
     this.neural = config.real_driver !== 'realtime-video-canvas';
     this.stateUrls = config.video_states;
     const url = config.model_url ? mediaUrl(config.model_url) : '';
-    this.idleUrl = config.video_states.idle || (VIDEO_FILE.test(url) ? url : DEMO_IDLE);
     const imageUrl = url && !VIDEO_FILE.test(url) ? url : DEMO_IMAGE;
-    this.demoFace = new URL(imageUrl, location.href).pathname === DEMO_IMAGE;
+    const pathname = new URL(imageUrl, location.href).pathname;
+    this.landmarks = FACE_LANDMARKS.find(({ suffix }) => pathname.endsWith(suffix))?.landmarks ?? DEFAULT_LANDMARKS;
+    this.rows = portraitMeshRows(this.landmarks.eyeY, this.landmarks.mouthY);
+    this.grid = new Float32Array(this.rows.length * MESH_STRIDE);
+    this.mouthVertex = this.rows.indexOf(this.landmarks.mouthY) * MESH_STRIDE + PORTRAIT_MESH_COLS;
     this.portrait.onerror = () => {
       if (!this.disposed) this.notify('真人肖像无法读取。');
     };
@@ -106,11 +213,11 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
 
     if (!this.neural && Object.values(this.stateUrls).some(Boolean)) {
       const desired: Motion = frame.motion === 'idle' && frame.speaking ? 'talk' : frame.motion;
-      this.requested = this.bestClip(desired);
-      if (this.requested !== this.current && !this.requested.failed && this.requested.video.readyState >= 2) {
+      const requested = this.bestClip(desired);
+      if (requested && requested !== this.current && requested.video.readyState >= 2) {
         this.previous?.video.pause();
         this.previous = this.current;
-        this.current = this.requested;
+        this.current = requested;
         this.changedAt = frame.time;
         this.current.video.currentTime = 0;
         const current = this.current;
@@ -142,6 +249,7 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
     this.disposed = true;
     this.setFrame(null);
     this.portrait.onerror = null;
+    this.portrait.removeAttribute('src');
     for (const { video } of this.clips.values()) {
       video.onerror = null;
       video.pause();
@@ -149,6 +257,8 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
       video.load();
     }
     this.clips.clear();
+    this.current = null;
+    this.previous = null;
   }
 
   private markFailed(clip: Clip) {
@@ -186,77 +296,57 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
   private drawPortrait(frame: AvatarFrame) {
     const { naturalWidth: width, naturalHeight: height } = this.portrait;
     if (!width || !height) return;
-    if (this.neural) {
-      this.drawContained(this.portrait, width, height);
-      return;
-    }
     const c = this.context;
     const scale = Math.min(this.canvas.width * 0.86 / width, this.canvas.height * 0.93 / height);
-    const drawWidth = width * scale;
-    const drawHeight = height * scale;
     const expression = this.updateExpressions(frame.emotion, frame.delta);
-    const speechNod = frame.speaking ? Math.sin(frame.time * 5.8) * frame.mouth * 0.008 : 0;
+    const { eyeY, leftEyeX, rightEyeX, mouthY } = this.landmarks;
+    const blink = Math.min(1, frame.blink / 0.85);
+    const browLift = expression.surprised * 0.008 + expression.happy * 0.002;
+    for (let row = 0; row < this.rows.length; row += 1) {
+      const v = this.rows[row];
+      const eyeDistance = v - eyeY;
+      const mouthDistance = v - mouthY;
+      const blinkBand = portraitFalloff(eyeDistance, 0.023, 0.067) * blink;
+      const lipBand = portraitFalloff(mouthDistance, 0.014, 0.078);
+      const browBand = portraitFalloff(eyeDistance + 0.045, 0.01, 0.055);
+      const cheekBand = portraitFalloff(eyeDistance - 0.085, 0.015, 0.09);
+      const jawBand = portraitFalloff(mouthDistance - 0.072, 0.01, 0.078);
+      for (let col = 0; col <= PORTRAIT_MESH_COLS; col += 1) {
+        const u = col / PORTRAIT_MESH_COLS;
+        const faceX = u - 0.5;
+        const eyeX = Math.min(Math.abs(u - leftEyeX), Math.abs(u - rightEyeX));
+        const eyes = portraitFalloff(eyeX, 0.025, 0.085);
+        const lips = lipBand * portraitFalloff(faceX, 0.04, 0.16) * frame.mouth;
+        const cheeks = cheekBand * portraitFalloff(faceX, 0.1, 0.32);
+        const jaw = jawBand * portraitFalloff(faceX, 0.04, 0.23);
+        const browLower = expression.angry * portraitFalloff(faceX, 0, 0.18) * 0.007 +
+          expression.sad * Math.min(1, Math.abs(faceX) * 4) * 0.003;
+        const index = row * MESH_STRIDE + col * 2;
+        this.grid[index] = width * (u + faceX * lips * (frame.spread * 0.16 - frame.round * 0.12));
+        this.grid[index + 1] = height * (v + browBand * eyes * (browLower - browLift) -
+          cheeks * expression.happy * 0.003 + jaw * frame.mouth * 0.009 +
+          mouthDistance * lips * 0.17 - eyeDistance * blinkBand * eyes * 0.94);
+      }
+    }
+    const speechNod = frame.speaking ? Math.sin(frame.time * 5.8) * frame.mouth * 0.04 : 0;
+    posePortraitMesh(this.grid, this.rows, width, height, eyeY, {
+      yaw: frame.yaw, pitch: frame.pitch + speechNod, tilt: frame.tilt, breath: frame.breath,
+    });
     c.save();
-    c.translate(this.canvas.width / 2, this.canvas.height - drawHeight * 0.52 + speechNod * drawHeight);
-    c.rotate(frame.tilt * 0.18);
-    c.scale(1 + frame.breath * 0.004, 1 + frame.breath * 0.004);
-    c.translate(-drawWidth / 2, -drawHeight * 0.48);
-    const forehead = this.demoFace ? 0.43 : 0.37;
-    const mouth = this.demoFace ? 0.62 : 0.54;
-    const jaw = mouth + 0.09;
-    const band = (distance: number, radius: number) => Math.max(0, 1 - Math.abs(distance / radius));
-    for (let row = 0; row <= ROWS; row += 1) {
-      const v = row / ROWS;
-      for (let column = 0; column <= COLS; column += 1) {
-        const u = column / COLS;
-        const head = band(u - 0.5, 0.46) * band(v - 0.44, 0.44);
-        const lips = band(u - 0.5, 0.19) * band(v - mouth, 0.095);
-        const eyes = band(v - forehead, 0.07) * Math.max(band(u - 0.37, 0.13), band(u - 0.63, 0.13));
-        const eyeCorners = Math.max(band(u - 0.37, 0.15), band(u - 0.63, 0.15));
-        const browRegion = band(v - (forehead - 0.055), 0.06) * eyeCorners;
-        const innerBrow = band(u - 0.5, 0.19);
-        const outerBrow = Math.min(1, Math.abs(u - 0.5) * 3.5);
-        const cheek = band(v - (forehead + 0.14), 0.12) * band(u - 0.5, 0.34);
-        const chin = band(v - jaw, 0.13) * band(u - 0.5, 0.25);
-        const browLift = expression.surprised * 0.014 + expression.happy * 0.004;
-        const browLower = expression.angry * innerBrow * 0.012 + expression.sad * outerBrow * 0.004;
-        const index = (row * (COLS + 1) + column) * 2;
-        this.grid[index] = drawWidth * (u + head * frame.yaw * 0.13 + (u - 0.5) * lips * (frame.spread * 0.45 - frame.round * 0.55));
-        this.grid[index + 1] =
-          drawHeight *
-          (v +
-            head * (frame.pitch * 0.09 + frame.breath * 0.006) +
-            browRegion * (-browLift + browLower) -
-            cheek * expression.happy * 0.006 +
-            eyeCorners * expression.happy * (Math.abs(u - 0.5) * -0.006) +
-            frame.mouth *
-              (chin * 0.024 + (v - mouth) * lips * 0.48) -
-            (v - forehead) * eyes * frame.blink * 0.85);
-      }
-    }
-    const sw = width / COLS;
-    const sh = height / ROWS;
-    for (let row = 0; row < ROWS; row += 1) {
-      for (let col = 0; col < COLS; col += 1) {
-        const a = (row * (COLS + 1) + col) * 2;
-        const b = a + 2;
-        const d = a + (COLS + 1) * 2;
-        const e = d + 2;
-        this.drawTriangle(a, b, d, col * sw, row * sh, sw, sh);
-        this.drawTriangle(e, d, b, (col + 1) * sw, (row + 1) * sh, -sw, -sh);
-      }
-    }
-    this.drawMouthDetail(frame, drawWidth, drawHeight, mouth);
+    c.translate((this.canvas.width - width * scale) / 2, this.canvas.height - height * scale);
+    c.scale(scale, scale);
+    drawPortraitMesh(c, this.portrait, this.grid, this.rows);
+    c.translate(this.grid[this.mouthVertex] - width / 2, this.grid[this.mouthVertex + 1] - height * mouthY);
+    this.drawMouthDetail(frame, width, height, mouthY);
     c.restore();
   }
 
-  private bestClip(state: Motion): Clip {
+  private bestClip(state: Motion): Clip | null {
     const candidates = [
       this.stateUrls[state],
       this.stateUrls.idle,
       this.stateUrls.talk,
       ...Object.values(this.stateUrls),
-      this.idleUrl,
     ];
     const visited = new Set<string>();
     for (const url of candidates) {
@@ -265,7 +355,7 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
       const clip = this.getClip(url);
       if (!clip.failed) return clip;
     }
-    return this.getClip(this.idleUrl);
+    return null;
   }
 
   private updateExpressions(emotion: Emotion, delta: number) {
@@ -286,11 +376,11 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
     if (frame.mouth <= 0.015) return;
     const c = this.context;
     const centerX = drawWidth * 0.5;
-    const centerY = drawHeight * (mouthY - 0.48);
-    const width = drawWidth * (0.078 + frame.spread * 0.018 - frame.round * 0.018);
-    const height = drawHeight * (0.004 + frame.mouth * 0.028 + frame.round * 0.006);
-    const bandWidth = drawWidth * (0.105 + frame.spread * 0.01);
-    const bandHeight = drawHeight * 0.041;
+    const centerY = drawHeight * mouthY;
+    const width = drawWidth * (0.052 + frame.spread * 0.012 - frame.round * 0.01);
+    const height = drawHeight * (0.002 + frame.mouth * 0.017 + frame.round * 0.003);
+    const bandWidth = drawWidth * (0.075 + frame.spread * 0.008);
+    const bandHeight = drawHeight * 0.026;
 
     c.save();
     c.translate(centerX, centerY);
@@ -298,9 +388,9 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
     c.ellipse(0, 0, bandWidth, bandHeight, 0, 0, Math.PI * 2);
     c.clip();
 
-    const cavity = c.createRadialGradient(0, -height * 0.2, height * 0.12, 0, 0, height * 1.5);
-    cavity.addColorStop(0, `rgba(31, 9, 16, ${0.76 * frame.mouth})`);
-    cavity.addColorStop(0.68, `rgba(72, 24, 37, ${0.72 * frame.mouth})`);
+    const cavity = c.createRadialGradient(0, -height * 0.12, height * 0.12, 0, 0, Math.max(height * 1.65, drawHeight * 0.002));
+    cavity.addColorStop(0, `rgba(45, 19, 27, ${0.4 * frame.mouth})`);
+    cavity.addColorStop(0.58, `rgba(83, 43, 51, ${0.28 * frame.mouth})`);
     cavity.addColorStop(1, 'rgba(78, 35, 44, 0)');
     c.fillStyle = cavity;
     c.beginPath();
@@ -309,39 +399,12 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
 
     const lowerLip = c.createLinearGradient(0, height * 0.2, 0, bandHeight);
     lowerLip.addColorStop(0, 'rgba(255, 225, 206, 0)');
-    lowerLip.addColorStop(1, `rgba(255, 225, 206, ${0.08 + frame.mouth * 0.13})`);
+    lowerLip.addColorStop(1, `rgba(255, 225, 206, ${0.025 + frame.mouth * 0.055})`);
     c.strokeStyle = lowerLip;
-    c.lineWidth = Math.max(1, drawWidth * 0.002);
+    c.lineWidth = Math.max(1, drawWidth * 0.0012);
     c.beginPath();
     c.ellipse(0, height * 0.36, width * 0.78, Math.max(1, height * 0.68), 0, 0.08, Math.PI - 0.08);
     c.stroke();
-    c.restore();
-  }
-
-  private drawTriangle(a: number, b: number, d: number, sx: number, sy: number, sw: number, sh: number) {
-    const g = this.grid;
-    const c = this.context;
-    const ax = g[a], ay = g[a + 1], bx = g[b], by = g[b + 1], dx = g[d], dy = g[d + 1];
-    const cx = (ax + bx + dx) / 3;
-    const cy = (ay + by + dy) / 3;
-    const pad = 1.025; // A narrow overlap hides antialiasing seams between triangles.
-    c.save();
-    c.beginPath();
-    c.moveTo(cx + (ax - cx) * pad, cy + (ay - cy) * pad);
-    c.lineTo(cx + (bx - cx) * pad, cy + (by - cy) * pad);
-    c.lineTo(cx + (dx - cx) * pad, cy + (dy - cy) * pad);
-    c.closePath();
-    c.clip();
-    const m11 = (bx - ax) / sw;
-    const m12 = (by - ay) / sw;
-    const m21 = (dx - ax) / sh;
-    const m22 = (dy - ay) / sh;
-    c.transform(m11, m12, m21, m22, ax - m11 * sx - m21 * sy, ay - m12 * sx - m22 * sy);
-    const left = Math.max(0, Math.min(sx, sx + sw) - 1);
-    const top = Math.max(0, Math.min(sy, sy + sh) - 1);
-    const width = Math.min(this.portrait.naturalWidth, Math.max(sx, sx + sw) + 1) - left;
-    const height = Math.min(this.portrait.naturalHeight, Math.max(sy, sy + sh) + 1) - top;
-    c.drawImage(this.portrait, left, top, width, height, left, top, width, height);
     c.restore();
   }
 }

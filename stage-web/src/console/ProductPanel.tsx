@@ -140,20 +140,50 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
             <h3>{selected.id ? '编辑商品' : '新商品'}</h3>
             <div className="pc-fields">
               <label className="pc-wide">商品名<input name="name" required maxLength={120} defaultValue={selected.name} /></label>
-              <label>售价<input name="price" type="number" min={0} step={0.01} required defaultValue={selected.price} /></label>
-              <label>划线价<input name="original_price" type="number" min={0} step={0.01} required defaultValue={selected.original_price} /></label>
-              <label>库存（留空不限）<input name="stock" type="number" min={0} step={1} defaultValue={selected.stock ?? ''} /></label>
-              <label>槽位<input name="slot_index" type="number" min={0} max={99} required defaultValue={selected.slot_index} /></label>
-              <label>优惠券<input name="coupon_text" maxLength={64} defaultValue={selected.coupon_text} /></label>
+              <div className="pc-fields-4">
+                <label>售价 (¥)<input name="price" type="number" min={0} step={0.01} required defaultValue={selected.price} /></label>
+                <label>划线价 (¥)<input name="original_price" type="number" min={0} step={0.01} required defaultValue={selected.original_price} /></label>
+                <label>库存（留空不限）<input name="stock" type="number" min={0} step={1} defaultValue={selected.stock ?? ''} /></label>
+                <label>槽位<input name="slot_index" type="number" min={0} max={99} required defaultValue={selected.slot_index} /></label>
+              </div>
+              <label>优惠券文案<input name="coupon_text" maxLength={64} defaultValue={selected.coupon_text} /></label>
+              <div className="pc-product-image-field">
+                <label htmlFor="product-image-url">商品图 URL</label>
+                <div className="pc-product-image-control">
+                  <input
+                    id="product-image-url"
+                    name="image_url"
+                    required
+                    maxLength={1000}
+                    defaultValue={selected.image_url}
+                  />
+                  <label className="pc-upload" aria-busy={busy}>
+                    上传商品图
+                    <input type="file" accept="image/*" disabled={busy} onChange={uploadImage} />
+                  </label>
+                </div>
+              </div>
               <label className="pc-wide">卖点（每行一条）<textarea name="selling_points" rows={4} maxLength={960} defaultValue={selected.selling_points.join('\n')} /></label>
-              <label className="pc-wide">商品图 URL<input name="image_url" required maxLength={1000} defaultValue={selected.image_url} /></label>
-              <label className="pc-check pc-wide"><input name="is_active" type="checkbox" defaultChecked={selected.is_active} />参与本轮带货</label>
             </div>
-            <div className="pc-upload-row">
-              <label className="pc-upload" aria-busy={busy}>上传商品图<input type="file" accept="image/*" disabled={busy} onChange={uploadImage} /></label>
-              {selected.id && <button type="button" aria-busy={busy} disabled={busy} onClick={() => void remove(selected)}>删除</button>}
+            <div className="pc-form-footer">
+              <label className="pc-check"><input name="is_active" type="checkbox" defaultChecked={selected.is_active} />参与本轮带货</label>
+              <div className="pc-form-footer-actions">
+                {selected.id && (
+                  <button
+                    className="pc-danger"
+                    type="button"
+                    aria-busy={busy}
+                    disabled={busy}
+                    onClick={() => void remove(selected)}
+                  >
+                    删除
+                  </button>
+                )}
+                <button className="pc-primary" type="submit" aria-busy={busy} disabled={busy}>
+                  {busy ? '保存中…' : '保存商品'}
+                </button>
+              </div>
             </div>
-            <button className="pc-primary" type="submit" aria-busy={busy} disabled={busy}>{busy ? '保存中…' : '保存商品'}</button>
           </form>
         )}
       </div>

@@ -174,12 +174,28 @@ export function ScreenCapturePanel({ config, connected, send, onChanged }: Scree
         </label>}
         <label>频率（FPS）<input type="number" min={0.1} max={5} step="any" value={draft.fps} required onChange={(event) => setDraft({ ...draft, fps: Number(event.target.value) })} /></label>
         <label>画面变化阈值<input type="number" min={0} max={1} step="any" value={draft.diff_threshold} required onChange={(event) => setDraft({ ...draft, diff_threshold: Number(event.target.value) })} /></label>
-        <label>最大宽度<input type="number" min={320} max={1920} value={draft.max_width} required onChange={(event) => setDraft({ ...draft, max_width: Number(event.target.value) })} /></label>
+        <label className={!desktop && draft.capture_source !== 'backend_mss' ? 'pc-wide' : undefined}>
+          最大宽度
+          <input type="number" min={320} max={1920} value={draft.max_width} required onChange={(event) => setDraft({ ...draft, max_width: Number(event.target.value) })} />
+        </label>
       </div>
-      <div className="pc-actions">
-        <button className="pc-primary" type="submit" aria-busy={busy} disabled={busy}>{busy ? '处理中…' : '保存采集设置'}</button>
-        {desktop && <button type="button" onClick={() => void refreshSources()}>选择显示器</button>}
-        {!desktop && <button type="button" aria-busy={busy} disabled={busy || (!connected && !browserStream)} onClick={() => void browserCapture()}>{busy ? '处理中…' : browserStream ? '停止共享' : '选择共享画面'}</button>}
+      <div className="pc-form-footer pc-form-footer--end">
+        <div className="pc-form-footer-actions">
+          <button className="pc-primary" type="submit" aria-busy={busy} disabled={busy}>
+            {busy ? '处理中…' : '保存采集设置'}
+          </button>
+          {desktop && <button type="button" onClick={() => void refreshSources()}>选择显示器</button>}
+          {!desktop && (
+            <button
+              type="button"
+              aria-busy={busy}
+              disabled={busy || (!connected && !browserStream)}
+              onClick={() => void browserCapture()}
+            >
+              {busy ? '处理中…' : browserStream ? '停止共享' : '选择共享画面'}
+            </button>
+          )}
+        </div>
       </div>
     </form>
     {sources.length > 0 && (

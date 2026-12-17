@@ -21,6 +21,7 @@ type BoneName =
   | 'rightLowerArm';
 type EmotionExpression = 'happy' | 'sad' | 'angry' | 'surprised' | 'relaxed';
 
+const DEFAULT_VRM_URL = '/demo/seed-san.vrm';
 const BONE_NAMES: BoneName[] = [
   'spine',
   'chest',
@@ -53,6 +54,19 @@ function emptyPose(): Record<BoneName, Rotation> {
     leftLowerArm: rotation(),
     rightLowerArm: rotation(),
   };
+}
+
+function initializeVrmPose(model: VRM) {
+  const pose = emptyPose();
+  pose.leftUpperArm = rotation(0.08, 0, 0.82);
+  pose.rightUpperArm = rotation(0.08, 0, -0.82);
+  pose.leftLowerArm = rotation(0, 0, 0.22);
+  pose.rightLowerArm = rotation(0, 0, -0.22);
+  for (const name of BONE_NAMES) {
+    const bone = model.humanoid?.getNormalizedBoneNode(name);
+    if (bone) bone.rotation.set(pose[name].x, pose[name].y, pose[name].z);
+  }
+  model.update(0);
 }
 
 function dampRotation(
@@ -258,64 +272,74 @@ export class VrmRenderer implements AvatarRenderer {
       this.canvas.addEventListener('webglcontextrestored', this.onContextRestored);
       this.renderer.setClearColor(0x000000, 0);
       this.scene = new THREE.Scene();
-      this.fallback = createProceduralAvatar();
-      this.scene.add(this.fallback);
       this.camera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
       this.camera.position.set(0, 1.25, 4.6);
       this.camera.add(this.lookAtTarget);
       this.scene.add(this.camera);
       this.syncViewport(true);
-      this.scene.add(new THREE.HemisphereLight(0xcbdcff, 0x192033, 1.35));
+      this.scene.add(new THREE.HemisphereLight(0xcbdcff, 0x192033, 0.85));
 
-      const key = new THREE.DirectionalLight(0xffe4c5, 2.6);
+      const key = new THREE.DirectionalLight(0xffe4c5, 1.65);
       key.position.set(-2.2, 3.4, 4);
       this.scene.add(key);
 
-      const fill = new THREE.DirectionalLight(0xd8e8ff, 0.95);
+      const fill = new THREE.DirectionalLight(0xd8e8ff, 0.65);
       fill.position.set(3.2, 1.4, 2.6);
       this.scene.add(fill);
 
-      const rim = new THREE.DirectionalLight(0x9fc9ff, 2.1);
+      const rim = new THREE.DirectionalLight(0x9fc9ff, 0.7);
       rim.position.set(0.8, 2.8, -3.2);
       this.scene.add(rim);
 
-      if (!modelUrl) return;
       const loader = new GLTFLoader();
       loader.crossOrigin = 'anonymous';
       loader.register((parser) => new VRMLoaderPlugin(parser));
       const token = ++this.loadToken;
-      loader.load(mediaUrl(modelUrl), (gltf) => {
+      loader.load(mediaUrl(modelUrl || DEFAULT_VRM_URL), (gltf) => {
         if (token !== this.loadToken || !this.scene) {
           VRMUtils.deepDispose(gltf.scene);
           return;
         }
-        const loaded = gltf.userData.vrm as VRM | undefined;
-        if (!loaded) {
-          VRMUtils.deepDispose(gltf.scene);
-          notice('VRM 文件未包含有效形象，已启用程序化形象。');
-          return;
+        let loaded: VRM | undefined;
+        try {
+          loaded = gltf.userData.vrm as VRM | undefined;
+          if (!loaded) {
+            VRMUtils.deepDispose(gltf.scene);
+            this.enableFallback('VRM 文件未包含有效形象，已启用程序化形象。');
+            return;
+          }
+          VRMUtils.removeUnnecessaryVertices(gltf.scene);
+          VRMUtils.combineSkeletons(gltf.scene);
+          VRMUtils.combineMorphs(loaded);
+          initializeVrmPose(loaded);
+          loaded.scene.traverse((object) => {
+            object.frustumCulled = false;
+          });
+          if (loaded.meta.metaVersion === '0') VRMUtils.rotateVRM0(loaded);
+          this.vrm = loaded;
+          this.scene.add(loaded.scene);
+          this.frameModel(loaded);
+        } catch {
+          if (loaded) {
+            this.scene?.remove(loaded.scene);
+            VRMUtils.deepDispose(loaded.scene);
+            this.vrm = null;
+          } else {
+            VRMUtils.deepDispose(gltf.scene);
+          }
+          this.enableFallback('VRM 资产无法初始化，已启用程序化形象。');
         }
-        VRMUtils.removeUnnecessaryVertices(gltf.scene);
-        VRMUtils.combineSkeletons(gltf.scene);
-        VRMUtils.combineMorphs(loaded);
-        loaded.scene.traverse((object) => {
-          object.frustumCulled = false;
-        });
-        VRMUtils.rotateVRM0(loaded);
-        if (this.fallback) {
-          this.scene.remove(this.fallback);
-          this.disposeGroup(this.fallback);
-          this.fallback = null;
-        }
-        this.vrm = loaded;
-        this.scene.add(loaded.scene);
-        this.frameModel(loaded);
-      }, undefined, () => notice('VRM 资产加载失败，已启用程序化形象。'));
+      }, undefined, () => {
+        if (token === this.loadToken) this.enableFallback('VRM 资产加载失败，已启用程序化形象。');
+      });
     } catch {
       this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
       this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
-      notice('VRM WebGL 初始化失败，已启用程序化形象。');
+      notice('VRM WebGL 初始化失败。');
+      this.renderer?.dispose();
       this.renderer = null;
+      this.scene = null;
+      this.camera = null;
     }
   }
 
@@ -390,6 +414,14 @@ export class VrmRenderer implements AvatarRenderer {
     this.lastRequestedHeight = requestedHeight;
     this.lastRenderedWidth = this.canvas.width;
     this.lastRenderedHeight = this.canvas.height;
+    if (this.vrm) this.frameModel(this.vrm);
+  }
+
+  private enableFallback(message: string) {
+    if (!this.scene || this.fallback) return;
+    this.fallback = createProceduralAvatar();
+    this.scene.add(this.fallback);
+    this.notice(message);
   }
 
   private frameModel(model: VRM) {
@@ -404,18 +436,23 @@ export class VrmRenderer implements AvatarRenderer {
     const chest =
       model.humanoid?.getNormalizedBoneNode('chest') ??
       model.humanoid?.getNormalizedBoneNode('neck');
+    const hips = model.humanoid?.getNormalizedBoneNode('hips');
     const headPosition = head?.getWorldPosition(new THREE.Vector3());
     const chestPosition = chest?.getWorldPosition(new THREE.Vector3());
+    const hipsPosition = hips?.getWorldPosition(new THREE.Vector3());
     const modelHeight = Math.max(size.y, 0.1);
     const headY = headPosition?.y ?? bounds.max.y - modelHeight * 0.12;
     const chestY = chestPosition?.y ?? headY - modelHeight * 0.42;
-    const frameTop = Math.max(bounds.max.y, headY + modelHeight * 0.04) + modelHeight * 0.04;
-    const frameHeight = Math.max(frameTop - chestY, modelHeight * 0.2) * 1.08;
-    const targetY = frameTop - frameHeight / 2;
+    const hipsY = hipsPosition?.y ?? chestY - modelHeight * 0.42;
+    const frameTop = headY + modelHeight * 0.11;
+    const frameBottom = hipsY + (chestY - hipsY) * 0.32;
+    const frameHeight = Math.max(frameTop - frameBottom, modelHeight * 0.38) * 1.08;
+    const targetY = frameBottom + frameHeight / 2;
     const verticalFov = THREE.MathUtils.degToRad(camera.fov);
     const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * camera.aspect);
     const verticalDistance = frameHeight / (2 * Math.tan(verticalFov / 2));
-    const horizontalDistance = Math.max(size.x, modelHeight * 0.2) / (2 * Math.tan(horizontalFov / 2));
+    const upperBodyWidth = Math.max(modelHeight * 0.34, Math.min(size.x, modelHeight * 0.62));
+    const horizontalDistance = upperBodyWidth / (2 * Math.tan(horizontalFov / 2));
     const distance = Math.max(verticalDistance, horizontalDistance) * 1.08;
 
     camera.position.set(center.x, targetY, center.z + distance);

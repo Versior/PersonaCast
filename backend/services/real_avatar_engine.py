@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from backend.schemas import REALTIME_DRIVER, RealDriver
 from backend.services.hardware_detector import HardwareDetector
@@ -348,7 +349,15 @@ class RealAvatarEngine:
         raise ValueError("onnx_model_has_no_image_output")
 
     def _source_path(self) -> Path | None:
-        if self._source and self._asset_store is not None:
+        if not self._source:
+            return self._demo_portrait_path()
+        source_parts = urlsplit(self._source)
+        # Windows drive prefixes are parsed as single-letter URL schemes.
+        is_url = bool(source_parts.netloc or len(source_parts.scheme) > 1)
+        path_parts = unquote(source_parts.path).strip("/").split("/")
+        if (not source_parts.scheme or is_url) and len(path_parts) == 2 and path_parts[0] == "demo":
+            return self._demo_portrait_path(path_parts[1])
+        if self._asset_store is not None:
             resolver = getattr(self._asset_store, "resolve_path", None)
             if callable(resolver):
                 resolved = resolver(self._source)
@@ -356,25 +365,23 @@ class RealAvatarEngine:
                     path = Path(resolved)
                     if path.is_file():
                         return path
-        if self._source:
-            source_path = Path(self._source).expanduser()
-            if source_path.is_file():
-                return source_path
-            if "/demo/portrait.webp" in self._source:
-                return self._demo_portrait_path()
+        if is_url:
             return None
-        return self._demo_portrait_path()
+        source_path = Path(self._source).expanduser()
+        return source_path if source_path.is_file() else None
 
     @staticmethod
-    def _demo_portrait_path() -> Path | None:
+    def _demo_portrait_path(filename: str = "portrait.webp") -> Path | None:
+        if filename not in {"portrait.webp", "real-story.webp", "real-male.webp"}:
+            return None
         bundle_root = getattr(sys, "_MEIPASS", None)
         candidates = []
         if isinstance(bundle_root, str):
-            candidates.append(Path(bundle_root) / "static" / "demo" / "portrait.webp")
+            candidates.append(Path(bundle_root) / "static" / "demo" / filename)
         repository_root = Path(__file__).resolve().parents[2]
         candidates.extend((
-            Path(__file__).resolve().parent.parent / "static" / "demo" / "portrait.webp",
-            repository_root / "stage-web" / "public" / "demo" / "portrait.webp",
+            Path(__file__).resolve().parent.parent / "static" / "demo" / filename,
+            repository_root / "stage-web" / "public" / "demo" / filename,
         ))
         return next((path for path in candidates if path.is_file()), None)
 

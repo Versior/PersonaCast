@@ -44,54 +44,97 @@ interface AvatarPanelProps {
   onSaved: () => void;
 }
 
-const BUILT_INS: Array<{
+type BuiltInAvatar = {
   id: 'vrm' | 'live2d' | 'real_human';
   title: string;
   subtitle: string;
   badge: string;
-  thumbnail: string;
-}> = [
+  modelPath: string | null;
+  thumbnailUrl: string | null;
+  group: 'real' | 'virtual';
+};
+
+const SIDECAR_ORIGIN = 'http://127.0.0.1:8765';
+
+const BUILT_INS: BuiltInAvatar[] = [
   {
-    id: 'vrm',
-    title: '3D 星光虚拟主播',
-    subtitle: '明亮骨骼与自然待机动作',
-    badge: '内置开箱即用 · 3D 骨骼',
-    thumbnail: 'vrm',
-  },
-  {
-    id: 'live2d',
-    title: '2D 元气二次元主播',
-    subtitle: '轻盈呼吸与表情联动',
-    badge: '内置开箱即用 · Live2D',
-    thumbnail: 'live2d',
+    id: 'real_human',
+    title: '林知夏 · 电商带货',
+    subtitle: '棚拍透明抠图 · 开箱即用',
+    badge: '内置真人',
+    modelPath: '/demo/portrait.webp',
+    thumbnailUrl: '/demo/portrait.webp',
+    group: 'real',
   },
   {
     id: 'real_human',
-    title: '真人带货示范主播',
-    subtitle: '示范人像与口型驱动',
-    badge: '内置示范人像 · 口型驱动',
-    thumbnail: 'real',
+    title: '苏晚晴 · 深夜电台',
+    subtitle: '温暖陪伴 · 自然口型驱动',
+    badge: '内置真人',
+    modelPath: '/demo/real-story.webp',
+    thumbnailUrl: '/demo/real-story.webp',
+    group: 'real',
+  },
+  {
+    id: 'real_human',
+    title: '陆明远 · 科技游戏',
+    subtitle: '清晰出镜 · 自然口型驱动',
+    badge: '内置真人',
+    modelPath: '/demo/real-male.webp',
+    thumbnailUrl: '/demo/real-male.webp',
+    group: 'real',
+  },
+  {
+    id: 'live2d',
+    title: '星野琉璃 · 2D 二次元',
+    subtitle: '轻盈呼吸与表情联动',
+    badge: '内置 Live2D',
+    modelPath: null,
+    thumbnailUrl: '/demo/anime-2d.webp',
+    group: 'virtual',
+  },
+  {
+    id: 'vrm',
+    title: 'Seed-san · 3D VRM 精模',
+    subtitle: '高精度 3D 形象 · 自然待机动作',
+    badge: '内置 VRM',
+    modelPath: '/demo/seed-san.vrm',
+    thumbnailUrl: null,
+    group: 'virtual',
   },
 ];
 
+function findBuiltInAvatar({
+  avatar_type,
+  model_url,
+  asset_id,
+}: Pick<AvatarState, 'avatar_type' | 'model_url' | 'asset_id'>): BuiltInAvatar | undefined {
+  if (asset_id) return undefined;
+
+  if (!model_url) {
+    return BUILT_INS.find((preset) => preset.group === 'virtual' && preset.id === avatar_type);
+  }
+
+  try {
+    const url = new URL(mediaUrl(model_url), SIDECAR_ORIGIN);
+    if (url.origin !== SIDECAR_ORIGIN) return undefined;
+    return BUILT_INS.find((preset) => preset.id === avatar_type && preset.modelPath === url.pathname);
+  } catch {
+    return undefined;
+  }
+}
+
 export function avatarDisplayName(avatar: AvatarState): string {
-  if (avatar.avatar_type === 'vrm') {
-    return avatar.asset_id || avatar.model_url ? '自定义 VRM 形象' : '3D 星光虚拟主播';
-  }
-  if (avatar.avatar_type === 'live2d') {
-    return avatar.asset_id || avatar.model_url ? '自定义 Live2D 形象' : '2D 元气二次元主播';
-  }
-  if (avatar.model_url?.includes('/demo/portrait.webp')) return '真人带货示范主播';
+  const preset = findBuiltInAvatar(avatar);
+  if (preset) return preset.title;
+  if (avatar.avatar_type === 'vrm') return '自定义 VRM 形象';
+  if (avatar.avatar_type === 'live2d') return '自定义 Live2D 形象';
   if (avatar.asset_id || avatar.model_url) return '自定义真人形象';
   return '真人形象';
 }
 
 function messageFrom(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function displayUrl(value: string | null): string {
-  return value ? mediaUrl(value) : '';
 }
 
 export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: AvatarPanelProps) {
@@ -213,21 +256,15 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
 
   async function chooseBuiltIn(preset: (typeof BUILT_INS)[number]) {
     if (busy) return;
-    const next: AvatarState = preset.id === 'real_human'
-      ? {
-        ...appliedAvatar,
-        avatar_type: 'real_human',
-        asset_id: null,
-        model_url: 'http://127.0.0.1:8765/demo/portrait.webp',
-        real_driver: hardware?.recommended_driver ?? 'realtime-video-canvas',
-      }
-      : {
-        ...appliedAvatar,
-        avatar_type: preset.id,
-        asset_id: null,
-        model_url: null,
-        real_driver: null,
-      };
+    const next: AvatarState = {
+      ...appliedAvatar,
+      avatar_type: preset.id,
+      asset_id: null,
+      model_url: preset.modelPath === null ? null : `${SIDECAR_ORIGIN}${preset.modelPath}`,
+      real_driver: preset.id === 'real_human'
+        ? hardware?.recommended_driver ?? 'realtime-video-canvas'
+        : null,
+    };
     await applyAvatar(next, `已应用 ${preset.title}`, 'selection');
   }
 
@@ -349,7 +386,52 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
   }
 
   const configuredVideos = slots.filter((slot) => Boolean(videos[slot])).length;
-  const thumbnailUrl = type === 'real_human' && modelUrl ? displayUrl(modelUrl) : '';
+  const activePreset = findBuiltInAvatar({ avatar_type: type, model_url: modelUrl, asset_id: assetId });
+  function renderPreset(preset: BuiltInAvatar) {
+    const active = preset === activePreset;
+    return (
+      <button
+        key={preset.title}
+        type="button"
+        className={`pc-avatar-preset${active ? ' is-active' : ''}`}
+        aria-pressed={active}
+        disabled={busy}
+        onClick={() => void chooseBuiltIn(preset)}
+      >
+        {preset.thumbnailUrl ? (
+          <img
+            className="pc-avatar-thumbnail"
+            src={mediaUrl(preset.thumbnailUrl)}
+            alt=""
+          />
+        ) : (
+          <span className="pc-avatar-thumbnail" aria-label="Seed-san 3D VRM 预览">
+            <span style={{
+              display: 'grid',
+              gap: 3,
+              justifyItems: 'center',
+              padding: '7px 5px',
+              border: '1px solid #a9c7ff88',
+              borderRadius: 8,
+              background: 'linear-gradient(145deg, #4b648f, #18253d 72%)',
+              boxShadow: '0 5px 14px #080d18aa',
+              color: '#edf4ff',
+              fontFamily: 'DM Sans, sans-serif',
+              lineHeight: 1.1,
+            }}>
+              <strong style={{ fontSize: 10, letterSpacing: '.04em' }}>Seed-san</strong>
+              <small style={{ color: '#b8c9e5', fontSize: 8 }}>3D · VRM</small>
+            </span>
+          </span>
+        )}
+        <span className="pc-avatar-preset-copy">
+          <strong>{preset.title}</strong>
+          <small>{preset.subtitle}</small>
+          <em className="pc-avatar-preset-badge">{preset.badge}</em>
+        </span>
+      </button>
+    );
+  }
 
   return (
     <section className="pc-avatar-studio">
@@ -363,90 +445,37 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
             <span className="pc-muted">选择即应用</span>
           </header>
 
-          <section className="pc-avatar-presets" aria-label="形象预设">
-            {BUILT_INS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className="pc-avatar-preset"
-                aria-pressed={
-                  type === preset.id && (
-                    preset.id === 'real_human'
-                      ? modelUrl.includes('/demo/portrait.webp')
-                      : !modelUrl && !assetId
-                  )
-                }
-                disabled={busy}
-                onClick={() => void chooseBuiltIn(preset)}
-              >
-                <span
-                  className={`pc-avatar-thumbnail pc-avatar-thumbnail--${preset.thumbnail}`}
-                  aria-hidden="true"
-                >
-                  {preset.thumbnail === 'real' && thumbnailUrl
-                    ? <img src={thumbnailUrl} alt="" />
-                    : (
-                      <span>
-                        {preset.thumbnail === 'vrm'
-                          ? '✦'
-                          : preset.thumbnail === 'live2d'
-                            ? '◉'
-                            : 'R'}
-                      </span>
-                    )}
-                </span>
-                <span className="pc-avatar-preset-copy">
-                  <strong>{preset.title}</strong>
-                  <small>{preset.subtitle}</small>
-                  <em className="pc-avatar-preset-badge">{preset.badge}</em>
-                </span>
+          <section aria-label="内置真人主播">
+            <h3 className="pc-avatar-section-title">
+              内置真人主播（棚拍透明抠图 · 开箱即用）
+            </h3>
+            <div className="pc-avatar-presets pc-avatar-presets--3">
+              {BUILT_INS.filter((preset) => preset.group === 'real').map(renderPreset)}
+            </div>
+          </section>
+
+          <section aria-label="内置虚拟主播">
+            <h3 className="pc-avatar-section-title">
+              内置虚拟主播（2D / 3D 开箱即用）
+            </h3>
+            <div className="pc-avatar-presets pc-avatar-presets--2">
+              {BUILT_INS.filter((preset) => preset.group === 'virtual').map(renderPreset)}
+            </div>
+          </section>
+
+          <section aria-label="上传自定义形象">
+            <h3 className="pc-avatar-section-title">
+              上传自定义形象
+            </h3>
+            <div className="pc-avatar-upload-bar">
+              <button type="button" className="pc-compact" disabled={busy} onClick={() => realImageInput.current?.click()}>
+                上传真人照片
               </button>
-            ))}
-
-            <button
-              type="button"
-              className="pc-avatar-preset pc-avatar-preset--upload"
-              disabled={busy}
-              onClick={() => vrmInput.current?.click()}
-            >
-              <span className="pc-avatar-thumbnail pc-avatar-thumbnail--upload-vrm" aria-hidden="true">
-                VRM
-              </span>
-              <span className="pc-avatar-preset-copy">
-                <strong>上传自定义 VRM</strong>
-                <small>选择 .vrm 文件后立即应用</small>
-                <em className="pc-avatar-preset-badge">本地资产</em>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="pc-avatar-preset pc-avatar-preset--upload"
-              disabled={busy}
-              onClick={() => live2dInput.current?.click()}
-            >
-              <span className="pc-avatar-thumbnail pc-avatar-thumbnail--upload-live2d" aria-hidden="true">
-                2D
-              </span>
-              <span className="pc-avatar-preset-copy">
-                <strong>上传自定义 Live2D</strong>
-                <small>选择 .zip 文件后立即应用</small>
-                <em className="pc-avatar-preset-badge">本地资产</em>
-              </span>
-            </button>
-
-            <div className="pc-avatar-real-upload">
-              <span>
-                <strong>自定义真人图片</strong>
-                <small>PNG、JPG、WEBP · 即时应用</small>
-              </span>
-              <button
-                type="button"
-                className="pc-compact"
-                disabled={busy}
-                onClick={() => realImageInput.current?.click()}
-              >
-                选择图片
+              <button type="button" className="pc-compact" disabled={busy} onClick={() => vrmInput.current?.click()}>
+                上传 VRM 模型 (.vrm)
+              </button>
+              <button type="button" className="pc-compact" disabled={busy} onClick={() => live2dInput.current?.click()}>
+                上传 Live2D (.zip)
               </button>
             </div>
           </section>

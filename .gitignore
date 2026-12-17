@@ -33,3 +33,4 @@ stage-web/dist/
 *.pcm
 *.mp4
 *.vrm
+!stage-web/public/demo/seed-san.vrm

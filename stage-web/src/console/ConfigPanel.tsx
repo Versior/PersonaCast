@@ -240,7 +240,6 @@ function formatDeviceLabel(device: MediaDeviceInfo, prefix: string, index: numbe
 
 function SecretField({
   label,
-  value,
   saved,
   input,
   show,
@@ -250,7 +249,6 @@ function SecretField({
   onClear,
 }: {
   label: string;
-  value: string;
   saved: boolean;
   input: string;
   show: boolean;
@@ -262,9 +260,19 @@ function SecretField({
   return <div className="pc-secret-field">
     <div className="pc-secret-heading">
       <span>{label}</span>
-      <span className={saved && !clear ? 'pc-metric-badge is-ok' : 'pc-metric-badge'}>
-        {saved && !clear ? '已保存' : '未配置'}
+      <span className={`pc-metric-badge ${clear ? 'is-warning' : saved ? 'is-ok' : ''}`}>
+        {clear ? '保存后清空' : saved ? '已保存' : '未配置'}
       </span>
+      {saved && (
+        <button
+          className="pc-secret-action"
+          type="button"
+          aria-label={clear ? `撤销清空${label}` : `清空${label}`}
+          onClick={onClear}
+        >
+          {clear ? '撤销' : '清空'}
+        </button>
+      )}
     </div>
     <div className="pc-secret-input">
       <input
@@ -273,7 +281,11 @@ function SecretField({
         value={input}
         maxLength={512}
         autoComplete="new-password"
-        placeholder={saved ? '留空以保留已保存密钥' : '输入密钥'}
+        placeholder={clear
+          ? '保存后清空已保存密钥'
+          : saved
+            ? '留空以保留已保存密钥，输入新值即更新'
+            : '输入密钥'}
         onChange={(event) => onInput(event.target.value)}
       />
       <button
@@ -297,13 +309,6 @@ function SecretField({
         </svg>
       </button>
     </div>
-    {saved && (
-      <label className="pc-check">
-        <input type="checkbox" checked={clear} onChange={onClear} />
-        清空已保存密钥
-      </label>
-    )}
-    {value && isMasked(value) && <span className="pc-muted">服务器已脱敏，输入新值后才会更新。</span>}
   </div>;
 }
 
@@ -991,7 +996,7 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   ))}
                 </div>
                 <div className="pc-fields">
-                  <label className="pc-wide">
+                  <label>
                     API 地址
                     <input
                       value={llm.base_url}
@@ -1003,11 +1008,30 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                       }}
                     />
                     {baseUrlNotice && (
-                      <small className="pc-settings-result" role="status">
+                      <small className="pc-settings-note" role="status">
                         {baseUrlNotice}
                       </small>
                     )}
                   </label>
+                  <SecretField
+                    label="API Key"
+                    saved={secretPresent(savedConfig.llm.api_key)}
+                    input={apiKeyInput}
+                    show={showApiKey}
+                    clear={clearApiKey}
+                    onInput={(value) => {
+                      setApiKeyInput(value);
+                      setClearApiKey(false);
+                      clearFetchedModels();
+                      invalidateTests();
+                    }}
+                    onShow={() => setShowApiKey((value) => !value)}
+                    onClear={() => {
+                      setClearApiKey((value) => !value);
+                      clearFetchedModels();
+                      invalidateTests();
+                    }}
+                  />
                   <label>
                     模型
                     <input
@@ -1026,26 +1050,6 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                       {modelsLoading ? '正在拉取模型…' : '自动拉取模型'}
                     </button>
                   </div>
-                  <SecretField
-                    label="API Key"
-                    value={savedConfig.llm.api_key}
-                    saved={secretPresent(savedConfig.llm.api_key)}
-                    input={apiKeyInput}
-                    show={showApiKey}
-                    clear={clearApiKey}
-                    onInput={(value) => {
-                      setApiKeyInput(value);
-                      setClearApiKey(false);
-                      clearFetchedModels();
-                      invalidateTests();
-                    }}
-                    onShow={() => setShowApiKey((value) => !value)}
-                    onClear={() => {
-                      setClearApiKey((value) => !value);
-                      clearFetchedModels();
-                      invalidateTests();
-                    }}
-                  />
                 </div>
                 {modelsError && <p className="pc-error" role="alert">{modelsError}</p>}
                 {models.length > 0 && (
@@ -1091,7 +1095,7 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   onToggle={(event) => setAdvanced(event.currentTarget.open)}
                 >
                   <summary>高级推理参数（温度 / Token / 超时）</summary>
-                  <div className="pc-advanced-content pc-fields">
+                  <div className="pc-advanced-content pc-fields pc-fields-3">
                     <label>
                       温度
                       <input
@@ -1132,17 +1136,10 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   testResult={testResult}
                   testError={testErrorTarget === 'llm' ? testError : ''}
                   playbackStatus=""
+                  testing={testTarget === 'llm'}
+                  disabled={testTarget !== null}
+                  onTest={() => void runTest('llm')}
                 />
-                <div className="pc-settings-inline">
-                  <button
-                    className="pc-primary"
-                    type="button"
-                    disabled={testTarget !== null}
-                    onClick={() => void runTest('llm')}
-                  >
-                    {testTarget === 'llm' ? '正在测试大模型…' : '测试大模型连通'}
-                  </button>
-                </div>
               </section>
             )}
 
@@ -1164,7 +1161,6 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   </label>
                   <SecretField
                     label="Access Token"
-                    value={savedConfig.tts.access_token}
                     saved={secretPresent(savedConfig.tts.access_token)}
                     input={accessTokenInput}
                     show={showAccessToken}
@@ -1183,7 +1179,24 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                     }}
                   />
                 </div>
-                <div className="pc-settings-inline">
+                <div className="pc-tts-toolbar">
+                  <div className="pc-segmented-switch" role="group" aria-label="TTS 版本">
+                    {[
+                      ['豆包大模型 2.0', 'seed-tts-2.0'],
+                      ['豆包大模型 1.0', 'seed-tts-1.0'],
+                      ['通用大模型', 'volc.service_type.10029'],
+                      ['声音复刻 2.0', 'seed-icl-2.0'],
+                    ].map(([label, resource]) => (
+                      <button
+                        key={resource}
+                        type="button"
+                        className={tts.resource_id === resource ? 'is-active' : ''}
+                        onClick={() => switchResource(resource)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     className="pc-primary"
                     type="button"
@@ -1210,23 +1223,6 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                     ))}
                   </div>
                 )}
-                <div className="pc-segmented-switch" role="group" aria-label="TTS 版本">
-                  {[
-                    ['豆包大模型 2.0', 'seed-tts-2.0'],
-                    ['豆包大模型 1.0', 'seed-tts-1.0'],
-                    ['通用大模型', 'volc.service_type.10029'],
-                    ['声音复刻 2.0', 'seed-icl-2.0'],
-                  ].map(([label, resource]) => (
-                    <button
-                      key={resource}
-                      type="button"
-                      className={tts.resource_id === resource ? 'is-active' : ''}
-                      onClick={() => switchResource(resource)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
                 <label>
                   当前音色 ID
                   <input
@@ -1243,12 +1239,12 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                       className={voice.voice_type === tts.voice_type ? 'is-active' : ''}
                       onClick={() => chooseVoice(voice)}
                     >
-                      {voice.label}
-                      <small>{voice.voice_type}</small>
+                      <strong>{voice.label}</strong>
+                      <small title={voice.voice_type}>{voice.voice_type}</small>
                     </button>
                   ))}
                   {voiceOptions.length === 0 && (
-                    <p className="pc-muted">
+                    <p className="pc-muted pc-voice-empty">
                       当前版本暂无探测音色，可直接填写自定义音色 ID。
                     </p>
                   )}
@@ -1334,17 +1330,10 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   testResult={testResult}
                   testError={testErrorTarget === 'tts' ? testError : ''}
                   playbackStatus={playbackStatus}
+                  testing={testTarget === 'tts'}
+                  disabled={testTarget !== null}
+                  onTest={() => void runTest('tts')}
                 />
-                <div className="pc-settings-inline">
-                  <button
-                    className="pc-primary"
-                    type="button"
-                    disabled={testTarget !== null}
-                    onClick={() => void runTest('tts')}
-                  >
-                    {testTarget === 'tts' ? '正在测试语音…' : '测试语音并试听'}
-                  </button>
-                </div>
               </section>
             )}
 
@@ -1646,11 +1635,17 @@ function TestResult({
   testResult,
   testError,
   playbackStatus,
+  testing,
+  disabled,
+  onTest,
 }: {
   target: TestTarget;
   testResult: ConfigTestData | null;
   testError: string;
   playbackStatus: string;
+  testing: boolean;
+  disabled: boolean;
+  onTest: () => void;
 }) {
   const result = target === 'llm' ? testResult?.llm : testResult?.tts;
   const tested = result?.tested ?? false;
@@ -1666,29 +1661,42 @@ function TestResult({
       className="pc-settings-result"
       aria-label={`${target === 'llm' ? '大模型' : '语音'}连通性测试`}
     >
-      <div className="pc-actions">
-        <strong>{label}</strong>
-        <span className={`pc-metric-badge ${statusClass}`}>{status}</span>
+      <div className="pc-settings-result-content">
+        <div className="pc-settings-result-heading">
+          <strong>{label}</strong>
+          <span className={`pc-metric-badge ${statusClass}`}>{status}</span>
+        </div>
+        {llmResult && (
+          <div className="pc-settings-result-details">
+            <span>TTFT {llmResult.ttft_ms ?? '—'} ms</span>
+            {llmResult.preview && <span>{llmResult.preview}</span>}
+          </div>
+        )}
+        {ttsResult && (
+          <div className="pc-settings-result-details">
+            <span>TTFB {ttsResult.ttfb_ms ?? '—'} ms</span>
+            <span>音频时长 {ttsResult.duration_ms ?? '—'} ms</span>
+          </div>
+        )}
+        {result?.error && <p className="pc-error">{diagnostic(result.error)}</p>}
+        {testError && (
+          <p className="pc-error" role="alert">{diagnostic(testError)}</p>
+        )}
+        {playbackStatus && (
+          <p className="pc-muted" role="status">{playbackStatus}</p>
+        )}
       </div>
-      {llmResult && (
-        <div className="pc-actions">
-          <span>TTFT {llmResult.ttft_ms ?? '—'} ms</span>
-          {llmResult.preview && <span>{llmResult.preview}</span>}
-        </div>
-      )}
-      {ttsResult && (
-        <div className="pc-actions">
-          <span>TTFB {ttsResult.ttfb_ms ?? '—'} ms</span>
-          <span>音频时长 {ttsResult.duration_ms ?? '—'} ms</span>
-        </div>
-      )}
-      {result?.error && <p className="pc-error">{diagnostic(result.error)}</p>}
-      {testError && (
-        <p className="pc-error" role="alert">{diagnostic(testError)}</p>
-      )}
-      {playbackStatus && (
-        <p className="pc-muted" role="status">{playbackStatus}</p>
-      )}
+      <button
+        className="pc-primary"
+        type="button"
+        disabled={disabled}
+        aria-busy={testing}
+        onClick={onTest}
+      >
+        {testing
+          ? target === 'llm' ? '正在测试大模型…' : '正在测试语音…'
+          : target === 'llm' ? '测试大模型连通' : '测试语音并试听'}
+      </button>
     </section>
   );
 }

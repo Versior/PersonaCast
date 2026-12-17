@@ -487,32 +487,34 @@ export function OperatorPanel({
           <span>麦克风电平 · <b role="status" aria-live="polite">{meterStatus}</b></span>
           <div><i style={{ width: `${meterLevel * 100}%` }} /><em style={{ left: `${meterPeak * 100}%` }} /></div>
         </div>
-        <div className="pc-actions">
-          <button className="pc-primary" type="submit" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={busy || !sessionActive || takeover.action === 'mic'}>
-            代说
-          </button>
-          {takeover.action === 'mic' || mic ? (
-            <button type="button" aria-busy={busy} disabled={busy} onClick={() => void action(() => stopMic('mic_stop'))}>
-              停麦
+        <div className="pc-form-footer pc-form-footer--end">
+          <div className="pc-form-footer-actions">
+            <button className="pc-primary" type="submit" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={busy || !sessionActive || takeover.action === 'mic'}>
+              代说
             </button>
-          ) : (
-            <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : !connected ? '本地服务连接后可接管麦克风' : undefined} disabled={busy || !sessionActive || !connected} onClick={() => void action(startMic)}>
-              开麦
+            {takeover.action === 'mic' || mic ? (
+              <button type="button" aria-busy={busy} disabled={busy} onClick={() => void action(() => stopMic('mic_stop'))}>
+                停麦
+              </button>
+            ) : (
+              <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : !connected ? '本地服务连接后可接管麦克风' : undefined} disabled={busy || !sessionActive || !connected} onClick={() => void action(startMic)}>
+                开麦
+              </button>
+            )}
+            <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : '结束人工接管，恢复 AI 自主播报'} disabled={busy || !takeover.active} onClick={() => void action(() => stopMic('release'))}>
+              释放接管
             </button>
-          )}
-          <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : '结束人工接管，恢复 AI 自主播报'} disabled={busy || !takeover.active} onClick={() => void action(() => stopMic('release'))}>
-            释放接管
-          </button>
-          <button
-            type="button"
-            className="pc-danger"
-            aria-busy={busy}
-            title={!sessionActive ? '请先点击右上角「开始直播」' : undefined}
-            disabled={busy || !sessionActive}
-            onClick={() => void action(interrupt)}
-          >
-            P0 立即打断 <kbd>⌘/Ctrl + Shift + X</kbd>
-          </button>
+            <button
+              type="button"
+              className="pc-danger"
+              aria-busy={busy}
+              title={!sessionActive ? '请先点击右上角「开始直播」' : undefined}
+              disabled={busy || !sessionActive}
+              onClick={() => void action(interrupt)}
+            >
+              P0 立即打断 <kbd>⌘/Ctrl + Shift + X</kbd>
+            </button>
+          </div>
         </div>
       </form>
       {error && <p className="pc-error" role="alert">{error}</p>}
