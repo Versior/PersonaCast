@@ -140,6 +140,23 @@ class ConfigStore(JsonCollectionStore[dict[str, Any]]):
         "compliance_filter_enabled": True,
         "obs": {"transparent": True, "width": 1920, "height": 1080, "fps": 60},
         "audio": {"output_device": "default", "input_device": "default", "monitor_gain_db": 0, "bgm_gain_db": -12},
+        "stage_decor": {
+            "background_preset": "studio_warm",
+            "background_url": "",
+            "particle_effect": "starlight",
+            "banner_enabled": False,
+            "banner_title": "",
+            "banner_subtitle": "",
+            "vignette_glow": True,
+        },
+        "live_engine": {
+            "enabled": False,
+            "provider": "livetalking",
+            "base_url": "http://127.0.0.1:8010",
+            "push_audio": True,
+        },
+        "danmaku_rules": [],
+        "danmaku_ai_budget": 0,
     }
     SECRET_PATHS = (("llm", "api_key"), ("tts", "access_token"))
 

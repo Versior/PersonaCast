@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V12.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V13.0 Delivery Baseline**
 
 > 冻结日期：2026-12-17
 >
@@ -1158,7 +1158,32 @@ subtitle_delta(seq=m, is_final=true)
     "input_device": "default",
     "monitor_gain_db": 0,
     "bgm_gain_db": -12
-  }
+  },
+  "stage_decor": {
+    "background_preset": "studio_warm",
+    "background_url": "",
+    "particle_effect": "starlight",
+    "banner_enabled": false,
+    "banner_title": "",
+    "banner_subtitle": "",
+    "vignette_glow": true
+  },
+  "live_engine": {
+    "enabled": false,
+    "provider": "livetalking",
+    "base_url": "http://127.0.0.1:8010",
+    "push_audio": true
+  },
+  "danmaku_rules": [
+    {
+      "id": "dmr_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "keywords": ["多少钱", "价格"],
+      "reply_text": "价格以直播间商品卡为准。",
+      "talent_id": null,
+      "enabled": true
+    }
+  ],
+  "danmaku_ai_budget": 0
 }
 ```
 
@@ -1192,6 +1217,31 @@ subtitle_delta(seq=m, is_final=true)
 | `audio.input_device` | string | 1 到 200 字符，默认 `"default"` |
 | `audio.monitor_gain_db` | number | `-60` 到 `12`，默认 `0` |
 | `audio.bgm_gain_db` | number | `-60` 到 `0`，默认 `-12` |
+| `stage_decor.background_preset` | `"none" \| "studio_warm" \| "moonlight_sea" \| "cyber_neon" \| "cozy_radio" \| "custom"` | 背景预设，默认 `"studio_warm"` |
+| `stage_decor.background_url` | string | 自定义背景地址，默认 `""`；空字符串或 `http://127.0.0.1:8765/media/`、`http://127.0.0.1:8765/demo/` 或 `https://` 开头的 URL；`background_preset="custom"` 时使用 |
+| `stage_decor.particle_effect` | `"none" \| "starlight" \| "warm_dust"` | 粒子特效，默认 `"starlight"` |
+| `stage_decor.banner_enabled` | boolean | 是否显示主题横幅，默认 `false` |
+| `stage_decor.banner_title` | string | 横幅标题，最多 60 字符，默认 `""` |
+| `stage_decor.banner_subtitle` | string | 横幅副标题，最多 100 字符，默认 `""` |
+| `stage_decor.vignette_glow` | boolean | 是否显示柔光暗角，默认 `true` |
+| `live_engine.enabled` | boolean | 是否启用外接 GPU 实时引擎，默认 `false` |
+| `live_engine.provider` | `"livetalking"` | 外接引擎提供方，固定为 `"livetalking"`，默认 `"livetalking"` |
+| `live_engine.base_url` | string | 外接引擎地址，0 到 500 字符，默认 `"http://127.0.0.1:8010"`；Schema 仅限制最大长度，实际调用时校验为 `http`/`https` URL（含主机名、端口 1–65535、不含凭据/查询参数/片段）并去除尾部 `/`，空字符串回退默认地址 |
+| `live_engine.push_audio` | boolean | 是否向活动外接会话推送合成 PCM 音频，默认 `true` |
+| `danmaku_rules` | `DanmakuQuickRule[]` | 本机弹幕快捷规则数组，默认 `[]`；每项字段见下表 |
+| `danmaku_ai_budget` | integer | AI 回复预算，`0` 到 `10000`，默认 `0`；`0` 表示不限 AI 回复数，`> 0` 表示 AI 回复总数上限 |
+
+`DanmakuQuickRule` 的字段集合固定如下：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `id` | string | 规则 ID，1 到 64 字符 |
+| `keywords` | string[] | 触发关键词，默认 `[]`；每项 1 到 32 字符 |
+| `reply_text` | string | 命中规则时使用的回复，1 到 300 字符 |
+| `talent_id` | string \| null | 绑定的 Talent ID，最多 64 字符；`null` 表示不绑定，默认 `null` |
+| `enabled` | boolean | 是否启用该规则，默认 `true` |
+
+V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget` 均严格使用 `snake_case`。`ConfigPatch.stage_decor` 与 `ConfigPatch.live_engine` 是各配置节的部分字段，`ConfigPatch.danmaku_rules` 接受 `DanmakuQuickRule[]`，`ConfigPatch.danmaku_ai_budget` 接受 `0` 到 `10000` 的整数或 `null`；补丁中的 `null` 字段不修改原值。
 
 持久化位置：
 
@@ -1369,7 +1419,24 @@ subtitle_delta(seq=m, is_final=true)
         "input_device": "default",
         "monitor_gain_db": 0,
         "bgm_gain_db": -12
-      }
+      },
+      "stage_decor": {
+        "background_preset": "studio_warm",
+        "background_url": "",
+        "particle_effect": "starlight",
+        "banner_enabled": false,
+        "banner_title": "",
+        "banner_subtitle": "",
+        "vignette_glow": true
+      },
+      "live_engine": {
+        "enabled": false,
+        "provider": "livetalking",
+        "base_url": "http://127.0.0.1:8010",
+        "push_audio": true
+      },
+      "danmaku_rules": [],
+      "danmaku_ai_budget": 0
     }
   }
 }
@@ -3227,6 +3294,167 @@ Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
 
 服务端广播该 `stage_clip.active=false`，舞台停止视频与 BGM、执行 `250ms` 交叉淡出并恢复形象画面。重复调用返回相同结果，端点幂等。
 
+### 4.7 V13.0 外接 GPU 实时引擎与本机弹幕统计端点
+
+本节端点均返回统一 REST 响应信封。`live-engine` 请求中的草稿覆盖只影响当前请求，不写入 `config.json`；Sidecar 负责代理外接 GPU 引擎请求，浏览器不直接访问 GPU Worker。
+
+#### 4.7.1 `POST /api/live-engine/probe`
+
+探测外接 GPU 实时引擎的连通性。请求体可省略、可为 `{}`，也可携带一个可选草稿覆盖：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `base_url` | string \| null | 可选的本次探测覆盖值，最多 500 字符；省略、为 `null` 或去除首尾空白后为空时，使用已保存的 `config.live_engine.base_url`；该值也为空字符串时回退 `"http://127.0.0.1:8010"` |
+
+请求示例：
+
+```json
+{
+  "base_url": "http://127.0.0.1:8010"
+}
+```
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "reachable": true,
+    "base_url": "http://127.0.0.1:8010",
+    "latency_ms": 42,
+    "message": "LiveTalking 服务连接正常"
+  }
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `reachable` | boolean | 外接引擎是否可达；收到 `2xx`/`3xx` 响应，或收到 `400`/`401`/`403`/`429` 的拒绝响应时为 `true` |
+| `base_url` | string | 本次实际使用的引擎地址；有效地址会去除尾部 `/`，地址无效时回显原始输入 |
+| `latency_ms` | integer \| null | 探测耗时（毫秒）；地址无效、连接失败或超时未收到响应时为 `null` |
+| `message` | string | 探测结果说明；地址无效时仍返回 `200`，并以 `reachable=false` 与错误说明表达 |
+
+#### 4.7.2 `POST /api/live-engine/offer`
+
+代理 WebRTC SDP Offer/Answer 握手至外接 GPU 引擎。请求体为 `LiveEngineOfferRequest`：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `sdp` | string | 必填；SDP Offer；去除首尾空白后为空时返回 `400 INVALID_ARGUMENT` |
+| `type` | `"offer"` | 可选，默认 `"offer"`；只能为 `"offer"` |
+| `base_url` | string \| null | 可选，最多 500 字符；省略、为 `null` 或去除首尾空白后为空时，使用已保存的 `config.live_engine.base_url`；该值也为空字符串时回退 `"http://127.0.0.1:8010"` |
+
+请求示例：
+
+```json
+{
+  "sdp": "v=0\r\n...",
+  "type": "offer",
+  "base_url": "http://127.0.0.1:8010"
+}
+```
+
+响应 `200` 的 `data` 为 `LiveEngineOfferData`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "sdp": "v=0\r\n...",
+    "type": "answer",
+    "sessionid": 123456
+  }
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `sdp` | string | SDP Answer |
+| `type` | string | 上游返回的 SDP 类型，通常为 `"answer"` |
+| `sessionid` | integer | 上游会话编号，由服务端解析为整数并保存为当前活动外接会话 |
+
+`data` 固定为上述三个字段，上游响应中的其他字段不会透传。错误：`400 INVALID_ARGUMENT`（SDP 为空、`type` 非法或 `base_url` 无效）、`502 UPSTREAM_UNAVAILABLE`（上游不可达、超时或响应格式无效）。
+
+#### 4.7.3 `POST /api/live-engine/interrupt`
+
+向外接 GPU 引擎发起打断。请求无参数，请求体可省略。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "interrupted": false,
+    "sessionid": null
+  }
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `interrupted` | boolean | 打断请求是否成功；没有活动外接会话或上游调用失败时为 `false` |
+| `sessionid` | integer \| null | 当前活动外接会话编号；没有活动外接会话时为 `null` |
+
+没有活动外部会话时仍返回 `200`，保持幂等。
+
+#### 4.7.4 `GET /api/danmaku/stats`
+
+返回本机弹幕规则与 AI 回复的统计快照。请求无参数。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "stats": {
+      "total_danmaku": 0,
+      "total_joins": 0,
+      "welcomed_count": 0,
+      "replied_count": 0,
+      "local_rule_hits": 0,
+      "ai_reply_count": 0,
+      "ai_budget": 0
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `stats.total_danmaku` | integer | 已统计的弹幕事件总数（不含进场事件） |
+| `stats.total_joins` | integer | 进场事件数 |
+| `stats.welcomed_count` | integer | 已发送进场欢迎语音的次数 |
+| `stats.replied_count` | integer | 已回复总数（含本机快捷规则回复与 AI 回复） |
+| `stats.local_rule_hits` | integer | 本机快捷规则命中数 |
+| `stats.ai_reply_count` | integer | AI 回复数 |
+| `stats.ai_budget` | integer | 当前配置的 AI 回复预算，`0` 到 `10000`；`0` 表示不限 |
+
+#### 4.7.5 `POST /api/danmaku/stats/reset`
+
+请求无参数，请求体可省略。端点清零统计计数并返回当前预算下的统计快照：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "stats": {
+      "total_danmaku": 0,
+      "total_joins": 0,
+      "welcomed_count": 0,
+      "replied_count": 0,
+      "local_rule_hits": 0,
+      "ai_reply_count": 0,
+      "ai_budget": 0
+    }
+  }
+}
+```
+
+`stats.ai_budget` 返回当前配置的 `danmaku_ai_budget` 整数（`0` 表示不限）。重置只清空统计计数，不修改 `config.json`。
+
 ---
 
 ## 5. WebSocket 精确协议
@@ -4505,3 +4733,30 @@ V12.0 在 Contract `v1.0.0` 内新增才艺库、全自动商品实演导演与 
 | 底部状态带 | `1824–1888` | 仅预览状态、音频启用与提示信息；不得与字幕重叠 |
 
 投票与告警使用顶部临时浮层区，不得到达商品卡带。商品卡、字幕、弹幕、优惠券、投票与告警必须使用互不重叠的占位规则；不得通过负边距、动态高度或绝对定位把字幕压到商品卡上。`stage_clip` 位于形象层之上、所有文字与卡片浮层之下，因此视频切换、循环与恢复形象时，字幕、商品卡与合规角标保持原位且始终可读。
+
+## 15. V13.0 LiveTalking WebRTC GPU 引擎、演播室氛围包装与本机弹幕规则中控
+
+V13.0 继续使用 Contract `v1.0.0`、唯一 `AppRuntime` 与 `127.0.0.1:8765` 本机 Sidecar。新增能力都是可选增强：PersonaCast 默认仍不要求下载权重、不要求本机或云端 GPU，外接引擎关闭或不可用时继续使用本地形象渲染路径。
+
+### 15.1 外接 GPU 全身真人 WebRTC 引擎
+
+- `live_engine` 的字段集合固定为 `enabled: boolean`（默认 `false`）、`provider: "livetalking"`（默认 `"livetalking"`，唯一允许值）、`base_url: string`（0 到 500 字符，默认 `"http://127.0.0.1:8010"`）与 `push_audio: boolean`（默认 `true`）。`enabled=false` 时不启动外接连接；`push_audio=true` 且存在活动外接会话时，`AppRuntime` 将合成 PCM 音频推送至 LiveTalking；`base_url` 为空字符串时实际调用回退 `"http://127.0.0.1:8010"`。
+- 浏览器只请求本机 Sidecar，由 `AppRuntime` 统一代理 `POST /api/live-engine/probe`、`POST /api/live-engine/offer` 与 `POST /api/live-engine/interrupt`，不直接跨域访问 GPU Worker，也不新增第二套导演、会话状态机或旁路 WebSocket。
+- `probe` 可携带本次 `base_url` 草稿覆盖（最多 500 字符），省略时使用已保存的 `config.live_engine.base_url`；响应 `data` 为 `{ reachable, base_url, latency_ms, message }`，其中 `latency_ms` 为 `integer | null`。`offer` 接收 `{ sdp, type?, base_url? }` 并返回 `{ sdp, type, sessionid }`，其中 `sessionid` 为整数。
+- `interrupt` 无请求参数，响应 `data` 固定为 `{ interrupted: boolean, sessionid: integer | null }`；没有活动外部会话时返回 `interrupted=false`、`sessionid=null`，仍保持 `200` 幂等。
+- 外接引擎不可用、握手失败或流中断时，舞台保留本地形象渲染，字幕、商品卡、弹幕与舞台协议不另开旁路。
+- 一键部署套件位于 `deploy/gpu-worker/`：`README.md` 说明 Windows NVIDIA、AutoDL / 恒源云、权重与动作素材准备；`docker-compose.livetalking.yml` 提供单卡 CUDA Compose 服务；`start-livetalking.sh` 负责路径兼容、动作配置检测、参数校验与 `--transport webrtc` 启动。
+
+### 15.2 演播室氛围包装（`stage_decor`）
+
+- `stage_decor` 的字段集合固定为 `background_preset`、`background_url`、`particle_effect`、`banner_enabled`、`banner_title`、`banner_subtitle` 与 `vignette_glow`。
+- `background_preset` 使用 `"none" | "studio_warm" | "moonlight_sea" | "cyber_neon" | "cozy_radio" | "custom"`，默认 `"studio_warm"`。选择 `"custom"` 时使用 `background_url`；`background_url` 为 `AvatarMediaUrlOrEmpty` 字符串，默认 `""`，空字符串或 `http://127.0.0.1:8765/media/`、`http://127.0.0.1:8765/demo/` 或 `https://` 开头的 URL。
+- `particle_effect` 使用 `"none" | "starlight" | "warm_dust"`，默认 `"starlight"`。`banner_enabled` 控制主题横幅，默认 `false`；标题与副标题分别来自 `banner_title`（最多 60 字符，默认 `""`）与 `banner_subtitle`（最多 100 字符，默认 `""`）；`vignette_glow` 控制柔光暗角，默认 `true`。
+- 背景、粒子与暗角层位于基础形象层下方，主题横幅位于上方文字浮层；装饰层不得侵入 14.4 的商品卡、字幕、弹幕/优惠券等安全带，也不得接收指针事件。OBS `transparent=1` 模式在 `background_preset="none"` 或未配置自定义背景时保持透明。
+
+### 15.3 本机弹幕规则中控、AI 预算护栏与实时统计
+
+- `danmaku_rules` 是 `DanmakuQuickRule[]`，默认 `[]`。每条规则只包含 `id: string`（1 到 64 字符）、`keywords: string[]`（默认 `[]`，每项 1 到 32 字符）、`reply_text: string`（1 到 300 字符）、`talent_id: string | null`（最多 64 字符，默认 `null`）与 `enabled: boolean`（默认 `true`）；`enabled` 控制是否启用，`keywords` 承载触发关键词，`reply_text` 承载回复内容，`talent_id` 可绑定 Talent 或为 `null`。
+- `danmaku_ai_budget` 是 `0` 到 `10000` 的整数，默认 `0`。`0` 表示不限 AI 回复数；`> 0` 表示 AI 回复总数上限。
+- `GET /api/danmaku/stats` 返回 `data.stats` 对象，字段固定为 `total_danmaku`、`total_joins`、`welcomed_count`、`replied_count`、`local_rule_hits`、`ai_reply_count` 与 `ai_budget`。`POST /api/danmaku/stats/reset` 请求无参数，清零统计计数并返回携带当前 `ai_budget` 的同一 `stats` 结构。
+- 统计重置不修改 `config.json` 中的 `danmaku_rules` 或 `danmaku_ai_budget`，也不删除观众记忆。

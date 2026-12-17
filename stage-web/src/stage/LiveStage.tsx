@@ -31,6 +31,7 @@ import { CouponBadge } from './CouponBadge';
 import { ProductCard } from './ProductCard';
 import { SubtitleOverlay } from './SubtitleOverlay';
 import { VoteOverlay } from './VoteOverlay';
+import { StageParticles } from './StageParticles';
 
 const stageParams = new URLSearchParams(window.location.search);
 const transparent = stageParams.get('transparent') === '1';
@@ -92,11 +93,14 @@ export function LiveStage() {
   const [fps, setFps] = useState(0);
   const [audioError, setAudioError] = useState('');
   const [audioContextState, setAudioContextState] = useState<string>('uninitialized');
+  const [engineStatus, setEngineStatus] = useState<'off' | 'connecting' | 'connected' | 'fallback'>('off');
+  const [engineStream, setEngineStream] = useState<MediaStream | null>(null);
   const [motion, setMotion] = useState<Motion>('idle');
   const [emotion, setEmotion] = useState<Emotion>('neutral');
   const [motionAt, setMotionAt] = useState(0);
   const latestFrame = useRef<RealFrame | null>(null);
   const stageBgmRef = useRef<HTMLAudioElement | null>(null);
+  const engineVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageBgmClipRef = useRef<StageClipPayload | null>(null);
   const gaze = useRef({ x: 0, y: 0 });
   const timersRef = useRef<Record<OverlayTimerKey, number | null>>({
@@ -232,6 +236,7 @@ export function LiveStage() {
         }
         break;
       case 'state_snapshot': {
+        void loadConfig();
         clearOverlayTimer('highlight_price');
         clearOverlayTimer('show_coupon');
         const previousSnapshot = snapshotRef.current;
@@ -259,7 +264,7 @@ export function LiveStage() {
       default:
         break;
     }
-  }, [clearOverlayTimer, scheduleOverlayTimer, setMotionState, updateProduct]);
+  }, [clearOverlayTimer, loadConfig, scheduleOverlayTimer, setMotionState, updateProduct]);
 
   const socket = useStageSocket({
     role: 'stage',
@@ -384,6 +389,144 @@ export function LiveStage() {
   }, [health, loadConfig]);
 
   useEffect(() => {
+    const onConfigUpdated = (event: MessageEvent<unknown>) => {
+      if (
+        event.origin !== window.location.origin ||
+        event.source !== window.parent ||
+        !event.data ||
+        typeof event.data !== 'object'
+      ) {
+        return;
+      }
+      if ('type' in event.data && event.data.type === 'personacast_config_updated') void loadConfig();
+    };
+    window.addEventListener('message', onConfigUpdated);
+    return () => window.removeEventListener('message', onConfigUpdated);
+  }, [loadConfig]);
+
+  useEffect(() => {
+    const engine = config?.live_engine;
+    const baseUrl = engine?.base_url.trim() ?? '';
+    if (!engine?.enabled || baseUrl === '' || health !== 'ready') {
+      if (engineVideoRef.current) engineVideoRef.current.srcObject = null;
+      setEngineStatus('off');
+      setEngineStream(null);
+      return;
+    }
+
+    let active = true;
+    let peer: RTCPeerConnection | null = null;
+    let iceTimer: number | null = null;
+    let resolveIce: (() => void) | null = null;
+    setEngineStatus('connecting');
+    setEngineStream(null);
+
+    const fallback = () => {
+      if (!active) return;
+      if (engineVideoRef.current) engineVideoRef.current.srcObject = null;
+      if (peer) {
+        peer.ontrack = null;
+        peer.onconnectionstatechange = null;
+        peer.onicegatheringstatechange = null;
+        peer.getReceivers().forEach((receiver) => {
+          receiver.track.onended = null;
+          receiver.track.stop();
+        });
+        peer.close();
+        peer = null;
+      }
+      setEngineStream(null);
+      setEngineStatus('fallback');
+    };
+
+    const connect = async () => {
+      try {
+        peer = new RTCPeerConnection();
+        const connection = peer;
+        connection.addTransceiver('video', { direction: 'recvonly' });
+        connection.addTransceiver('audio', { direction: 'recvonly' });
+        connection.ontrack = (event) => {
+          if (!active) return;
+          if (event.track.kind !== 'video') return;
+          const stream = event.streams[0] ?? new MediaStream(
+            connection.getReceivers().map((receiver) => receiver.track),
+          );
+          event.track.onended = fallback;
+          setEngineStream(stream);
+          setEngineStatus('connected');
+        };
+        connection.onconnectionstatechange = () => {
+          if (
+            connection.connectionState === 'failed' ||
+            connection.connectionState === 'disconnected' ||
+            connection.connectionState === 'closed'
+          ) {
+            fallback();
+          }
+        };
+        const offer = await connection.createOffer();
+        await connection.setLocalDescription(offer);
+        if (connection.iceGatheringState !== 'complete') {
+          await new Promise<void>((resolve) => {
+            resolveIce = resolve;
+            connection.onicegatheringstatechange = () => {
+              if (connection.iceGatheringState === 'complete') resolve();
+            };
+            iceTimer = window.setTimeout(resolve, 2000);
+          });
+          if (iceTimer !== null) {
+            window.clearTimeout(iceTimer);
+            iceTimer = null;
+          }
+        }
+        const sdp = connection.localDescription?.sdp;
+        if (!active) return;
+        if (!sdp) throw new Error('无法生成 LiveTalking WebRTC offer。');
+        const answer = await api.offerLiveEngine({
+          sdp,
+          type: 'offer',
+          base_url: baseUrl,
+        });
+        if (!active) return;
+        if (answer.type !== 'answer') throw new Error('LiveTalking 返回了无效的 SDP answer。');
+        await connection.setRemoteDescription({ type: answer.type, sdp: answer.sdp });
+      } catch {
+        fallback();
+      }
+    };
+    void connect();
+
+    return () => {
+      active = false;
+      if (iceTimer !== null) window.clearTimeout(iceTimer);
+      resolveIce?.();
+      if (peer) {
+        peer.ontrack = null;
+        peer.onconnectionstatechange = null;
+        peer.onicegatheringstatechange = null;
+        peer.getReceivers().forEach((receiver) => {
+          receiver.track.onended = null;
+          receiver.track.stop();
+        });
+        peer.close();
+        peer = null;
+      }
+      if (engineVideoRef.current) engineVideoRef.current.srcObject = null;
+    };
+  }, [config?.live_engine.base_url, config?.live_engine.enabled, health]);
+
+  useEffect(() => {
+    const video = engineVideoRef.current;
+    if (!video || video.srcObject === engineStream) return;
+    video.srcObject = engineStream;
+    if (engineStream) void video.play().catch(() => undefined);
+  }, [engineStream]);
+
+  useEffect(() => {
+    if (engineVideoRef.current) engineVideoRef.current.muted = previewMuted;
+  }, [previewMuted]);
+
+  useEffect(() => {
     const player = new Audio();
     player.preload = 'auto';
     const reportError = () => {
@@ -465,10 +608,6 @@ export function LiveStage() {
             setAudioError(cause instanceof Error ? cause.message : '舞台音频恢复失败。');
           });
         }
-        return;
-      }
-      if (data.type === 'personacast_config_updated') {
-        void loadConfig();
         return;
       }
       if (data.type === 'personacast_preview_layout') {
@@ -562,6 +701,11 @@ export function LiveStage() {
   const scale = Math.min(viewport.width / stageWidth, viewport.height / stageHeight);
   const shifted = productVisible || couponVisible || voteState?.voting_active === true;
   const avatar = snapshot?.avatar;
+  const decor = config?.stage_decor;
+  const customBackgroundUrl = decor?.background_preset === 'custom' && decor.background_url
+    ? mediaUrl(decor.background_url)
+    : '';
+  const customBackgroundIsVideo = /\.(?:mp4|webm|mov)(?:[?#]|$)/i.test(customBackgroundUrl);
   const activeChapter: Chapter | null = snapshot?.story_state
     ? stories
         .find((story) => story.id === snapshot.story_state?.story_id)
@@ -614,15 +758,21 @@ export function LiveStage() {
   }
 
   return (
-    <main className={`stage-root${transparent ? ' stage-root--transparent' : ''}`}>
+    <main className={`stage-root${transparent ? ' stage-root--transparent' : ''}${decor?.background_preset === 'none' ? ' stage-root--none' : ''}`}>
       <div
-        className={`stage-world${layout === 'portrait' ? ' stage-world--portrait' : ''}`}
+        className={`stage-world stage-world--${decor?.background_preset ?? 'none'}${layout === 'portrait' ? ' stage-world--portrait' : ''}`}
         onPointerMove={followPointer}
         style={{ transform: `translate(-50%, -50%) scale(${scale})` }}
       >
+        {customBackgroundUrl && (customBackgroundIsVideo
+          ? <video className="stage-custom-background" src={customBackgroundUrl} autoPlay muted loop playsInline aria-hidden="true" />
+          : <img className="stage-custom-background" src={customBackgroundUrl} alt="" />)}
         <div className="stage-grain" aria-hidden="true" />
         <div className="stage-halo" aria-hidden="true" />
-        {avatar && (
+        <StageParticles effect={decor?.particle_effect ?? 'none'} width={stageWidth} height={stageHeight} className="stage-particles" />
+        {decor?.vignette_glow && decor.background_preset !== 'none' && <div className="stage-vignette" aria-hidden="true" />}
+        {engineStream && <video ref={engineVideoRef} className="stage-engine-video" autoPlay playsInline muted={previewMuted} aria-label="LiveTalking 实时数字人画面" />}
+        {engineStatus !== 'connected' && avatar && (
           <AvatarCanvas
             avatar={avatar}
             webgl2={webgl2}
@@ -643,6 +793,15 @@ export function LiveStage() {
         <div className="stage-live">
           <span /> 直播中
         </div>
+        {engineStatus !== 'off' && (
+          <div className={`stage-engine-status stage-engine-status--${engineStatus}`} role="status">
+            {engineStatus === 'connected'
+              ? 'GPU 实时引擎已连接'
+              : engineStatus === 'connecting'
+                ? '正在连接 GPU 实时引擎…'
+                : 'GPU 引擎离线 · 已自动回退本地形象'}
+          </div>
+        )}
         {showAiBadge && (
           <div className="stage-ai-badge" role="note" aria-label="AI 虚拟主播实时互动标识">
             <span className="stage-ai-badge__dot" aria-hidden="true" />
@@ -654,6 +813,12 @@ export function LiveStage() {
             <span aria-hidden="true">●</span>
             {stageClipTitle(activeStageClip)}
           </div>
+        )}
+        {decor?.banner_enabled && (decor.banner_title.trim() || decor.banner_subtitle.trim()) && (
+          <aside className="stage-banner" aria-label="演播室主题">
+            {decor.banner_title.trim() && <strong>{decor.banner_title}</strong>}
+            {decor.banner_subtitle.trim() && <span>{decor.banner_subtitle}</span>}
+          </aside>
         )}
         <SubtitleOverlay subtitle={subtitle} />
         <ProductCard product={product} visible={productVisible} highlight={highlightPrice} />

@@ -23,6 +23,7 @@ import type {
   DanmakuDisconnectRequest,
   DanmakuInjectData,
   DanmakuInjectRequest,
+  DanmakuStatsResponseData,
   DanmakuWebhookData,
   DanmakuWebhookEventInput,
   DanmakuPlatform,
@@ -33,6 +34,10 @@ import type {
   HardwareProfile,
   HardwareResponseData,
   HealthData,
+  LiveEngineOfferData,
+  LiveEngineOfferRequest,
+  LiveEngineProbeData,
+  LiveEngineProbeRequest,
   Mode,
   OperatorInterruptData,
   OperatorInterruptRequest,
@@ -228,6 +233,11 @@ export interface PersonaCastApi {
   disconnectDanmaku(
     request: DanmakuDisconnectRequest,
   ): Promise<DanmakuDisconnectData>;
+  probeLiveEngine(payload?: LiveEngineProbeRequest): Promise<LiveEngineProbeData>;
+  offerLiveEngine(payload: LiveEngineOfferRequest): Promise<LiveEngineOfferData>;
+  interruptLiveEngine(): Promise<Record<string, unknown>>;
+  getDanmakuStats(): Promise<DanmakuStatsResponseData>;
+  resetDanmakuStats(): Promise<DanmakuStatsResponseData>;
   updateScreenCaptureConfig(
     request: ScreenCaptureConfigUpdateRequest,
   ): Promise<ScreenCaptureConfigData>;
@@ -637,6 +647,38 @@ export const api: PersonaCastApi = {
         method: "DELETE",
       },
     );
+  },
+
+  probeLiveEngine(payload?: LiveEngineProbeRequest): Promise<LiveEngineProbeData> {
+    return request<LiveEngineProbeData>("/api/live-engine/probe", {
+      method: "POST",
+      body: payload ?? {},
+    });
+  },
+
+  offerLiveEngine(payload: LiveEngineOfferRequest): Promise<LiveEngineOfferData> {
+    return request<LiveEngineOfferData>("/api/live-engine/offer", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  interruptLiveEngine(): Promise<Record<string, unknown>> {
+    return request<Record<string, unknown>>("/api/live-engine/interrupt", {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  getDanmakuStats(): Promise<DanmakuStatsResponseData> {
+    return request<DanmakuStatsResponseData>("/api/danmaku/stats");
+  },
+
+  resetDanmakuStats(): Promise<DanmakuStatsResponseData> {
+    return request<DanmakuStatsResponseData>("/api/danmaku/stats/reset", {
+      method: "POST",
+      body: {},
+    });
   },
 
   updateScreenCaptureConfig(

@@ -1,0 +1,53 @@
+services:
+  livetalking:
+    # 可在 .env 或 shell 中覆盖镜像。若默认 GHCR tag 不存在或 CUDA 版本不匹配，
+    # 请在 GPU 主机上按 lipku/LiveTalking 的 Dockerfile 构建官方或自定义 CUDA 镜像，
+    # 或使用 AutoDL / 恒源云兼容的 CUDA 12.1+ 镜像，并保留 /app 目录约定。
+    image: ${LIVETALKING_IMAGE:-ghcr.io/lipku/livetalking:latest}
+    container_name: personacast-livetalking
+    restart: unless-stopped
+    working_dir: /app
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+    environment:
+      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
+      LIVETALKING_MODEL: ${LIVETALKING_MODEL:-musetalk}
+      LIVETALKING_AVATAR_ID: ${LIVETALKING_AVATAR_ID:-avator_1}
+      # 宿主机发布端口可覆盖；容器内始终监听 8010，避免端口映射错位。
+      LIVETALKING_PORT: ${LIVETALKING_PORT:-8010}
+      LIVETALKING_LISTEN_PORT: "8010"
+      LIVETALKING_AVATAR_DIR: /app/data/avatars
+      LIVETALKING_CUSTOM_OPT: ${LIVETALKING_CUSTOM_OPT:-}
+      LIVETALKING_MAX_SESSION: ${LIVETALKING_MAX_SESSION:-2}
+      LIVETALKING_FPS: ${LIVETALKING_FPS:-25}
+    ports:
+      - "${LIVETALKING_PORT:-8010}:8010"
+      # WebRTC ICE 通常使用 UDP。Docker bridge 下若媒体连接失败，
+      # 请优先让 Linux GPU 主机使用 host network（移除本 ports 映射）。
+      # 若无法使用 host network，请按你的 LiveTalking/ICE 构建实际配置发布固定端口段，例如：
+      # - "50000-50100:50000-50100/udp"
+    volumes:
+      - ./avatars:/app/data/avatars
+      - ./models:/app/models
+      - ./start-livetalking.sh:/app/start-livetalking.sh:ro
+    entrypoint: ["bash", "/app/start-livetalking.sh"]
+    shm_size: "4gb"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/', timeout=3).close()",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, Request
 
-from backend.routers import get_runtime, ok_response
+from backend.routers import api_error, get_runtime, ok_response
 from backend.schemas import (
     ConfigModelsRequest,
     ConfigPatch,
     ConfigTestRequest,
     ConfigTTSProbeRequest,
+    LiveEngineOfferRequest,
+    LiveEngineProbeRequest,
 )
 
 router = APIRouter()
@@ -41,3 +43,30 @@ async def list_config_models(request: Request, payload: ConfigModelsRequest):
 async def probe_tts_config(request: Request, payload: ConfigTTSProbeRequest):
     runtime = get_runtime(request)
     return ok_response(await runtime.probe_tts_config(payload))
+
+
+@router.post("/api/live-engine/probe")
+async def probe_live_engine(
+    request: Request,
+    payload: LiveEngineProbeRequest | None = Body(default=None),
+):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.probe_live_engine(payload))
+
+
+@router.post("/api/live-engine/offer")
+async def offer_live_engine(request: Request, payload: LiveEngineOfferRequest):
+    runtime = get_runtime(request)
+    try:
+        result = await runtime.offer_live_engine(payload)
+    except ValueError as error:
+        raise api_error("INVALID_ARGUMENT", str(error)) from error
+    except RuntimeError as error:
+        raise api_error("UPSTREAM_UNAVAILABLE", str(error)) from error
+    return ok_response(result)
+
+
+@router.post("/api/live-engine/interrupt")
+async def interrupt_live_engine(request: Request):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.interrupt_live_engine())

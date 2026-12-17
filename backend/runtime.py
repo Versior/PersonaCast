@@ -7,6 +7,7 @@ import logging
 import random
 import time
 from collections.abc import Coroutine, Mapping
+from contextvars import ContextVar
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -46,10 +47,15 @@ from backend.schemas import (
     DanmakuInjectRequest,
     DanmakuPlatform,
     DanmakuPlatformsData,
+    DanmakuStatsData,
     DanmakuWebhookBatchRequest,
     DanmakuWebhookData,
     DanmakuWebhookEvent,
     HardwareProfile,
+    LiveEngineOfferData,
+    LiveEngineOfferRequest,
+    LiveEngineProbeData,
+    LiveEngineProbeRequest,
     Mode,
     OBSConfigPatch,
     OperatorTakeover,
@@ -109,6 +115,7 @@ from backend.services.llm_client import (
     normalize_openai_base_url,
     same_origin,
 )
+from backend.services.livetalking_client import LiveTalkingClient
 from backend.services.platform_catalog import (
     build_platform_metadata_list,
     generate_bridge_script,
@@ -419,6 +426,7 @@ class AppRuntime:
         self.screen_capture: ScreenCaptureService | None = screen_capture
         self.asset_store: AssetStore | None = asset_store
         self.viewer_memory: ViewerMemory | None = viewer_memory
+        self.livetalking_client = LiveTalkingClient()
 
         self.mode: Mode = "ECOMMERCE"
         self.avatar: AvatarState = AvatarState.model_validate(DEFAULT_AVATAR_STATE)
@@ -436,12 +444,27 @@ class AppRuntime:
         self._stories: list[dict[str, Any]] = []
         self._talents: list[dict[str, Any]] = []
         self._runtime_config: dict[str, Any] = {}
+        self._danmaku_stats: dict[str, int] = {
+            "total_danmaku": 0,
+            "total_joins": 0,
+            "welcomed_count": 0,
+            "replied_count": 0,
+            "local_rule_hits": 0,
+            "ai_reply_count": 0,
+        }
+        self._danmaku_reply_context: ContextVar[bool] = ContextVar(
+            "personacast_danmaku_reply_context",
+            default=False,
+        )
         self._conversation_history: dict[str, list[dict[str, str]]] = {}
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._data_lock: asyncio.Lock = asyncio.Lock()
         self._seed_lock: asyncio.Lock = asyncio.Lock()
         self.screen_config: ScreenCaptureConfig = ScreenCaptureConfig()
         self._avatar_lock: asyncio.Lock = asyncio.Lock()
+        if self.audio_pipeline is not None:
+            self.audio_pipeline.on_utterance_pcm = self._push_livetalking_audio
+            self.audio_pipeline.on_interrupt = self._interrupt_livetalking
         if all(
             dependency is None
             for dependency in (
@@ -488,6 +511,8 @@ class AppRuntime:
             ui_data_resolver=self._resolve_ui_data,
             ttft_callback=self.record_llm_ttft,
             ttfb_callback=self.record_tts_ttfb,
+            on_utterance_pcm=self._push_livetalking_audio,
+            on_interrupt=self._interrupt_livetalking,
         )
 
     @property
@@ -568,8 +593,11 @@ class AppRuntime:
                 if service is not None:
                     await service.close()
         finally:
-            if self.llm_client is not None:
-                await self.llm_client.close()
+            try:
+                await self.livetalking_client.aclose()
+            finally:
+                if self.llm_client is not None:
+                    await self.llm_client.close()
 
     def _create_task(self, coroutine: Coroutine[Any, Any, Any], name: str) -> asyncio.Task[Any]:
         task = asyncio.create_task(coroutine, name=name)
@@ -865,6 +893,84 @@ class AppRuntime:
         self.compliance_filter.enabled = bool(self._runtime_config.get("compliance_filter_enabled", True))
         self.screen_config = ScreenCaptureConfig.model_validate(self._runtime_config.get("screen_capture", self.screen_config.model_dump()))
         return dict(self._runtime_config)
+
+    def _live_engine_settings(self) -> Mapping[str, Any]:
+        settings = self._runtime_config.get("live_engine", {})
+        return settings if isinstance(settings, Mapping) else {}
+
+    def _live_engine_base_url(self) -> str:
+        return str(
+            self._live_engine_settings().get(
+                "base_url",
+                "http://127.0.0.1:8010",
+            )
+            or "http://127.0.0.1:8010"
+        )
+
+    async def _push_livetalking_audio(
+        self,
+        pcm_bytes: bytes,
+        sample_rate: int,
+    ) -> None:
+        settings = self._live_engine_settings()
+        if (
+            settings.get("enabled") is True
+            and settings.get("push_audio") is True
+            and self.livetalking_client.active_sessionid is not None
+        ):
+            await self.livetalking_client.push_pcm_audio(
+                self._live_engine_base_url(),
+                pcm_bytes,
+                sample_rate=sample_rate,
+            )
+
+    async def _interrupt_livetalking(self) -> None:
+        if (
+            self._live_engine_settings().get("enabled") is True
+            and self.livetalking_client.active_sessionid is not None
+        ):
+            await self.livetalking_client.interrupt(
+                self._live_engine_base_url()
+            )
+
+    async def probe_live_engine(
+        self,
+        payload: LiveEngineProbeRequest | None = None,
+    ) -> dict[str, Any]:
+        requested_url = payload.base_url if payload is not None else None
+        base_url = (
+            requested_url.strip()
+            if requested_url and requested_url.strip()
+            else self._live_engine_base_url()
+        )
+        result = await self.livetalking_client.probe(base_url)
+        return LiveEngineProbeData.model_validate(result).model_dump(mode="json")
+
+    async def offer_live_engine(
+        self,
+        payload: LiveEngineOfferRequest,
+    ) -> dict[str, Any]:
+        requested_url = payload.base_url
+        base_url = (
+            requested_url.strip()
+            if requested_url and requested_url.strip()
+            else self._live_engine_base_url()
+        )
+        result = await self.livetalking_client.exchange_offer(
+            base_url,
+            payload.sdp,
+            payload.type,
+        )
+        return LiveEngineOfferData.model_validate(result).model_dump(mode="json")
+
+    async def interrupt_live_engine(self) -> dict[str, Any]:
+        interrupted = await self.livetalking_client.interrupt(
+            self._live_engine_base_url()
+        )
+        return {
+            "interrupted": interrupted,
+            "sessionid": self.livetalking_client.active_sessionid,
+        }
 
     async def get_config(self) -> dict[str, Any]:
         if self.config_store is None:
@@ -1749,6 +1855,12 @@ class AppRuntime:
     async def push_danmaku(self, event: Mapping[str, Any]) -> None:
         await self.initialize()
         payload = dict(event)
+        event_type = str(payload.get("event_type", "chat"))
+        if event_type == "join":
+            self._danmaku_stats["total_joins"] += 1
+        elif event_type in {"chat", "order", "gift", "superchat", "like"}:
+            self._danmaku_stats["total_danmaku"] += 1
+
         if not payload.get("dropped", False) and self.viewer_memory is not None:
             self.viewer_memory.record_interaction(
                 str(payload.get("user", "")),
@@ -1759,14 +1871,96 @@ class AppRuntime:
                 payload.get("gift_value"),
             )
         if self.session_active:
+            if event_type == "chat":
+                text_lower = str(payload.get("text") or "").lower()
+                rules = self._runtime_config.get("danmaku_rules", [])
+                matched_rule: Mapping[str, Any] | None = None
+                if isinstance(rules, list):
+                    for rule in rules:
+                        if not isinstance(rule, Mapping) or not rule.get("enabled", True):
+                            continue
+                        keywords = rule.get("keywords", [])
+                        if not isinstance(keywords, list):
+                            continue
+                        if any(
+                            isinstance(keyword, str)
+                            and keyword.strip()
+                            and keyword.lower() in text_lower
+                            for keyword in keywords
+                        ):
+                            matched_rule = rule
+                            break
+
+                if matched_rule is not None:
+                    self._danmaku_stats["local_rule_hits"] += 1
+                    self._danmaku_stats["replied_count"] += 1
+                    talent_id = str(matched_rule.get("talent_id") or "").strip()
+                    if talent_id:
+                        try:
+                            await self.perform_talent(talent_id)
+                        except KeyError:
+                            LOGGER.warning(
+                                "Danmaku rule references a missing talent ID: %s",
+                                talent_id,
+                            )
+                    if self.audio_pipeline is not None:
+                        await self.audio_pipeline.speak_direct(
+                            str(matched_rule["reply_text"]),
+                            preempt=False,
+                        )
+                    return
+
             matched_talent = await self.match_talent_for_danmaku(payload)
             if matched_talent is not None:
                 await self.perform_talent(matched_talent["id"])
+
+            if event_type == "join":
+                if self.audio_pipeline is not None:
+                    user = str(payload.get("user") or "家人").strip() or "家人"
+                    await self.audio_pipeline.speak_direct(
+                        f"欢迎{user}来到直播间！",
+                        emotion="happy",
+                        motion="wave",
+                        preempt=False,
+                    )
+                    self._danmaku_stats["welcomed_count"] += 1
+                return
+
+        if event_type == "chat":
+            ai_budget = int(self._runtime_config.get("danmaku_ai_budget", 0))
+            if (
+                ai_budget > 0
+                and self._danmaku_stats["ai_reply_count"] >= ai_budget
+            ):
+                LOGGER.info(
+                    "Skipping danmaku LLM reply because the configured AI budget is exhausted"
+                )
+                return
+
         if self.current_director is not None:
-            await self.current_director.on_danmaku(payload)
+            token = self._danmaku_reply_context.set(True)
+            try:
+                await self.current_director.on_danmaku(payload)
+            finally:
+                self._danmaku_reply_context.reset(token)
+
+    def get_danmaku_stats(self) -> dict[str, int]:
+        stats = {
+            **self._danmaku_stats,
+            "ai_budget": int(self._runtime_config.get("danmaku_ai_budget", 0)),
+        }
+        return DanmakuStatsData.model_validate(stats).model_dump(mode="json")
+
+    def reset_danmaku_stats(self) -> dict[str, int]:
+        for counter in self._danmaku_stats:
+            self._danmaku_stats[counter] = 0
+        return self.get_danmaku_stats()
 
     def record_llm_ttft(self, ms: int) -> None:
         self.last_llm_ttft_ms = ms
+        if self._danmaku_reply_context.get():
+            self._danmaku_stats["ai_reply_count"] += 1
+            self._danmaku_stats["replied_count"] += 1
 
     def record_tts_ttfb(self, ms: int) -> None:
         self.last_tts_ttfb_ms = ms

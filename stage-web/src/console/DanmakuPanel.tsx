@@ -7,9 +7,12 @@ import type {
   DanmakuBridgeScriptData,
   DanmakuEvent,
   DanmakuEventType,
+  DanmakuQuickRule,
   DanmakuPlatform,
   DanmakuPlatformsData,
   DanmakuPriority,
+  DanmakuStatsData,
+  TalentClip,
   DanmakuWebhookEventInput,
   PlatformComplianceLevel,
   PlatformMetadata,
@@ -186,6 +189,16 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
   const [eventFilter, setEventFilter] = useState<EventFilter>('ALL');
   const [eventSearch, setEventSearch] = useState('');
   const [replyingId, setReplyingId] = useState<string | null>(null);
+  const [stats, setStats] = useState<DanmakuStatsData | null>(null);
+  const [statsError, setStatsError] = useState('');
+  const [rules, setRules] = useState<DanmakuQuickRule[]>([]);
+  const [talents, setTalents] = useState<TalentClip[]>([]);
+  const [ruleKeywords, setRuleKeywords] = useState('');
+  const [ruleReply, setRuleReply] = useState('');
+  const [ruleTalentId, setRuleTalentId] = useState('');
+  const [ruleBusy, setRuleBusy] = useState(false);
+  const [aiBudget, setAiBudget] = useState<number>(0);
+  const [budgetBusy, setBudgetBusy] = useState(false);
 
   const platforms = platformData?.platforms ?? FALLBACK_PLATFORMS;
   const activeConnections = platforms.filter((item) => item.connected);
@@ -232,7 +245,100 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
   useEffect(() => {
     void refreshPlatforms();
     void refreshViewers();
+    let active = true;
+    void api.getConfig().then(({ config }) => {
+      if (!active) return;
+      setRules(config.danmaku_rules ?? []);
+      setAiBudget(config.danmaku_ai_budget ?? 0);
+    }).catch((cause: unknown) => {
+      if (active) setStatsError(cause instanceof Error ? cause.message : String(cause));
+    });
+    void api.listTalents().then(({ talents: items }) => {
+      if (active) setTalents(items);
+    }).catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => {
+      active = false;
+    };
   }, [refreshPlatforms, refreshViewers]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshStats = async () => {
+      try {
+        const { stats: data } = await api.getDanmakuStats();
+        if (active) {
+          setStats(data);
+          setStatsError('');
+        }
+      } catch (cause) {
+        if (active) setStatsError(cause instanceof Error ? cause.message : String(cause));
+      }
+    };
+    void refreshStats();
+    const interval = window.setInterval(() => void refreshStats(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  async function saveRules(nextRules: DanmakuQuickRule[]): Promise<boolean> {
+    setRuleBusy(true);
+    try {
+      const { config } = await api.updateConfig({ danmaku_rules: nextRules });
+      setRules(config.danmaku_rules);
+      onChanged('本机弹幕规则已更新');
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      return false;
+    } finally {
+      setRuleBusy(false);
+    }
+  }
+
+  async function saveAiBudget(value: number) {
+    const previousBudget = aiBudget;
+    setBudgetBusy(true);
+    setAiBudget(value);
+    try {
+      const { config } = await api.updateConfig({ danmaku_ai_budget: value });
+      setAiBudget(config.danmaku_ai_budget);
+    } catch (cause) {
+      setAiBudget(previousBudget);
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBudgetBusy(false);
+    }
+  }
+
+  async function addRule(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const keywords = ruleKeywords.split(',').map((keyword) => keyword.trim()).filter(Boolean);
+    if (keywords.length === 0 || !ruleReply.trim()) {
+      setError('请填写至少一个关键词和自动回复。');
+      return;
+    }
+    if (keywords.some((keyword) => keyword.length > 32)) {
+      setError('每个关键词最多 32 个字符。');
+      return;
+    }
+    setError('');
+    const saved = await saveRules([...rules, {
+      id: crypto.randomUUID(),
+      enabled: true,
+      keywords,
+      reply_text: ruleReply.trim(),
+      talent_id: ruleTalentId || null,
+    }]);
+    if (saved) {
+      setRuleKeywords('');
+      setRuleReply('');
+      setRuleTalentId('');
+    }
+  }
 
   useEffect(() => {
     setRoom(activeConnection?.room_id ?? defaultRoom(selectedPlatform));
@@ -470,6 +576,34 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
         </span>
       </div>
 
+      <section className="pc-dm-stats-bar pc-danmaku-stats" aria-label="弹幕统计">
+        <article><span>新增弹幕</span><strong>{stats?.total_danmaku ?? '—'}</strong></article>
+        <article><span>进场提示</span><strong>{stats?.total_joins ?? '—'}</strong></article>
+        <article><span>本机规则命中</span><strong>{stats?.local_rule_hits ?? '—'}</strong></article>
+        <article>
+          <label>
+            在线 AI 上限
+            <select
+              value={String(aiBudget)}
+              disabled={budgetBusy}
+              onChange={(event) => void saveAiBudget(Number(event.target.value))}
+            >
+              <option value="0">不限</option>
+              <option value="10">10 次</option>
+              <option value="30">30 次</option>
+              <option value="100">100 次</option>
+            </select>
+          </label>
+          <span>在线 AI 回复</span>
+          <strong>
+            {stats?.ai_reply_count ?? '—'}{' '}
+            <small>/ {aiBudget === 0 ? '不限' : aiBudget}</small>
+          </strong>
+        </article>
+        <button type="button" className="pc-compact" disabled={!stats} onClick={() => void api.resetDanmakuStats().then(({ stats: nextStats }) => setStats(nextStats)).catch((cause: unknown) => setStatsError(cause instanceof Error ? cause.message : String(cause)))}>清零</button>
+        {statsError && <small className="pc-danmaku-stats-error" role="status">统计/配置读取失败：{statsError}</small>}
+      </section>
+
       {platformError && (
         <div className="pc-error pc-platform-error" role="alert">
           <span>平台目录暂不可用，当前显示内置平台资料。连接状态不会使用本地推测。</span>
@@ -580,6 +714,23 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       </form>
 
       {error && <p className="pc-error" role="alert">{error}</p>}
+
+      <section className="pc-dm-rules pc-danmaku-rules" aria-label="本机快捷规则">
+        <div className="pc-heading"><div><h3>本机快捷规则（0 大模型费用 · 秒回 / 触发跳舞）</h3><p className="pc-muted">按关键词自动回复，可附带才艺。</p></div><span>{rules.length} 条规则</span></div>
+        {rules.length === 0 && <p className="pc-muted">尚未添加本机规则。</p>}
+        <div className="pc-danmaku-rule-list">{rules.map((rule) => <article className="pc-danmaku-rule" key={rule.id}>
+          <label className="pc-danmaku-rule-enabled"><input type="checkbox" checked={rule.enabled} disabled={ruleBusy} onChange={(event) => void saveRules(rules.map((item) => item.id === rule.id ? { ...item, enabled: event.target.checked } : item))} />启用</label>
+          <div><strong>{rule.keywords.join('、')}</strong><p>{rule.reply_text}</p></div>
+          <span className="pc-danmaku-talent-badge">{talents.find((talent) => talent.id === rule.talent_id)?.name ?? (rule.talent_id ? '才艺已删除' : '普通回复')}</span>
+          <button type="button" className="pc-compact" disabled={ruleBusy} onClick={() => void saveRules(rules.filter((item) => item.id !== rule.id))}>删除</button>
+        </article>)}</div>
+        <form className="pc-danmaku-rule-form" onSubmit={addRule}>
+          <label>关键词（逗号分隔）<input value={ruleKeywords} onChange={(event) => setRuleKeywords(event.target.value)} placeholder="价格, 怎么样" /></label>
+          <label>自动回复<input value={ruleReply} onChange={(event) => setRuleReply(event.target.value)} maxLength={300} placeholder="填写主播自动回复" /></label>
+          <label>才艺（可选）<select value={ruleTalentId} onChange={(event) => setRuleTalentId(event.target.value)}><option value="">不触发才艺</option>{talents.map((talent) => <option key={talent.id} value={talent.id}>{talent.name}</option>)}</select></label>
+          <button type="submit" className="pc-primary" disabled={ruleBusy}>{ruleBusy ? '保存中…' : '添加并保存规则'}</button>
+        </form>
+      </section>
 
       <div className="pc-danmaku-toolbar">
         <div className="pc-filter-tabs" role="group" aria-label="弹幕优先级与状态筛选">

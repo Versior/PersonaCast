@@ -141,6 +141,91 @@ export interface HardwareTelemetry {
 
 export type ScreenCaptureSource = "electron_desktop" | "backend_mss";
 
+export const STAGE_BACKGROUND_PRESETS = [
+  "none",
+  "studio_warm",
+  "moonlight_sea",
+  "cyber_neon",
+  "cozy_radio",
+  "custom",
+] as const;
+
+export type StageBackgroundPreset = (typeof STAGE_BACKGROUND_PRESETS)[number];
+
+export const STAGE_PARTICLE_EFFECTS = ["none", "starlight", "warm_dust"] as const;
+
+export type StageParticleEffect = (typeof STAGE_PARTICLE_EFFECTS)[number];
+
+export interface StageDecorConfig {
+  background_preset: StageBackgroundPreset;
+  background_url: string;
+  particle_effect: StageParticleEffect;
+  banner_enabled: boolean;
+  banner_title: string;
+  banner_subtitle: string;
+  vignette_glow: boolean;
+}
+
+export type StageDecorConfigPatch = {
+  [K in keyof StageDecorConfig]?: StageDecorConfig[K] | null;
+};
+
+export interface LiveEngineConfig {
+  enabled: boolean;
+  provider: "livetalking";
+  base_url: string;
+  push_audio: boolean;
+}
+
+export type LiveEngineConfigPatch = {
+  [K in keyof LiveEngineConfig]?: LiveEngineConfig[K] | null;
+};
+
+export interface DanmakuQuickRule {
+  id: string;
+  enabled: boolean;
+  keywords: string[];
+  reply_text: string;
+  talent_id: string | null;
+}
+
+export interface DanmakuStatsData {
+  total_danmaku: number;
+  total_joins: number;
+  welcomed_count: number;
+  replied_count: number;
+  local_rule_hits: number;
+  ai_reply_count: number;
+  ai_budget: number;
+}
+
+export interface LiveEngineProbeRequest {
+  base_url?: string | null;
+}
+
+export interface LiveEngineProbeData {
+  reachable: boolean;
+  message: string;
+  base_url: string;
+  latency_ms: number | null;
+}
+
+export interface DanmakuStatsResponseData {
+  stats: DanmakuStatsData;
+}
+
+export interface LiveEngineOfferRequest {
+  sdp: string;
+  type?: "offer";
+  base_url?: string | null;
+}
+
+export interface LiveEngineOfferData {
+  sdp: string;
+  type: string;
+  sessionid: number;
+}
+
 export interface ScreenCaptureConfig {
   enabled: boolean;
   fps: number;
@@ -199,6 +284,10 @@ export interface Config {
   compliance_filter_enabled: boolean;
   obs: OBSConfig;
   audio: AudioConfig;
+  stage_decor: StageDecorConfig;
+  live_engine: LiveEngineConfig;
+  danmaku_rules: DanmakuQuickRule[];
+  danmaku_ai_budget: number;
 }
 
 export type LLMConfigPatch = Omit<Partial<LLMConfig>, "api_key"> & {
@@ -220,6 +309,10 @@ export interface ConfigPatch {
   compliance_filter_enabled?: boolean;
   obs?: OBSConfigPatch;
   audio?: AudioConfigPatch;
+  stage_decor?: StageDecorConfigPatch | null;
+  live_engine?: LiveEngineConfigPatch | null;
+  danmaku_rules?: DanmakuQuickRule[] | null;
+  danmaku_ai_budget?: number | null;
 }
 
 export interface Product {

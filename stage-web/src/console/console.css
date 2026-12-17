@@ -2135,6 +2135,200 @@ h3 {
 .pc-event-list {
   max-height:520px;
 }
+
+.pc-dm-stats-bar,
+.pc-danmaku-stats {
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:10px;
+  margin:16px 0;
+  padding:12px;
+  border:1px solid #26364a;
+  border-radius:12px;
+  background:linear-gradient(130deg,#111a28,#0b111b);
+}
+.pc-danmaku-stats article { display:grid; gap:7px; min-width:0; padding:8px 11px; border-right:1px solid #263144; }
+.pc-danmaku-stats article:last-of-type { border:0; }
+.pc-danmaku-stats article>span,.pc-danmaku-stats label { color:#91a0b7; font-size:11px; }
+.pc-danmaku-stats article>strong { color:#f0f4ff; font:700 22px 'Space Mono',monospace; }
+.pc-danmaku-stats article strong small { color:#7e8da3; font:10px 'DM Sans',sans-serif; }
+.pc-danmaku-stats article select { padding:6px 8px; font-size:11px; }
+.pc-danmaku-stats>button { grid-column:1/-1; justify-self:end; max-width:400px; }
+.pc-danmaku-stats-error { grid-column:1/-1; color:#ffb1a9; }
+.pc-dm-rules,
+.pc-danmaku-rules {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid #2a394c;
+  border-radius: 12px;
+  background: #0c1420;
+}
+
+.pc-danmaku-rules .pc-heading {
+  margin-bottom: 0;
+}
+
+.pc-danmaku-rules .pc-heading h3 {
+  margin: 0 0 5px;
+}
+
+.pc-danmaku-rule-list {
+  display: grid;
+  gap: 8px;
+}
+
+.pc-danmaku-rule {
+  display: grid;
+  grid-template-columns: auto minmax(120px, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 11px;
+  border: 1px solid #253448;
+  border-radius: 9px;
+  background: #101a29;
+}
+
+.pc-danmaku-rule > div {
+  min-width: 0;
+}
+
+.pc-danmaku-rule > div strong {
+  color: #e7edfa;
+  font-size: 12px;
+}
+
+.pc-danmaku-rule > div p {
+  margin: 5px 0 0;
+  color: #9eacc0;
+  font-size: 12px;
+}
+
+.pc-danmaku-rule-enabled {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.pc-danmaku-rule-enabled input {
+  flex: none;
+}
+
+.pc-danmaku-talent-badge {
+  max-width: 160px;
+  overflow: hidden;
+  padding: 5px 8px;
+  border: 1px solid #46587a;
+  border-radius: 999px;
+  color: #c4d3f2;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pc-danmaku-rule-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 9px;
+  padding-top: 4px;
+}
+
+.pc-danmaku-rule-form button {
+  max-width: 400px;
+}
+
+.pc-avatar-card.pc-decor-card {
+  display: grid;
+  gap: 14px;
+  padding: 17px;
+  border: 1px solid #29394c;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #101a28, #0c121d);
+}
+
+.pc-stage-decor .pc-heading {
+  margin: 0;
+}
+
+.pc-stage-decor .pc-heading h3 {
+  margin: 0;
+  color: #eef3ff;
+  font-size: 14px;
+}
+
+.pc-stage-decor-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pc-stage-decor-presets button,
+.pc-stage-decor-effects button {
+  max-width: 400px;
+  min-width: 0;
+  white-space: normal;
+}
+
+.pc-stage-decor-presets button.is-selected,
+.pc-stage-decor-effects button.is-selected {
+  border-color: #6d82bd;
+  background: #202c46;
+  color: #e8edff;
+}
+
+.pc-stage-decor-upload {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #8594a9;
+  font-size: 11px;
+}
+
+.pc-stage-decor-effects {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pc-stage-decor-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #b5c0d1;
+  font-size: 12px;
+}
+
+.pc-stage-decor-toggle input {
+  flex: 0 0 auto;
+}
+
+.pc-stage-decor-apply {
+  width: 100%;
+  max-width: 400px;
+  justify-self: end;
+}
+
+.pc-live-engine-drawer {
+  margin-top: 12px;
+}
+
+.pc-live-engine-actions button {
+  max-width: 400px;
+}
+
+@media (max-width: 760px) {
+  .pc-danmaku-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .pc-danmaku-stats article:nth-child(2) { border-right:0; }
+  .pc-danmaku-rule-form { grid-template-columns:1fr; }
+  .pc-danmaku-rule { grid-template-columns:auto minmax(0,1fr); }
+}
+@media (max-width: 480px) {
+  .pc-stage-decor-presets { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .pc-stage-decor-upload { align-items:flex-start; flex-direction:column; }
+}
 .pc-event-head {
   align-items:center;
 }

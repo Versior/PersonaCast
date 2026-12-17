@@ -147,6 +147,8 @@ class AudioPipeline:
         real_avatar_hook: RealAvatarHook | None = None,
         ttft_callback: LLMMetricsCallback | None = None,
         ttfb_callback: TTSMetricsCallback | None = None,
+        on_utterance_pcm: Callable[[bytes, int], Awaitable[None]] | None = None,
+        on_interrupt: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._llm = llm
         self._tts = tts
@@ -157,9 +159,13 @@ class AudioPipeline:
         self._real_avatar_hook = real_avatar_hook
         self._ttft_callback = ttft_callback
         self._ttfb_callback = ttfb_callback
+        self.on_utterance_pcm = on_utterance_pcm
+        self.on_interrupt = on_interrupt
         self._active_id: str | None = None
         self._active_cancel: asyncio.Event | None = None
         self._active_queue: asyncio.Queue[_PipelineItem] | None = None
+        self._active_pcm_buffer: bytearray | None = None
+        self._background_tasks: set[asyncio.Task[None]] = set()
         self._active_done = asyncio.Event()
         self._active_done.set()
         self._start_lock = asyncio.Lock()
@@ -183,6 +189,7 @@ class AudioPipeline:
     ) -> None:
         utterance_id = utterance_id or _new_utterance_id()
         cancel_event = await self._begin_after_interrupt(utterance_id, preempt=preempt)
+        completed = False
         try:
             if speaker == "avatar":
                 await self._send_ctrl(utterance_id, emotion, motion, ui, ui_data, cancel_event=cancel_event)
@@ -211,8 +218,9 @@ class AudioPipeline:
                     },
                     cancel_event=cancel_event,
                 )
+            completed = not cancel_event.is_set()
         finally:
-            self._end(utterance_id)
+            self._end(utterance_id, completed=completed)
 
     async def speak_llm(
         self,
@@ -248,6 +256,7 @@ class AudioPipeline:
         )
         cancel_task = asyncio.create_task(cancel_event.wait())
         spoken_text = ""
+        completed = False
         try:
             while not cancel_event.is_set():
                 if producer_task.done() and consumer_task.done():
@@ -274,6 +283,7 @@ class AudioPipeline:
                             raise error
             if not cancel_event.is_set():
                 spoken_text = producer_task.result()
+                completed = True
         except asyncio.CancelledError:
             cancel_event.set()
             raise
@@ -293,7 +303,7 @@ class AudioPipeline:
             await asyncio.gather(producer_task, consumer_task, return_exceptions=True)
             if self._active_queue is queue:
                 self._active_queue = None
-            self._end(utterance_id)
+            self._end(utterance_id, completed=completed)
         return "" if cancel_event.is_set() else spoken_text
 
     async def _produce_llm(
@@ -549,6 +559,8 @@ class AudioPipeline:
         if self._active_cancel is not None:
             await self.interrupt(reason="session_stop")
             await self._active_done.wait()
+        if self._background_tasks:
+            await asyncio.gather(*tuple(self._background_tasks), return_exceptions=True)
         await self._tts.close()
 
     def _begin(self, utterance_id: str) -> asyncio.Event:
@@ -557,6 +569,7 @@ class AudioPipeline:
         cancel_event = asyncio.Event()
         self._active_id = utterance_id
         self._active_cancel = cancel_event
+        self._active_pcm_buffer = bytearray()
         self._active_done.clear()
         return cancel_event
 
@@ -582,11 +595,47 @@ class AudioPipeline:
             await asyncio.gather(wait_task, return_exceptions=True)
             raise
 
-    def _end(self, utterance_id: str) -> None:
+    def _end(self, utterance_id: str, *, completed: bool = False) -> None:
         if self._active_id == utterance_id:
+            cancel_event = self._active_cancel
+            pcm_buffer = self._active_pcm_buffer
+            if (
+                completed
+                and cancel_event is not None
+                and not cancel_event.is_set()
+                and pcm_buffer
+                and self.on_utterance_pcm is not None
+            ):
+                self._schedule_background_hook(
+                    self.on_utterance_pcm,
+                    bytes(pcm_buffer),
+                    24000,
+                    name=f"utterance-pcm-{utterance_id}",
+                    label="Utterance PCM hook",
+                )
             self._active_id = None
             self._active_cancel = None
+            self._active_pcm_buffer = None
             self._active_done.set()
+
+    def _schedule_background_hook(
+        self,
+        callback: Callable[..., Awaitable[None]],
+        *args: Any,
+        name: str,
+        label: str,
+    ) -> None:
+        async def invoke() -> None:
+            try:
+                await callback(*args)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception("%s failed", label)
+
+        task = asyncio.create_task(invoke(), name=name)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     async def interrupt(self, *, reason: str, utterance_id: str | None = None) -> None:
         active_id = self._active_id
@@ -598,6 +647,12 @@ class AudioPipeline:
                     self._active_queue.get_nowait()
                 except asyncio.QueueEmpty:
                     break
+        if self.on_interrupt is not None:
+            self._schedule_background_hook(
+                self.on_interrupt,
+                name="audio-interrupt-hook",
+                label="Audio interrupt hook",
+            )
         interrupted_id = utterance_id or active_id
         async with self._emit_lock:
             await self._clear_audio_queue(interrupted_id)
@@ -757,6 +812,12 @@ class AudioPipeline:
         final: bool,
         cancel_event: asyncio.Event | None = None,
     ) -> None:
+        if (
+            self._active_id == utterance_id
+            and self._active_pcm_buffer is not None
+            and (cancel_event is None or not cancel_event.is_set())
+        ):
+            self._active_pcm_buffer.extend(chunk.pcm)
         if cancel_event is not None and self._real_avatar_hook is not None:
             await self._invoke_real_avatar_hook(
                 chunk.pcm, utterance_id, seq, final, cancel_event

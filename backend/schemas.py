@@ -39,6 +39,15 @@ BroadcastAppId = Literal[
     "bilibili_livehime",
 ]
 StageLayout = Literal["landscape", "portrait"]
+StageBackgroundPreset = Literal[
+    "none",
+    "studio_warm",
+    "moonlight_sea",
+    "cyber_neon",
+    "cozy_radio",
+    "custom",
+]
+StageParticleEffect = Literal["none", "starlight", "warm_dust"]
 Emotion = Literal[
     "neutral",
     "happy",
@@ -920,6 +929,40 @@ class OBSConfig(StrictSchema):
         return f"http://127.0.0.1:8765/stage{suffix}"
 
 
+class StageDecorConfig(StrictSchema):
+    background_preset: StageBackgroundPreset = "studio_warm"
+    background_url: AvatarMediaUrlOrEmpty = ""
+    particle_effect: StageParticleEffect = "starlight"
+    banner_enabled: bool = False
+    banner_title: Annotated[str, Field(max_length=60)] = ""
+    banner_subtitle: Annotated[str, Field(max_length=100)] = ""
+    vignette_glow: bool = True
+
+
+class StageDecorConfigPatch(StrictSchema):
+    background_preset: StageBackgroundPreset | None = None
+    background_url: AvatarMediaUrlOrEmpty | None = None
+    particle_effect: StageParticleEffect | None = None
+    banner_enabled: bool | None = None
+    banner_title: Annotated[str, Field(max_length=60)] | None = None
+    banner_subtitle: Annotated[str, Field(max_length=100)] | None = None
+    vignette_glow: bool | None = None
+
+
+class LiveEngineConfig(StrictSchema):
+    enabled: bool = False
+    provider: Literal["livetalking"] = "livetalking"
+    base_url: Annotated[str, Field(max_length=500)] = "http://127.0.0.1:8010"
+    push_audio: bool = True
+
+
+class LiveEngineConfigPatch(StrictSchema):
+    enabled: bool | None = None
+    provider: Literal["livetalking"] | None = None
+    base_url: Annotated[str, Field(max_length=500)] | None = None
+    push_audio: bool | None = None
+
+
 class AudioConfig(StrictSchema):
     output_device: Annotated[str, Field(min_length=1, max_length=200)] = (
         "default"
@@ -931,6 +974,16 @@ class AudioConfig(StrictSchema):
     bgm_gain_db: Annotated[float, Field(ge=-60, le=0)] = -12
 
 
+class DanmakuQuickRule(StrictSchema):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    keywords: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(
+        default_factory=list
+    )
+    reply_text: Annotated[str, Field(min_length=1, max_length=300)]
+    talent_id: Annotated[str, Field(max_length=64)] | None = None
+    enabled: bool = True
+
+
 class Config(StrictSchema):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     tts: TTSConfig = Field(default_factory=TTSConfig)
@@ -938,6 +991,10 @@ class Config(StrictSchema):
     compliance_filter_enabled: bool = True
     obs: OBSConfig = Field(default_factory=OBSConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
+    stage_decor: StageDecorConfig = Field(default_factory=StageDecorConfig)
+    live_engine: LiveEngineConfig = Field(default_factory=LiveEngineConfig)
+    danmaku_rules: list[DanmakuQuickRule] = Field(default_factory=list)
+    danmaku_ai_budget: Annotated[int, Field(ge=0, le=10000)] = 0
 
 
 class LLMConfigPatch(StrictSchema):
@@ -1002,6 +1059,10 @@ class ConfigPatch(StrictSchema):
     compliance_filter_enabled: bool | None = None
     obs: OBSConfigPatch | None = None
     audio: AudioConfigPatch | None = None
+    stage_decor: StageDecorConfigPatch | None = None
+    live_engine: LiveEngineConfigPatch | None = None
+    danmaku_rules: list[DanmakuQuickRule] | None = None
+    danmaku_ai_budget: Annotated[int, Field(ge=0, le=10000)] | None = None
 
 
 class HealthData(StrictSchema):
@@ -1159,6 +1220,29 @@ class ConfigTTSProbeData(StrictSchema):
     denied: list[TTSResourceProbeItem]
     suggested_resource_id: str | None = None
     suggested_voice_type: str | None = None
+
+
+class LiveEngineProbeRequest(StrictSchema):
+    base_url: Annotated[str, Field(max_length=500)] | None = None
+
+
+class LiveEngineProbeData(StrictSchema):
+    reachable: bool
+    base_url: str
+    latency_ms: int | None = None
+    message: str
+
+
+class LiveEngineOfferRequest(StrictSchema):
+    sdp: str
+    type: Literal["offer"] = "offer"
+    base_url: Annotated[str, Field(max_length=500)] | None = None
+
+
+class LiveEngineOfferData(StrictSchema):
+    sdp: str
+    type: str
+    sessionid: int
 
 
 ConfigTTSProbeResponse: TypeAlias = ApiResponse[ConfigTTSProbeData]
@@ -1493,6 +1577,16 @@ class DanmakuInjectData(StrictSchema):
         if not self.dropped and self.drop_reason is not None:
             raise ValueError("dropped=false 时 drop_reason 必须为 null")
         return self
+
+
+class DanmakuStatsData(StrictSchema):
+    total_danmaku: int
+    total_joins: int
+    welcomed_count: int
+    replied_count: int
+    local_rule_hits: int
+    ai_reply_count: int
+    ai_budget: int
 
 
 DanmakuInjectResponse: TypeAlias = ApiResponse[DanmakuInjectData]

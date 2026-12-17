@@ -40,6 +40,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V10.0 真实棚拍 / 2D / 3D-VRM 预置形象与对称演播台**：内置 4 套真实棚拍风格真人形象、二次元 2D 插画与 3D VRM 模型，全部开箱即用、无需下载权重；控制台完成对称布局打磨，并修复 Live2D 眨眼网格纵向衰减。
 - **V11.0 一键选软件开播中心**：自动检测抖音直播伴侣、OBS Studio、快手直播伴侣、微信视频号助手、淘宝直播、哔哩哔哩直播姬与 `BlackHole` / `VB-Cable` 虚拟音频设备；一键准备画幅、模式、会话、专用舞台窗口、剪贴板地址与安全启动，并支持导出可直接导入 OBS 的场景集合 JSON。
 - **V12.0 全自动真人演艺与商品实演导演**：新增跳舞/才艺库、商品展示与使用实演视频调度，支持弹幕关键词与礼物阈值自动触发、优先级和冷却仲裁、BGM 同步，以及持久化真人默认形象与竖屏无重叠浮层布局。
+- **V13.0 外接 GPU 全身引擎、演播室氛围包装与弹幕规则中控**：可选对接本机或云端 `LiveTalking`（MuseTalk 1.5 / Wav2Lip）/ `EchoMimicV3` WebRTC 全身真人流，新增演播室氛围包装（`stage_decor`）、本机弹幕规则中控与 AI 调用预算护栏及实时统计，并附带 `deploy/gpu-worker/` 一键部署套件。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -228,6 +229,17 @@ V12.0 把才艺表演、商品展示与使用实演统一交给舞台片段调�
 
 商品视频在该商品进入展示/使用讲解节拍，或观众弹幕明确要求查看与试用时触发。才艺表演可由关键词、礼物或人工操作启动；`loop=true` 会持续到显式停止、模式/会话结束或被新片段替换。所有片段都通过同一条 `stage_clip` 消息驱动，不另开旁路播放器或第二套 WebSocket。
 
+## V13.0 外接 GPU 全身引擎、演播室包装与弹幕规则中控 · GPU WebRTC Engine, Stage Decor & Danmaku Control
+
+V13.0 保持零权重、零强制云 GPU 的开箱默认，同时把外接实时引擎、演播室包装与本机弹幕治理收进同一条 `AppRuntime` 链路。
+
+| 能力 | 说明 |
+| :--- | :--- |
+| 外接 GPU 全身引擎 | 可选连接本机或云端 `LiveTalking`（MuseTalk 1.5 / Wav2Lip）或符合桥接契约的 `EchoMimicV3`，通过 `POST /api/live-engine/probe`、`/offer`、`/interrupt` 完成探测、WebRTC 握手与统一打断；`live_engine` 配置固定为 `enabled`、`provider`（固定 `"livetalking"`）、`base_url` 与 `push_audio` 四个字段，引擎不可用时保留本地形象渲染。 |
+| GPU Worker 一键部署套件 | [`deploy/gpu-worker/README.md`](./deploy/gpu-worker/README.md) 提供 Windows NVIDIA / AutoDL / 恒源云部署步骤、显存参考、权重说明与全身动作循环规范，并配套 `docker-compose.livetalking.yml` 与 `start-livetalking.sh`。 |
+| 演播室氛围包装 | `stage_decor` 提供背景预设与自定义图片/视频、粒子特效、主题横幅标题/副标题及柔光暗角；装饰层不侵入 14.4 安全带，并兼容 OBS `transparent=1` 透明舞台。 |
+| 本机弹幕规则与 AI 预算护栏 | `danmaku_rules` 以关键词、`reply_text` 与可选 `talent_id` 组成快捷规则；`danmaku_ai_budget` 为 `0` 时不限 AI 回复数，为 `1` 到 `10000` 的整数时限制 AI 回复总数；`GET /api/danmaku/stats` 与 `POST /api/danmaku/stats/reset` 提供统计与计数重置。 |
+
 ## 抖音弹幕外部转发 · Douyin Webhook
 
 从 V6.0 起，`/api/danmaku/webhook/{platform}` 接受全部 9 个平台，并支持 `order`、`like` 与可选 `product_name`；以下保留抖音转发示例。
@@ -367,6 +379,7 @@ Actions Artifacts 是 ZIP 包，默认保留 14 天；需要长期分发时使�
 ## 文档索引 · Documentation
 
 - **[架构契约 ARCHITECTURE_CONTRACT.md](./ARCHITECTURE_CONTRACT.md)**：唯一技术准绳。固定运行时拓扑、硬件载荷、`<ctrl>` 协议、REST/WebSocket 全量 Schema、目录树与 CI 契约。
+- **[GPU Worker 部署指南 deploy/gpu-worker/README.md](./deploy/gpu-worker/README.md)**：外接 GPU 全身真人引擎的 Windows / 云端部署、权重与动作素材规范、PersonaCast 接入与排障。
 - **[工程开发宪章 DEVELOPMENT.md](./DEVELOPMENT.md)**：零本地构建、Boop 审核 + Codex 三模型协作、双平台云构建、极简验证与安全规则。
 - **[本地模型目录 models/README.md](./models/README.md)**：可选神经真人驱动的目录解析、manifest 规则、校验与故障定位。
 - **[终极落地方案_全云端多功能数字人直播系统.md](./终极落地方案_全云端多功能数字人直播系统.md)**：产品形态、两项云 API、硬件自适应、四导演、成本模型与分阶段路线图。

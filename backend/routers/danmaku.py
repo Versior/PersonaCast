@@ -59,3 +59,15 @@ async def disconnect(
     query = DanmakuDisconnectQuery(platform=platform, room_id=room_id)
     disconnected = await runtime.disconnect_danmaku(query.platform, query.room_id)
     return ok_response({"platform": query.platform, "room_id": query.room_id, "disconnected": bool(disconnected)})
+
+
+@router.get("/api/danmaku/stats")
+async def get_stats(request: Request):
+    runtime = get_runtime(request)
+    return ok_response({"stats": runtime.get_danmaku_stats()})
+
+
+@router.post("/api/danmaku/stats/reset")
+async def reset_stats(request: Request):
+    runtime = get_runtime(request)
+    return ok_response({"stats": runtime.reset_danmaku_stats()})

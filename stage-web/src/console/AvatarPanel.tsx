@@ -1,7 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, mediaUrl, stageUrl } from '@/lib/api';
-import { AVATAR_TYPES, MOTIONS, REAL_DRIVERS } from '@/types/contract';
-import type { AvatarState, Emotion, HardwareProfile, Motion, RealDriver } from '@/types/contract';
+import {
+  AVATAR_TYPES,
+  MOTIONS,
+  REAL_DRIVERS,
+  STAGE_BACKGROUND_PRESETS,
+  STAGE_PARTICLE_EFFECTS,
+} from '@/types/contract';
+import type {
+  AvatarState,
+  Emotion,
+  HardwareProfile,
+  LiveEngineConfig,
+  Motion,
+  RealDriver,
+  StageBackgroundPreset,
+  StageDecorConfig,
+  StageParticleEffect,
+} from '@/types/contract';
 
 const slots = ['idle', 'talk', 'wave', 'point_card', 'nod', 'cheer', 'shocked', 'listen'] as const;
 type Slot = (typeof slots)[number];
@@ -141,6 +157,38 @@ function messageFrom(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const DEFAULT_STAGE_DECOR: StageDecorConfig = {
+  background_preset: 'studio_warm',
+  background_url: '',
+  particle_effect: 'starlight',
+  banner_enabled: false,
+  banner_title: '',
+  banner_subtitle: '',
+  vignette_glow: true,
+};
+
+const DEFAULT_LIVE_ENGINE: LiveEngineConfig = {
+  enabled: false,
+  provider: 'livetalking',
+  base_url: 'http://127.0.0.1:8010',
+  push_audio: true,
+};
+
+const STAGE_BACKGROUND_LABELS: Record<StageBackgroundPreset, string> = {
+  none: '透明底',
+  studio_warm: '暖调带货影棚',
+  moonlight_sea: '月光海面',
+  cyber_neon: '赛博电竞',
+  cozy_radio: '深夜电台',
+  custom: '自定义背景',
+};
+
+const STAGE_PARTICLE_LABELS: Record<StageParticleEffect, string> = {
+  none: '无特效',
+  starlight: '星光粒子',
+  warm_dust: '暖光微尘',
+};
+
 export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: AvatarPanelProps) {
   const [appliedAvatar, setAppliedAvatar] = useState(avatar);
   const [type, setType] = useState<AvatarState['avatar_type']>(avatar.avatar_type);
@@ -168,12 +216,95 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
   const [previewBusy, setPreviewBusy] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [stageDecor, setStageDecor] = useState<StageDecorConfig>(DEFAULT_STAGE_DECOR);
+  const [liveEngine, setLiveEngine] = useState<LiveEngineConfig>(DEFAULT_LIVE_ENGINE);
+  const [decorBusy, setDecorBusy] = useState(false);
+  const [engineBusy, setEngineBusy] = useState(false);
+  const [engineProbe, setEngineProbe] = useState('');
+  const decorInput = useRef<HTMLInputElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const vrmInput = useRef<HTMLInputElement>(null);
   const live2dInput = useRef<HTMLInputElement>(null);
   const realImageInput = useRef<HTMLInputElement>(null);
   const realVideoInput = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    let active = true;
+    void api.getConfig().then(({ config }) => {
+      if (!active) return;
+      setStageDecor(config.stage_decor ?? DEFAULT_STAGE_DECOR);
+      setLiveEngine(config.live_engine ?? DEFAULT_LIVE_ENGINE);
+    }).catch((cause: unknown) => {
+      if (active) setError(messageFrom(cause));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function notifyStageConfigUpdated() {
+    frame.current?.contentWindow?.postMessage({ type: 'personacast_config_updated' }, window.location.origin);
+    onSaved();
+  }
+
+  async function saveStageDecor() {
+    setDecorBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const result = await api.updateConfig({ stage_decor: stageDecor });
+      setStageDecor(result.config.stage_decor);
+      setFeedback('演播室氛围已应用');
+      notifyStageConfigUpdated();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setDecorBusy(false);
+    }
+  }
+
+  async function uploadStageBackground(file: File | undefined) {
+    if (!file) return;
+    setDecorBusy(true);
+    setError('');
+    try {
+      const uploaded = await api.uploadAsset({ file, category: 'background' });
+      setStageDecor((current) => ({ ...current, background_preset: 'custom', background_url: uploaded.url }));
+      setFeedback('背景素材已上传，请应用氛围保存');
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setDecorBusy(false);
+    }
+  }
+
+  async function probeLiveEngine() {
+    setEngineBusy(true);
+    setEngineProbe('');
+    try {
+      const result = await api.probeLiveEngine({ base_url: liveEngine.base_url.trim() });
+      setEngineProbe(result.message);
+    } catch (cause) {
+      setEngineProbe(messageFrom(cause));
+    } finally {
+      setEngineBusy(false);
+    }
+  }
+
+  async function saveLiveEngine() {
+    setEngineBusy(true);
+    setError('');
+    try {
+      const result = await api.updateConfig({ live_engine: liveEngine });
+      setLiveEngine(result.config.live_engine);
+      setFeedback('LiveTalking 设置已保存');
+      notifyStageConfigUpdated();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setEngineBusy(false);
+    }
+  }
   useEffect(() => {
     const receive = (event: MessageEvent<unknown>) => {
       if (
@@ -634,6 +765,58 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
               </button>
             </div>
           </section>
+
+          <section className="pc-avatar-card pc-decor-card pc-stage-decor" aria-label="演播室氛围包装">
+            <div className="pc-heading"><h3>演播室氛围包装（告别黑底证件照）</h3></div>
+            <div className="pc-stage-decor-presets">
+              {STAGE_BACKGROUND_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={stageDecor.background_preset === preset ? 'is-selected' : ''}
+                  aria-pressed={stageDecor.background_preset === preset}
+                  disabled={decorBusy}
+                  onClick={() => setStageDecor((current) => ({ ...current, background_preset: preset }))}
+                >
+                  {STAGE_BACKGROUND_LABELS[preset]}
+                </button>
+              ))}
+            </div>
+            {stageDecor.background_preset === 'custom' && <div className="pc-stage-decor-upload">
+              <input ref={decorInput} hidden type="file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.mov" onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void uploadStageBackground(file); }} />
+              <button type="button" className="pc-compact" disabled={decorBusy} onClick={() => decorInput.current?.click()}>上传图片 / 视频背景</button>
+              <span>{stageDecor.background_url ? '已选择自定义素材' : '支持图片或视频'}</span>
+            </div>}
+            <div className="pc-stage-decor-effects" role="group" aria-label="粒子特效">
+              {STAGE_PARTICLE_EFFECTS.map((effect) => (
+                <button
+                  key={effect}
+                  type="button"
+                  className={stageDecor.particle_effect === effect ? 'is-selected' : ''}
+                  aria-pressed={stageDecor.particle_effect === effect}
+                  disabled={decorBusy}
+                  onClick={() => setStageDecor((current) => ({ ...current, particle_effect: effect }))}
+                >
+                  {STAGE_PARTICLE_LABELS[effect]}
+                </button>
+              ))}
+            </div>
+            <label className="pc-stage-decor-toggle"><input type="checkbox" checked={stageDecor.vignette_glow} onChange={(event) => setStageDecor((current) => ({ ...current, vignette_glow: event.target.checked }))} />柔光暗角</label>
+            <label className="pc-stage-decor-toggle"><input type="checkbox" checked={stageDecor.banner_enabled} onChange={(event) => setStageDecor((current) => ({ ...current, banner_enabled: event.target.checked }))} />直播间顶部氛围大字</label>
+            <div className="pc-fields"><label>主标题<input maxLength={60} value={stageDecor.banner_title} onChange={(event) => setStageDecor((current) => ({ ...current, banner_title: event.target.value }))} /></label><label>副标题<input maxLength={100} value={stageDecor.banner_subtitle} onChange={(event) => setStageDecor((current) => ({ ...current, banner_subtitle: event.target.value }))} /></label></div>
+            <button type="button" className="pc-primary pc-stage-decor-apply" disabled={decorBusy} onClick={() => void saveStageDecor()}>{decorBusy ? '保存中…' : '应用氛围'}</button>
+          </section>
+
+          <details className="pc-advanced-drawer pc-live-engine-drawer">
+            <summary>外接 GPU 全身真人引擎（LiveTalking / MuseTalk / EchoMimicV3）</summary>
+            <div className="pc-advanced-content">
+              <label className="pc-stage-decor-toggle"><input type="checkbox" checked={liveEngine.enabled} onChange={(event) => setLiveEngine((current) => ({ ...current, enabled: event.target.checked }))} />启用远程 GPU 实时引擎</label>
+              <label>LiveTalking 服务地址<input value={liveEngine.base_url} onChange={(event) => setLiveEngine((current) => ({ ...current, base_url: event.target.value }))} placeholder="http://127.0.0.1:8010" /></label>
+              <p className="pc-muted">lipku / LiveTalking WebRTC `/offer` + `/humanaudio`，提供 GPU 实时全身口型与走舞。</p>
+              <div className="pc-actions pc-live-engine-actions"><button type="button" className="pc-compact" disabled={engineBusy} onClick={() => void probeLiveEngine()}>{engineBusy ? '测试中…' : '测试引擎连通'}</button><button type="button" className="pc-primary" disabled={engineBusy} onClick={() => void saveLiveEngine()}>{engineBusy ? '保存中…' : '保存引擎设置'}</button></div>
+              {engineProbe && <p className="pc-muted" role="status">{engineProbe}</p>}
+            </div>
+          </details>
 
           <details className="pc-advanced-drawer">
             <summary>高级：真人驱动与自定义多状态视频素材（已配 {configuredVideos}/8）</summary>
