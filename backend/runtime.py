@@ -4,9 +4,10 @@ import asyncio
 import base64
 import copy
 import logging
+import random
 import time
 from collections.abc import Coroutine, Mapping
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -14,12 +15,15 @@ from fastapi import UploadFile
 
 from backend.config_store import (
     MASKED_SECRET_PREFIX,
+    AvatarStore,
     ConfigStore,
     ProductsStore,
     StoriesStore,
+    TalentsStore,
 )
 from backend.schemas import (
     AssetCategory,
+    AvatarState,
     BroadcastAppInfo,
     BroadcastAppsData,
     BroadcastPrepareData,
@@ -51,7 +55,7 @@ from backend.schemas import (
     OperatorTakeover,
     OperatorTakeoverRequest,
     OperatorInterruptRequest,
-    AvatarState,
+    DEFAULT_AVATAR_STATE,
     Product,
     ProductCreateRequest,
     ProductUpdateRequest,
@@ -67,7 +71,13 @@ from backend.schemas import (
     StoryCreateRequest,
     StoryUpdateRequest,
     StoryVoteRequest,
+    StageClipPayload,
     StageLayout,
+    TalentCategory,
+    TalentClip,
+    TalentCreateRequest,
+    TalentPerformRequest,
+    TalentUpdateRequest,
     TemplateSeedData,
     TemplateSeedKind,
     ViewerDeleteData,
@@ -371,6 +381,8 @@ class AppRuntime:
         config_store: ConfigStore | None = None,
         products_store: ProductsStore | None = None,
         stories_store: StoriesStore | None = None,
+        avatar_store: AvatarStore | None = None,
+        talents_store: TalentsStore | None = None,
         stage_hub: StageHub | None = None,
         audio_pipeline: AudioPipeline | None = None,
         llm_client: LLMClient | None = None,
@@ -394,6 +406,8 @@ class AppRuntime:
         self.config_store: ConfigStore | None = config_store
         self.products_store: ProductsStore | None = products_store
         self.stories_store: StoriesStore | None = stories_store
+        self.avatar_store: AvatarStore = avatar_store or AvatarStore()
+        self.talents_store: TalentsStore = talents_store or TalentsStore()
         self.stage_hub: StageHub | None = stage_hub
         self.audio_pipeline: AudioPipeline | None = audio_pipeline
         self.llm_client: LLMClient | None = llm_client
@@ -407,15 +421,7 @@ class AppRuntime:
         self.viewer_memory: ViewerMemory | None = viewer_memory
 
         self.mode: Mode = "ECOMMERCE"
-        self.avatar: AvatarState = AvatarState.model_validate(
-            {
-                "avatar_type": "vrm",
-                "asset_id": None,
-                "model_url": None,
-                "real_driver": None,
-                "video_states": {key: None for key in ("idle", "talk", "wave", "point_card", "nod", "cheer", "shocked", "listen")},
-            }
-        )
+        self.avatar: AvatarState = AvatarState.model_validate(DEFAULT_AVATAR_STATE)
         self.operator_takeover: OperatorTakeover = OperatorTakeover(
             active=False, action="none", since_ms=None
         )
@@ -428,6 +434,7 @@ class AppRuntime:
         self._shutdown_event: asyncio.Event = asyncio.Event()
         self._products: list[dict[str, Any]] = []
         self._stories: list[dict[str, Any]] = []
+        self._talents: list[dict[str, Any]] = []
         self._runtime_config: dict[str, Any] = {}
         self._conversation_history: dict[str, list[dict[str, str]]] = {}
         self._session_lock: asyncio.Lock = asyncio.Lock()
@@ -441,7 +448,7 @@ class AppRuntime:
                 config_store, products_store, stories_store, stage_hub, audio_pipeline,
                 llm_client, tts_client, compliance_filter, hardware_detector,
                 real_avatar_engine, danmaku_hub, screen_capture, asset_store,
-                viewer_memory,
+                viewer_memory, avatar_store, talents_store,
             )
         ):
             self._initialize_dependencies()
@@ -518,8 +525,16 @@ class AppRuntime:
             self.viewer_memory = ViewerMemory()
         assert self.products_store is not None
         assert self.stories_store is not None
-        self._products = await self.products_store.read()
+        self.avatar = AvatarState.model_validate(await self.avatar_store.load())
+        self._products = [
+            Product.model_validate(item).model_dump(mode="json")
+            for item in await self.products_store.read()
+        ]
         self._stories = await self.stories_store.read()
+        self._talents = [
+            TalentClip.model_validate(item).model_dump(mode="json")
+            for item in await self.talents_store.read()
+        ]
         self.directors = {
             "ECOMMERCE": EcommerceDirector(self),
             "GAMING": GamingDirector(self),
@@ -1304,6 +1319,8 @@ class AppRuntime:
     async def stop_session(self) -> dict[str, Any]:
         async with self._session_lock:
             self.clear_conversation_history()
+            if self.stage_hub is not None:
+                await self.stop_stage_clip()
             if not self.session_active:
                 return {"session_id": None, "stopped": False, "stopped_at_ms": None}
             session_id = self.session_id
@@ -1347,6 +1364,8 @@ class AppRuntime:
         if mode == self.mode:
             return {"mode": mode}
         await self._cancel_welcome_task()
+        if self.stage_hub is not None:
+            await self.stop_stage_clip()
         if self.session_active and self.audio_pipeline is not None:
             await self.audio_pipeline.interrupt(reason="mode_switch")
         if self.current_director is not None:
@@ -1382,6 +1401,7 @@ class AppRuntime:
         async with self._avatar_lock:
             if self.session_active and self.audio_pipeline is not None:
                 await self.audio_pipeline.interrupt(reason="avatar_switch")
+            await self.avatar_store.save(avatar.model_dump(mode="json"))
             self.avatar = avatar
         await self.broadcast_snapshot()
         return self.avatar
@@ -1409,18 +1429,23 @@ class AppRuntime:
 
     async def update_product(self, product_id: str, payload: ProductUpdateRequest) -> dict[str, Any]:
         await self.initialize()
-        data = Product.model_validate({**model_data(payload), "id": product_id}).model_dump(mode="json")
+        data = model_data(payload)
         async with self._data_lock:
+            existing = next((item for item in self._products if item["id"] == product_id), None)
+            if existing is None:
+                raise KeyError(product_id)
+            for field in ("showcase_video_url", "usage_video_url"):
+                if data[field] is None:
+                    data[field] = existing.get(field, "")
+            if data.get("stock") is None and existing.get("stock") is not None:
+                data["stock"] = existing["stock"]
+            data = Product.model_validate({**data, "id": product_id}).model_dump(mode="json")
             if any(item["id"] != product_id and item["slot_index"] == data["slot_index"] for item in self._products):
                 raise RuntimeError("SLOT_CONFLICT")
             for index, item in enumerate(self._products):
                 if item["id"] == product_id:
-                    if data.get("stock") is None and item.get("stock") is not None:
-                        data["stock"] = item["stock"]
                     self._products[index] = data
                     break
-            else:
-                raise KeyError(product_id)
             await self.products_store.write(self._products)
         await self.broadcast_products()
         return data
@@ -1436,6 +1461,193 @@ class AppRuntime:
         for director in self.directors.values():
             await director.on_product_deleted(product_id)
         await self.broadcast_products()
+
+    async def list_talents(self) -> list[dict[str, Any]]:
+        await self.initialize()
+        async with self._data_lock:
+            return [dict(item) for item in self._talents]
+
+    async def create_talent(self, payload: TalentCreateRequest) -> dict[str, Any]:
+        await self.initialize()
+        data = model_data(payload)
+        now = timestamp_ms()
+        data.update({"id": new_ulid("tal_"), "created_at_ms": now, "updated_at_ms": now})
+        talent = TalentClip.model_validate(data).model_dump(mode="json")
+        async with self._data_lock:
+            updated = [*self._talents, talent]
+            await self.talents_store.write(updated)
+            self._talents = updated
+        return talent
+
+    async def update_talent(self, talent_id: str, payload: TalentUpdateRequest) -> dict[str, Any]:
+        await self.initialize()
+        updates = payload.model_dump(
+            mode="json",
+            exclude_unset=True,
+            exclude_none=True,
+        )
+        if payload.duration_sec is None and "duration_sec" in payload.model_fields_set:
+            updates["duration_sec"] = None
+        async with self._data_lock:
+            for index, existing in enumerate(self._talents):
+                if existing["id"] != talent_id:
+                    continue
+                data = {
+                    **existing,
+                    **updates,
+                    "updated_at_ms": timestamp_ms(),
+                }
+                talent = TalentClip.model_validate(data).model_dump(mode="json")
+                updated = list(self._talents)
+                updated[index] = talent
+                await self.talents_store.write(updated)
+                self._talents = updated
+                return talent
+        raise KeyError(talent_id)
+
+    async def delete_talent(self, talent_id: str) -> dict[str, Any]:
+        await self.initialize()
+        async with self._data_lock:
+            updated = [item for item in self._talents if item["id"] != talent_id]
+            if len(updated) == len(self._talents):
+                raise KeyError(talent_id)
+            await self.talents_store.write(updated)
+            self._talents = updated
+        return {"deleted_id": talent_id}
+
+    async def perform_talent(self, talent_id: str) -> dict[str, Any]:
+        talent = next(
+            (item for item in await self.list_talents() if item["id"] == talent_id),
+            None,
+        )
+        if talent is None:
+            raise KeyError(talent_id)
+        clip = StageClipPayload.model_validate(
+            {
+                "active": True,
+                "clip_id": talent["id"],
+                "title": talent["name"],
+                "category": talent["category"],
+                "video_url": talent["video_url"],
+                "bgm_url": talent["bgm_url"],
+                "loop": talent["category"] in {"idle", "talk"},
+                "duration_sec": talent.get("duration_sec"),
+            }
+        )
+        if self.stage_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        payload = clip.model_dump(mode="json")
+        await self.stage_hub.broadcast_stage_clip(payload)
+        return payload
+
+    async def perform_ad_hoc_clip(self, payload: TalentPerformRequest) -> dict[str, Any]:
+        if payload.video_url is None:
+            raise ValueError("INVALID_ARGUMENT")
+        clip = StageClipPayload.model_validate(
+            {
+                "active": True,
+                "clip_id": None,
+                "title": payload.title or "舞台片段预览",
+                "category": payload.category,
+                "video_url": payload.video_url,
+                "bgm_url": payload.bgm_url,
+                "loop": payload.loop,
+                "duration_sec": payload.duration_sec,
+            }
+        )
+        if self.stage_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        clip_data = clip.model_dump(mode="json")
+        await self.stage_hub.broadcast_stage_clip(clip_data)
+        return clip_data
+
+    async def broadcast_product_demo_clip(
+        self,
+        product: Mapping[str, Any],
+        kind: Literal["showcase", "usage"],
+    ) -> dict[str, Any] | None:
+        video_url = product.get("usage_video_url" if kind == "usage" else "showcase_video_url")
+        if not video_url:
+            return None
+        title = f"实测使用 · {product['name']}" if kind == "usage" else f"展示商品 · {product['name']}"
+        clip = StageClipPayload.model_validate(
+            {
+                "active": True,
+                "clip_id": f"product:{product.get('id', '')}:{kind}",
+                "title": title,
+                "category": kind,
+                "video_url": video_url,
+                "bgm_url": "",
+                "loop": True,
+                "duration_sec": None,
+            }
+        )
+        if self.stage_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        payload = clip.model_dump(mode="json")
+        await self.stage_hub.broadcast_stage_clip(payload)
+        return payload
+
+    async def stop_stage_clip(self) -> dict[str, Any]:
+        payload = StageClipPayload(active=False).model_dump(mode="json")
+        if self.stage_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        await self.stage_hub.broadcast_stage_clip(payload)
+        return payload
+
+    async def pick_enabled_talent(self, category: TalentCategory) -> dict[str, Any] | None:
+        talents = await self.list_talents()
+        matches = [
+            talent
+            for talent in talents
+            if talent["enabled"] and talent["category"] == category
+        ]
+        return random.choice(matches) if matches else None
+
+    async def match_talent_for_danmaku(
+        self,
+        event: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        talents = await self.list_talents()
+        eligible_categories = {"dance", "gesture", "showcase", "usage"}
+        enabled = [
+            talent
+            for talent in talents
+            if talent["enabled"] and talent["category"] in eligible_categories
+        ]
+        event_type = event.get("event_type")
+        if event_type in {"gift", "superchat"}:
+            raw_gift_value = event.get("gift_value")
+            gift_value = (
+                float(raw_gift_value)
+                if isinstance(raw_gift_value, (int, float)) and not isinstance(raw_gift_value, bool)
+                else 0.0
+            )
+            gift_matches = [
+                talent
+                for talent in enabled
+                if talent["trigger_on_gift"]
+                and gift_value >= talent["min_gift_value"]
+            ]
+            if gift_matches:
+                return random.choice(gift_matches)
+
+        text = str(event.get("text") or "").strip().lower()
+        if text:
+            keyword_matches = [
+                talent
+                for talent in enabled
+                if any(
+                    keyword and keyword in text
+                    for keyword in (
+                        str(raw_keyword).strip().lower()
+                        for raw_keyword in talent["trigger_keywords"]
+                    )
+                )
+            ]
+            if keyword_matches:
+                return random.choice(keyword_matches)
+        return None
 
     async def list_stories(self) -> list[dict[str, Any]]:
         await self.initialize()
@@ -1535,6 +1747,7 @@ class AppRuntime:
         )
 
     async def push_danmaku(self, event: Mapping[str, Any]) -> None:
+        await self.initialize()
         payload = dict(event)
         if not payload.get("dropped", False) and self.viewer_memory is not None:
             self.viewer_memory.record_interaction(
@@ -1545,6 +1758,10 @@ class AppRuntime:
                 payload.get("gift_name"),
                 payload.get("gift_value"),
             )
+        if self.session_active:
+            matched_talent = await self.match_talent_for_danmaku(payload)
+            if matched_talent is not None:
+                await self.perform_talent(matched_talent["id"])
         if self.current_director is not None:
             await self.current_director.on_danmaku(payload)
 
@@ -1628,8 +1845,11 @@ class AppRuntime:
             raise RuntimeError("SESSION_NOT_ACTIVE")
         data = model_data(payload)
         action = data["action"]
-        if action in {"speak_text", "mic_start"} and data.get("interrupt", True) and self.audio_pipeline is not None:
-            await self.audio_pipeline.interrupt(reason="operator_takeover")
+        if action in {"speak_text", "mic_start"} and data.get("interrupt", True):
+            if self.stage_hub is not None:
+                await self.stop_stage_clip()
+            if self.audio_pipeline is not None:
+                await self.audio_pipeline.interrupt(reason="operator_takeover")
         now = timestamp_ms()
         if action == "release":
             self.operator_takeover = OperatorTakeover(active=False, action="none", since_ms=None)
@@ -1673,6 +1893,8 @@ class AppRuntime:
         interrupted_id = self.audio_pipeline.active_utterance_id if self.audio_pipeline is not None else None
         if self.audio_pipeline is not None:
             await self.audio_pipeline.interrupt(reason="operator_manual")
+        if self.stage_hub is not None:
+            await self.stop_stage_clip()
         return {"interrupted_utterance_id": interrupted_id, "clear_audio_queue": True}
 
     async def push_screen_frame(self, frame: Mapping[str, Any]) -> None:

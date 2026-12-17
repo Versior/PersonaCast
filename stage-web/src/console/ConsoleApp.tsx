@@ -11,6 +11,7 @@ import type { ConfigTab } from './ConfigPanel';
 import { HardwarePanel } from './HardwarePanel';
 import { AvatarPanel, avatarDisplayName } from './AvatarPanel';
 import { ProductPanel } from './ProductPanel';
+import { TalentPanel } from './TalentPanel';
 import { StoryPanel } from './StoryPanel';
 import { DanmakuPanel } from './DanmakuPanel';
 import { OperatorPanel } from './OperatorPanel';
@@ -19,7 +20,7 @@ import { GuidePanel } from './GuidePanel';
 import { BroadcastLauncher } from './BroadcastLauncher';
 
 const sections = [
-  ['overview', '总览'], ['avatar', '形象'], ['products', '商品'], ['story', '故事'],
+  ['overview', '总览'], ['avatar', '形象'], ['products', '商品'], ['talents', '才艺与跳舞'], ['story', '故事'],
   ['gaming', '游戏采集'], ['danmaku', '平台与弹幕'], ['operator', '人工接管'], ['config', '设置'], ['guide', '图解教程'],
 ] as const;
 type Section = (typeof sections)[number][0];
@@ -31,7 +32,7 @@ const navigationGroups = [
   },
   {
     label: '内容玩法',
-    items: [['products', '商品'], ['story', '故事'], ['gaming', '游戏采集']] as const,
+    items: [['products', '商品'], ['talents', '才艺与跳舞'], ['story', '故事'], ['gaming', '游戏采集']] as const,
   },
   {
     label: '系统与帮助',
@@ -43,6 +44,7 @@ const sectionIcons: Record<Section, ReactNode> = {
   overview: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>,
   avatar: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="5" r="2.5" /><path d="M3 14c.4-2.5 2.1-4 5-4s4.6 1.5 5 4" /></svg>,
   products: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h10l-.8 9H3.8L3 5Z" /><path d="M5.5 6V4a2.5 2.5 0 0 1 5 0v2" /></svg>,
+  talents: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M8 2v4.5M8 6.5l3-2M8 6.5l-3-2M8 6.5v4M8 8.5l-3 2M8 8.5l3 2M5 14l3-3.5 3 3.5" /><circle cx="8" cy="2" r="1" /></svg>,
   story: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 3.5c2.2-.8 4.2-.5 6 1v9c-1.8-1.5-3.8-1.8-6-1v-9Z" /><path d="M14 3.5c-2.2-.8-4.2-.5-6 1v9c1.8-1.5 3.8-1.8 6-1v-9Z" /></svg>,
   gaming: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 5h6a3 3 0 0 1 2.8 2l1 3.1a1.8 1.8 0 0 1-2.8 2l-2-1.6H6l-2 1.6a1.8 1.8 0 0 1-2.8-2l1-3.1A3 3 0 0 1 5 5Z" /><path d="M5 7v3M3.5 8.5h3M11 8h.01M13 10h.01" /></svg>,
   danmaku: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 3.5h12v8H7l-3.5 2v-2H2v-8Z" /><path d="M5 6.5h6M5 9h4" /></svg>,
@@ -764,6 +766,7 @@ export function ConsoleApp() {
         />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
+        {section === 'talents' && <TalentPanel />}
         {section === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}
         <div hidden={section !== 'danmaku'}><DanmakuPanel events={events} sessionActive={active} onChanged={notify} /></div>
         {snapshot ? <>

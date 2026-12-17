@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
+from backend.schemas import DEFAULT_AVATAR_STATE
+
 try:
     from platformdirs import user_data_path
 except ImportError:
@@ -112,6 +114,22 @@ class ProductsStore(JsonCollectionStore[list[dict[str, Any]]]):
 class StoriesStore(JsonCollectionStore[list[dict[str, Any]]]):
     def __init__(self) -> None:
         super().__init__("stories.json", [])
+
+
+class AvatarStore(JsonCollectionStore[dict[str, Any]]):
+    def __init__(self) -> None:
+        super().__init__("avatar.json", DEFAULT_AVATAR_STATE)
+
+    async def load(self) -> dict[str, Any]:
+        return await self.read()
+
+    async def save(self, avatar: dict[str, Any]) -> None:
+        await self.write(avatar)
+
+
+class TalentsStore(JsonCollectionStore[list[dict[str, Any]]]):
+    def __init__(self) -> None:
+        super().__init__("talents.json", [])
 
 
 class ConfigStore(JsonCollectionStore[dict[str, Any]]):

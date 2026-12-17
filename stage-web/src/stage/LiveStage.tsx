@@ -23,6 +23,7 @@ import type {
   Story,
   StoryState,
   StateSnapshot,
+  StageClipPayload,
   SubtitleDelta,
 } from '@/types/contract';
 import { AvatarCanvas, type StagePerformance } from './AvatarCanvas';
@@ -34,6 +35,21 @@ import { VoteOverlay } from './VoteOverlay';
 const stageParams = new URLSearchParams(window.location.search);
 const transparent = stageParams.get('transparent') === '1';
 const preview = stageParams.get('preview') === '1';
+const STAGE_CLIP_LABELS = {
+  dance: '才艺演出',
+  showcase: '展示商品',
+  usage: '实测使用',
+  gesture: '互动手势',
+  idle: '待机循环',
+  talk: '口播动作',
+} as const;
+
+function stageClipTitle(clip: StageClipPayload): string {
+  const prefix = clip.category ? STAGE_CLIP_LABELS[clip.category] : '舞台实演';
+  const title = clip.title.trim();
+  if (!title || title.startsWith(prefix)) return title || prefix;
+  return `${prefix} · ${title}`;
+}
 
 export function LiveStage() {
   type OverlayTimerKey = 'highlight_price' | 'show_coupon' | 'flash_alert' | 'danmaku';
@@ -58,6 +74,7 @@ export function LiveStage() {
   const [healthError, setHealthError] = useState('');
   const [subtitle, setSubtitle] = useState<SubtitleDelta | null>(null);
   const [product, setProduct] = useState<Product | null>(null);
+  const [activeStageClip, setActiveStageClip] = useState<StageClipPayload | null>(null);
   const [productVisible, setProductVisible] = useState(false);
   const [highlightPrice, setHighlightPrice] = useState<HighlightPriceUIData | null>(null);
   const [couponVisible, setCouponVisible] = useState(false);
@@ -79,6 +96,8 @@ export function LiveStage() {
   const [emotion, setEmotion] = useState<Emotion>('neutral');
   const [motionAt, setMotionAt] = useState(0);
   const latestFrame = useRef<RealFrame | null>(null);
+  const stageBgmRef = useRef<HTMLAudioElement | null>(null);
+  const stageBgmClipRef = useRef<StageClipPayload | null>(null);
   const gaze = useRef({ x: 0, y: 0 });
   const timersRef = useRef<Record<OverlayTimerKey, number | null>>({
     highlight_price: null,
@@ -119,6 +138,10 @@ export function LiveStage() {
     setEmotion(nextEmotion);
     setMotion(nextMotion);
     setMotionAt(performance.now());
+  }, []);
+
+  const onStageClipEnded = useCallback(() => {
+    setActiveStageClip(null);
   }, []);
 
   const updateProduct = useCallback(
@@ -185,6 +208,9 @@ export function LiveStage() {
         break;
       case 'real_frame':
         latestFrame.current = message.payload;
+        break;
+      case 'stage_clip':
+        setActiveStageClip(message.payload.active ? message.payload : null);
         break;
       case 'product_update': {
         clearOverlayTimer('highlight_price');
@@ -356,6 +382,57 @@ export function LiveStage() {
     if (health !== 'ready') return;
     void loadConfig();
   }, [health, loadConfig]);
+
+  useEffect(() => {
+    const player = new Audio();
+    player.preload = 'auto';
+    const reportError = () => {
+      if (!player.getAttribute('src')) return;
+      setAudioError('舞台实演 BGM 无法播放。');
+    };
+    player.addEventListener('error', reportError);
+    stageBgmRef.current = player;
+    return () => {
+      player.removeEventListener('error', reportError);
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+      stageBgmRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const player = stageBgmRef.current;
+    const currentClip = activeStageClip?.active ? activeStageClip : null;
+    const clipChanged = stageBgmClipRef.current !== currentClip;
+    stageBgmClipRef.current = currentClip;
+    const bgmUrl = currentClip?.bgm_url ?? null;
+    if (!player) return;
+    if (!bgmUrl || previewMuted) {
+      player.pause();
+      player.currentTime = 0;
+      player.removeAttribute('src');
+      player.load();
+      return;
+    }
+
+    if (clipChanged) {
+      player.pause();
+      player.currentTime = 0;
+    }
+    const source = new URL(mediaUrl(bgmUrl), window.location.href).toString();
+    if (player.src !== source) {
+      player.pause();
+      player.src = source;
+      player.currentTime = 0;
+    }
+    const gainDb = config?.audio.bgm_gain_db ?? -12;
+    player.volume = Math.max(0, Math.min(1, 10 ** (gainDb / 20)));
+    player.loop = true;
+    void player.play().catch((cause: unknown) => {
+      setAudioError(cause instanceof Error ? cause.message : '舞台实演 BGM 无法播放。');
+    });
+  }, [activeStageClip, config?.audio.bgm_gain_db, previewMuted]);
 
   useEffect(() => {
     setAudioContextState(audio.context_state);
@@ -553,6 +630,8 @@ export function LiveStage() {
             transparent={transparent}
             sample={performanceSample}
             latestFrame={latestFrame}
+            stageClip={activeStageClip}
+            onStageClipEnded={onStageClipEnded}
             onFps={setFps}
           />
         )}
@@ -568,6 +647,12 @@ export function LiveStage() {
           <div className="stage-ai-badge" role="note" aria-label="AI 虚拟主播实时互动标识">
             <span className="stage-ai-badge__dot" aria-hidden="true" />
             AI 虚拟主播实时互动
+          </div>
+        )}
+        {activeStageClip?.active && activeStageClip.title && (
+          <div className="stage-clip-pill" role="status">
+            <span aria-hidden="true">●</span>
+            {stageClipTitle(activeStageClip)}
           </div>
         )}
         <SubtitleOverlay subtitle={subtitle} />

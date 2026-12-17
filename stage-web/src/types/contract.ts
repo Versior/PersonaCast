@@ -231,18 +231,115 @@ export interface Product {
   coupon_text: string;
   selling_points: string[];
   image_url: string;
+  showcase_video_url?: string;
+  usage_video_url?: string;
   is_active: boolean;
   slot_index: number;
 }
 
 export type ProductInput = Omit<Product, "id">;
 
+export const TALENT_CATEGORIES = [
+  "dance",
+  "showcase",
+  "usage",
+  "gesture",
+  "idle",
+  "talk",
+] as const;
+
+export type TalentCategory = (typeof TALENT_CATEGORIES)[number];
+
+export interface TalentClip {
+  id: string;
+  name: string;
+  category: TalentCategory;
+  video_url: string;
+  bgm_url: string;
+  duration_sec: number | null;
+  trigger_keywords: string[];
+  trigger_on_gift: boolean;
+  min_gift_value: number;
+  enabled: boolean;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export type TalentCreateRequest = Pick<
+  TalentClip,
+  "name" | "category" | "video_url"
+> & Partial<
+  Pick<
+    TalentClip,
+    | "bgm_url"
+    | "duration_sec"
+    | "trigger_keywords"
+    | "trigger_on_gift"
+    | "min_gift_value"
+    | "enabled"
+  >
+>;
+export type TalentUpdateRequest = Partial<{
+  [TKey in keyof TalentCreateRequest]: TalentCreateRequest[TKey] | null;
+}>;
+
+export interface TalentPerformRequest {
+  video_url?: string | null;
+  bgm_url?: string;
+  title?: string;
+  category?: TalentCategory;
+  loop?: boolean;
+  duration_sec?: number | null;
+}
+
+export interface StageClipPayload {
+  clip_id: string | null;
+  active: boolean;
+  title: string;
+  category: TalentCategory | null;
+  video_url: string | null;
+  bgm_url: string;
+  loop: boolean;
+  duration_sec: number | null;
+}
+
+export type StageClipPreviewRequest = TalentPerformRequest;
+
+export interface TalentsData {
+  talents: TalentClip[];
+}
+
+export interface TalentData {
+  talent: TalentClip;
+}
+
+export interface DeletedTalentData {
+  deleted_id: string;
+}
+
+export interface TalentPerformData {
+  clip: StageClipPayload;
+}
+
+export interface StageClipData {
+  clip: StageClipPayload;
+}
+
 export type CreateProductRequest = Omit<
   ProductInput,
-  "slot_index" | "is_active"
+  "slot_index" | "is_active" | "stock"
 > & {
   slot_index?: number;
   is_active?: boolean;
+  stock?: number | null;
+};
+
+export type UpdateProductRequest = Omit<
+  ProductInput,
+  "showcase_video_url" | "usage_video_url"
+> & {
+  showcase_video_url?: string | null;
+  usage_video_url?: string | null;
 };
 
 export interface VoteOption {
@@ -359,6 +456,8 @@ export interface DanmakuEvent {
   text: string;
   event_type: DanmakuEventType;
   product_name?: string | null;
+  gift_name?: string | null;
+  gift_value?: number | null;
   priority: DanmakuPriority;
   dropped: boolean;
   drop_reason: DanmakuDropReason | null;
@@ -606,6 +705,7 @@ export interface ServerPayloads {
   hardware_telemetry: HardwareTelemetry;
   real_frame: RealFrame;
   pong: PongPayload;
+  stage_clip: StageClipPayload;
 }
 
 export interface ClientPayloads {

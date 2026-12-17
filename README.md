@@ -39,6 +39,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V9.0 极简设置与形象演播台**：Cherry Studio 风格 4 标签页设置中心与底部固定保存栏，支持保存前用 `POST /api/config/test` 实测草稿；OpenAI-compatible 中继支持 `/v1` 自动回退与同源密钥复用，火山 V3 TTS 仅凭 `App ID` + `Access Token` 自动探测资源与音色；内置 3 套即开即用的 3D VRM / 2D Live2D / 真人预置形象与 Amica / AIRI 风格双栏形象演播台。
 - **V10.0 真实棚拍 / 2D / 3D-VRM 预置形象与对称演播台**：内置 4 套真实棚拍风格真人形象、二次元 2D 插画与 3D VRM 模型，全部开箱即用、无需下载权重；控制台完成对称布局打磨，并修复 Live2D 眨眼网格纵向衰减。
 - **V11.0 一键选软件开播中心**：自动检测抖音直播伴侣、OBS Studio、快手直播伴侣、微信视频号助手、淘宝直播、哔哩哔哩直播姬与 `BlackHole` / `VB-Cable` 虚拟音频设备；一键准备画幅、模式、会话、专用舞台窗口、剪贴板地址与安全启动，并支持导出可直接导入 OBS 的场景集合 JSON。
+- **V12.0 全自动真人演艺与商品实演导演**：新增跳舞/才艺库、商品展示与使用实演视频调度，支持弹幕关键词与礼物阈值自动触发、优先级和冷却仲裁、BGM 同步，以及持久化真人默认形象与竖屏无重叠浮层布局。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -211,6 +212,21 @@ V11.0 把“选软件、配画幅、开窗口、复制地址、启动应用”�
 | 一键准备 | 选择目标软件后，自动应用横屏 `1920×1080` 或竖屏 `1080×1920`、推荐导演模式，可选立即启动会话；随后打开专用 `PersonaCast 直播舞台` 窗口、复制舞台地址，并仅安全启动允许列表内已安装的本机应用，不执行任意命令。 |
 | 专用舞台窗口 | `PersonaCastBridge.openStageWindow(options?)` 创建或聚焦 `PersonaCast 直播舞台`，按 `landscape` 16:9 / `portrait` 9:16 调整画幅，并传递匹配的 `layout` 与可选 `ai_badge`。 |
 | OBS 场景导出 | 通过 `GET /api/system/broadcast-apps/obs-scene?layout=landscape\|portrait` 下载可直接导入 OBS Studio 的 Scene Collection JSON；已预置 `PersonaCast 直播舞台` 浏览器源、`60fps`、透明 CSS 与正确的横竖屏地址。 |
+
+## V12.0 全自动真人演艺与商品实演导演 · Full-Auto Performance & Showcase Director
+
+V12.0 把才艺表演、商品展示与使用实演统一交给舞台片段调度，仍只监听 `127.0.0.1:8765`，并沿用唯一的 `AppRuntime` 与 WebSocket 舞台协议。
+
+| 能力 | 说明 |
+| :--- | :--- |
+| 才艺与舞蹈库 | 通过 `GET/POST /api/talents` 与 `PUT/DELETE /api/talents/{talent_id}` 管理名称、类别、视频、独立 BGM、可选时长、触发关键词、礼物阈值和启用状态；`POST /api/talents/{talent_id}/perform` 手动表演，`POST /api/talents/preview-clip` 预演草稿，`POST /api/talents/stop` 幂等停止。 |
+| BGM 与无缝切换 | 服务端广播 `stage_clip`，`RealtimeVideoCanvas` 以 `250ms` 交叉淡入淡出切换形象、舞蹈/才艺与商品片段；片段视频静音，独立 BGM 随活动片段启停并循环，替换片段不经过黑帧。 |
+| 商品展示与使用实演 | 每个商品可配置可选 `showcase_video_url` 与 `usage_video_url`。电商导演在讲解阶段和观众“看看细节 / 怎么用 / 实测”等弹幕意图出现时自动调度对应片段；未配置时直接跳过，不阻断讲解，下一条片段或停止指令到达时切换。 |
+| 弹幕与礼物自动触发 | 运行中的礼物/醒目留言按单次 `gift_value` 与 `min_gift_value` 阈值匹配，聊天内容按 `trigger_keywords` 包含匹配。统一调度器按人工操作、礼物、关键词的优先级与 `30s` 自动冷却仲裁；停止、模式切换与会话结束会清除当前片段。 |
+| 持久化真人形象 | `AvatarStore` 将形象写入本机 `avatar.json`，首次启动默认 `real_human` + `/demo/real-ecommerce.webp` + `realtime-video-canvas`，不再默认回到 VRM；成功应用后跨重启保留。 |
+| 竖屏干净叠层 | `1080×1920` 竖屏舞台为主视觉、商品卡、字幕与弹幕/优惠券划分独立占位带，相邻浮层至少间隔 `16px`；字幕、商品卡、弹幕、优惠券与 AI 合规角标互不覆盖，`stage_clip` 始终位于文字浮层下方。 |
+
+商品视频在该商品进入展示/使用讲解节拍，或观众弹幕明确要求查看与试用时触发。才艺表演可由关键词、礼物或人工操作启动；`loop=true` 会持续到显式停止、模式/会话结束或被新片段替换。所有片段都通过同一条 `stage_clip` 消息驱动，不另开旁路播放器或第二套 WebSocket。
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

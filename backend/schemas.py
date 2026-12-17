@@ -5,7 +5,7 @@ import binascii
 import math
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Annotated, Generic, Literal, Self, TypeAlias, TypeVar
+from typing import Any, Annotated, Generic, Literal, Self, TypeAlias, TypeVar
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -68,6 +68,7 @@ UI = Literal[
     "vote_end",
 ]
 AvatarType = Literal["vrm", "live2d", "real_human"]
+TalentCategory = Literal["dance", "showcase", "usage", "gesture", "idle", "talk"]
 VideoStateName = Literal[
     "idle",
     "talk",
@@ -198,6 +199,7 @@ WebSocketServerMessageType = Literal[
     "story_vote_update",
     "hardware_telemetry",
     "real_frame",
+    "stage_clip",
     "pong",
 ]
 WebSocketClientMessageType = Literal[
@@ -569,6 +571,27 @@ class AvatarState(StrictSchema):
         return self
 
 
+DEFAULT_AVATAR_STATE: dict[str, Any] = {
+    "avatar_type": "real_human",
+    "asset_id": None,
+    "model_url": "http://127.0.0.1:8765/demo/real-ecommerce.webp",
+    "real_driver": "realtime-video-canvas",
+    "video_states": {
+        "idle": None,
+        "talk": None,
+        "wave": None,
+        "point_card": None,
+        "nod": None,
+        "cheer": None,
+        "shocked": None,
+        "listen": None,
+    },
+    "scale": 1.0,
+    "offset_x": 0,
+    "offset_y": 0,
+}
+
+
 AvatarConfig: TypeAlias = AvatarState
 
 
@@ -582,6 +605,8 @@ class ProductFields(StrictSchema):
         Field(max_length=12),
     ]
     image_url: ProductImageUrl
+    showcase_video_url: AvatarMediaUrlOrEmpty = ""
+    usage_video_url: AvatarMediaUrlOrEmpty = ""
     is_active: bool
     slot_index: Annotated[int, Field(ge=0, le=99)]
     stock: Annotated[int, Field(ge=0)] | None = None
@@ -601,6 +626,8 @@ class ProductCreateRequest(StrictSchema):
         Field(max_length=12),
     ]
     image_url: ProductImageUrl
+    showcase_video_url: AvatarMediaUrlOrEmpty = ""
+    usage_video_url: AvatarMediaUrlOrEmpty = ""
     is_active: bool = True
     slot_index: Annotated[int, Field(ge=0, le=99)] | None = None
     stock: Annotated[int, Field(ge=0)] | None = None
@@ -608,6 +635,68 @@ class ProductCreateRequest(StrictSchema):
 
 class ProductUpdateRequest(ProductFields):
     """Complete product replacement payload without the path ID."""
+
+    showcase_video_url: AvatarMediaUrlOrEmpty | None = None
+    usage_video_url: AvatarMediaUrlOrEmpty | None = None
+
+
+class TalentClip(StrictSchema):
+    id: str
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    category: TalentCategory
+    video_url: AvatarMediaUrl
+    bgm_url: AvatarMediaUrlOrEmpty = ""
+    duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
+    trigger_keywords: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(default_factory=list)
+    trigger_on_gift: bool = False
+    min_gift_value: Annotated[float, Field(ge=0)] = 0
+    enabled: bool = True
+    created_at_ms: TimestampMs
+    updated_at_ms: TimestampMs
+
+
+class TalentCreateRequest(StrictSchema):
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    category: TalentCategory
+    video_url: AvatarMediaUrl
+    bgm_url: AvatarMediaUrlOrEmpty = ""
+    duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
+    trigger_keywords: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(default_factory=list)
+    trigger_on_gift: bool = False
+    min_gift_value: Annotated[float, Field(ge=0)] = 0
+    enabled: bool = True
+
+
+class TalentUpdateRequest(StrictSchema):
+    name: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    category: TalentCategory | None = None
+    video_url: AvatarMediaUrl | None = None
+    bgm_url: AvatarMediaUrlOrEmpty | None = None
+    duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
+    trigger_keywords: list[Annotated[str, Field(min_length=1, max_length=32)]] | None = None
+    trigger_on_gift: bool | None = None
+    min_gift_value: Annotated[float, Field(ge=0)] | None = None
+    enabled: bool | None = None
+
+
+class TalentPerformRequest(StrictSchema):
+    video_url: AvatarMediaUrl | None = None
+    bgm_url: AvatarMediaUrlOrEmpty = ""
+    title: Annotated[str, Field(max_length=80)] = ""
+    category: TalentCategory = "showcase"
+    loop: bool = False
+    duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
+
+
+class StageClipPayload(StrictSchema):
+    clip_id: str | None = None
+    active: bool
+    title: str = ""
+    category: TalentCategory | None = None
+    video_url: AvatarMediaUrl | None = None
+    bgm_url: AvatarMediaUrlOrEmpty = ""
+    loop: bool = False
+    duration_sec: float | None = None
 
 
 class Beat(StrictSchema):
@@ -1815,6 +1904,8 @@ class DanmakuEventPayload(StrictSchema):
     event_type: DanmakuEventType
     priority: DanmakuPriority
     product_name: Annotated[str, Field(max_length=120)] | None = None
+    gift_name: Annotated[str, Field(max_length=80)] | None = None
+    gift_value: Annotated[float, Field(ge=0)] | None = None
     dropped: bool
     drop_reason: DanmakuDropReason | None
     created_at_ms: TimestampMs
@@ -1974,6 +2065,12 @@ class RealFrameMessage(StrictSchema):
     payload: RealFramePayload
 
 
+class StageClipEvent(StrictSchema):
+    type: Literal["stage_clip"] = "stage_clip"
+    ts: TimestampMs
+    payload: StageClipPayload
+
+
 class PongMessage(StrictSchema):
     type: Literal["pong"]
     ts: TimestampMs
@@ -2085,6 +2182,7 @@ WebSocketServerMessage: TypeAlias = Annotated[
     | StoryVoteUpdateMessage
     | HardwareTelemetryMessage
     | RealFrameMessage
+    | StageClipEvent
     | PongMessage,
     Field(discriminator="type"),
 ]

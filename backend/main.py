@@ -33,6 +33,7 @@ from backend.routers.screen import router as screen_router
 from backend.routers.session import router as session_router
 from backend.routers.story import router as story_router
 from backend.routers.system import router as system_router
+from backend.routers.talents import router as talents_router
 from backend.routers.templates import router as templates_router
 from backend.routers.viewers import router as viewers_router
 from backend.services.platform_catalog import BRIDGE_ALLOWED_ORIGINS
@@ -136,6 +137,7 @@ def create_app() -> FastAPI:
     app.include_router(mode_router)
     app.include_router(avatar_router)
     app.include_router(products_router)
+    app.include_router(talents_router)
     app.include_router(story_router)
     app.include_router(danmaku_router)
     app.include_router(operator_router)

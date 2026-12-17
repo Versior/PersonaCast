@@ -5,6 +5,7 @@ import base64
 import heapq
 import json
 import logging
+import math
 import random
 import struct
 import time
@@ -140,6 +141,18 @@ class DanmakuHub:
             raise ValueError("user and text are required")
         priority_name, priority_num = self._priority(event_type, priority)
         timestamp = _now_ms() if created_at_ms is None else int(created_at_ms)
+        normalized_gift_value: float | None = None
+        if gift_value is not None and not isinstance(gift_value, bool):
+            try:
+                parsed_gift_value = float(gift_value)
+            except (ValueError, TypeError):
+                parsed_gift_value = None
+            if (
+                parsed_gift_value is not None
+                and math.isfinite(parsed_gift_value)
+                and parsed_gift_value >= 0
+            ):
+                normalized_gift_value = parsed_gift_value
         event = {
             "id": _ulid("dm_"),
             "platform": platform,
@@ -148,6 +161,8 @@ class DanmakuHub:
             "event_type": event_type,
             "priority": priority_name,
             "product_name": product_name[:120] if product_name else None,
+            "gift_name": str(gift_name)[:80] if gift_name else None,
+            "gift_value": normalized_gift_value,
             "dropped": False,
             "drop_reason": None,
             "created_at_ms": timestamp,

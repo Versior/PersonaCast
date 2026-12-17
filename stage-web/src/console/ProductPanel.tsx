@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ChangeEvent, FormEvent } from 'react';
+import type { ChangeEvent, FormEvent, MouseEvent } from 'react';
 import { api, mediaUrl } from '@/lib/api';
 import type { Product } from '@/types/contract';
 
@@ -60,6 +60,8 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
       coupon_text: String(values.get('coupon_text') ?? ''),
       selling_points: String(values.get('selling_points') ?? '').split('\n').map((value) => value.trim()).filter(Boolean),
       image_url: String(values.get('image_url') ?? ''),
+      showcase_video_url: String(values.get('showcase_video_url') ?? '').trim(),
+      usage_video_url: String(values.get('usage_video_url') ?? '').trim(),
       is_active: values.has('is_active'),
       slot_index: Number(values.get('slot_index')),
     };
@@ -83,10 +85,13 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
       id: '',
       name: '',
       price: 0,
+      stock: null,
       original_price: 0,
       coupon_text: '',
       selling_points: [],
       image_url: '',
+      showcase_video_url: '',
+      usage_video_url: '',
       is_active: true,
       slot_index: products.length,
     });
@@ -104,6 +109,53 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
       .then((asset) => { imageField.value = asset.url; })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false));
+  }
+
+  function uploadVideo(
+    event: ChangeEvent<HTMLInputElement>,
+    fieldName: 'showcase_video_url' | 'usage_video_url',
+  ) {
+    const file = event.currentTarget.files?.[0];
+    const form = event.currentTarget.form;
+    const videoField = form?.elements.namedItem(fieldName);
+    event.currentTarget.value = '';
+    if (!file || !(videoField instanceof HTMLInputElement)) return;
+
+    setBusy(true);
+    setError('');
+    void api.uploadAsset({ file, category: 'real_video' })
+      .then((asset) => { videoField.value = asset.url; })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(false));
+  }
+
+  async function previewVideo(
+    event: MouseEvent<HTMLButtonElement>,
+    category: 'showcase' | 'usage',
+  ) {
+    const form = event.currentTarget.form;
+    const fieldName = category === 'showcase' ? 'showcase_video_url' : 'usage_video_url';
+    const videoField = form?.elements.namedItem(fieldName);
+    const nameField = form?.elements.namedItem('name');
+    if (!(videoField instanceof HTMLInputElement) || !videoField.value.trim()) {
+      setError('请先填写或上传演示视频 URL。');
+      return;
+    }
+    const name = nameField instanceof HTMLInputElement ? nameField.value.trim() : '';
+    setBusy(true);
+    setError('');
+    try {
+      await api.previewStageClip({
+        video_url: videoField.value.trim(),
+        title: `${category === 'showcase' ? '展示商品' : '实测使用'} · ${name}`.slice(0, 80),
+        category,
+        loop: true,
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -164,6 +216,40 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
                 </div>
               </div>
               <label className="pc-wide">卖点（每行一条）<textarea name="selling_points" rows={4} maxLength={960} defaultValue={selected.selling_points.join('\n')} /></label>
+              <div className="pc-product-video-grid">
+                <div className="pc-product-video-field">
+                  <label htmlFor="product-showcase-video">展示商品视频（拿起/特写演示）</label>
+                  <div className="pc-product-video-control">
+                    <input
+                      id="product-showcase-video"
+                      name="showcase_video_url"
+                      maxLength={1000}
+                      defaultValue={selected.showcase_video_url ?? ''}
+                    />
+                    <label className="pc-upload" aria-busy={busy}>
+                      上传
+                      <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" disabled={busy} onChange={(event) => uploadVideo(event, 'showcase_video_url')} />
+                    </label>
+                    <button className="pc-compact" type="button" aria-busy={busy} disabled={busy} onClick={(event) => void previewVideo(event, 'showcase')}>试播</button>
+                  </div>
+                </div>
+                <div className="pc-product-video-field">
+                  <label htmlFor="product-usage-video">使用商品视频（佩戴/实测演示）</label>
+                  <div className="pc-product-video-control">
+                    <input
+                      id="product-usage-video"
+                      name="usage_video_url"
+                      maxLength={1000}
+                      defaultValue={selected.usage_video_url ?? ''}
+                    />
+                    <label className="pc-upload" aria-busy={busy}>
+                      上传
+                      <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" disabled={busy} onChange={(event) => uploadVideo(event, 'usage_video_url')} />
+                    </label>
+                    <button className="pc-compact" type="button" aria-busy={busy} disabled={busy} onClick={(event) => void previewVideo(event, 'usage')}>试播</button>
+                  </div>
+                </div>
+              </div>
             </div>
             <div className="pc-form-footer">
               <label className="pc-check"><input name="is_active" type="checkbox" defaultChecked={selected.is_active} />参与本轮带货</label>

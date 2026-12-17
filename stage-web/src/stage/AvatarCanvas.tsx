@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AvatarState, Emotion, Motion, RealFrame, Viseme } from '@/types/contract';
+import type { AvatarState, Emotion, Motion, RealFrame, StageClipPayload, Viseme } from '@/types/contract';
 import { Live2DRenderer } from './Live2DRenderer';
 import { RealtimeVideoCanvas } from './RealtimeVideoCanvas';
 import { VrmRenderer } from './VrmRenderer';
@@ -50,6 +50,8 @@ interface Props {
   transparent: boolean;
   sample: (now: number) => StagePerformance;
   latestFrame: { current: RealFrame | null };
+  stageClip?: StageClipPayload | null;
+  onStageClipEnded?: () => void;
   onFps?: (fps: number) => void;
 }
 
@@ -99,18 +101,25 @@ export function AvatarCanvas({
   transparent,
   sample,
   latestFrame,
+  stageClip,
+  onStageClipEnded,
   onFps,
 }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const latest = useRef({ avatar, sample, latestFrame, onFps });
+  const realtimeRenderer = useRef<RealtimeVideoCanvas | null>(null);
+  const latest = useRef({ avatar, sample, latestFrame, stageClip, onStageClipEnded, onFps });
   const [notice, setNotice] = useState('');
   const isBlocked = !webgl2 && avatar.avatar_type !== 'real_human';
   const realStatesKey = avatar.avatar_type === 'real_human' ? JSON.stringify(avatar.video_states) : '';
   const rendererKey = JSON.stringify([avatar.avatar_type, avatar.real_driver, avatar.model_url, avatar.asset_id, realStatesKey]);
 
   useEffect(() => {
-    latest.current = { avatar, sample, latestFrame, onFps };
-  }, [avatar, sample, latestFrame, onFps]);
+    latest.current = { avatar, sample, latestFrame, stageClip, onStageClipEnded, onFps };
+  }, [avatar, sample, latestFrame, stageClip, onStageClipEnded, onFps]);
+
+  useEffect(() => {
+    realtimeRenderer.current?.setStageClip(stageClip ?? null, onStageClipEnded);
+  }, [stageClip, onStageClipEnded]);
 
   useEffect(() => {
     const element = canvas.current;
@@ -133,6 +142,8 @@ export function AvatarCanvas({
         renderer = new Live2DRenderer(element, config.model_url, setNotice);
       } else {
         real = new RealtimeVideoCanvas(element, config, setNotice);
+        real.setStageClip(latest.current.stageClip ?? null, latest.current.onStageClipEnded);
+        realtimeRenderer.current = real;
         renderer = real;
       }
     } catch (error) {
@@ -169,6 +180,7 @@ export function AvatarCanvas({
     animation = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(animation);
+      if (realtimeRenderer.current === real) realtimeRenderer.current = null;
       renderer.dispose();
     };
   }, [rendererKey, isBlocked]);

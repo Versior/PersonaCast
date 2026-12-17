@@ -1,9 +1,10 @@
 import { mediaUrl } from '@/lib/api';
-import type { AvatarState, Emotion, Motion, RealFrame } from '@/types/contract';
+import type { AvatarState, Emotion, Motion, RealFrame, StageClipPayload } from '@/types/contract';
 import type { AvatarFrame, AvatarRenderer } from './AvatarCanvas';
 
 const DEMO_IMAGE = '/demo/real-ecommerce.webp';
 const FADE_SECONDS = 0.12;
+export const STAGE_CLIP_FADE_SECONDS = 0.25;
 export const PORTRAIT_MESH_COLS = 20;
 const MESH_STRIDE = (PORTRAIT_MESH_COLS + 1) * 2;
 const VIDEO_FILE = /\.(?:mp4|webm|mov)(?:[?#]|$)/i;
@@ -12,6 +13,17 @@ type FacialExpression = (typeof FACIAL_EXPRESSIONS)[number];
 
 type Clip = { video: HTMLVideoElement; failed: boolean };
 type Media = HTMLImageElement | HTMLVideoElement | ImageBitmap;
+type StageClipPlayer = {
+  video: HTMLVideoElement;
+  payload: StageClipPayload;
+  readyListener: EventListener;
+  endedListener: EventListener;
+  errorListener: EventListener;
+  durationTimer: number | null;
+  started: boolean;
+  ended: boolean;
+};
+type StageClipTransition = 'enter' | 'exit' | null;
 
 type FaceLandmarks = {
   eyeY: number;
@@ -134,6 +146,12 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
   private decoding = false;
   private generation = 0;
   private latestSequence = 0;
+  private stageClipCurrent: StageClipPlayer | null = null;
+  private stageClipPending: StageClipPlayer | null = null;
+  private stageClipOutgoing: StageClipPlayer | null = null;
+  private stageClipTransition: StageClipTransition = null;
+  private stageClipChangedAt = 0;
+  private stageClipOnEnded: (() => void) | undefined;
   private readonly expressionWeights: Record<FacialExpression, number> = {
     happy: 0,
     sad: 0,
@@ -180,6 +198,41 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
     void this.decodeFrame();
   }
 
+  setStageClip(clip: StageClipPayload | null, onEnded?: () => void) {
+    if (this.disposed) return;
+    this.stageClipOnEnded = onEnded;
+
+    if (!clip?.active || !clip.video_url) {
+      this.cancelPendingStageClip();
+      if (this.stageClipCurrent && this.stageClipTransition !== 'exit') {
+        this.stageClipTransition = 'exit';
+        this.stageClipChangedAt = performance.now() / 1000;
+      }
+      return;
+    }
+
+    const current = this.stageClipCurrent;
+    if (current && current.payload.video_url === clip.video_url && !current.ended) {
+      current.payload = clip;
+      current.video.loop = clip.loop;
+      if (this.stageClipTransition === 'exit') {
+        this.stageClipTransition = null;
+        this.stageClipChangedAt = performance.now() / 1000;
+      }
+      this.scheduleStageClipDuration(current);
+      return;
+    }
+
+    if (this.stageClipPending?.payload.video_url === clip.video_url) {
+      this.stageClipPending.payload = clip;
+      this.stageClipPending.video.loop = clip.loop;
+      return;
+    }
+
+    this.cancelPendingStageClip();
+    this.stageClipPending = this.createStageClipPlayer(clip);
+  }
+
   private async decodeFrame() {
     if (this.decoding || !this.pending || this.disposed) return;
     const generation = this.generation;
@@ -207,6 +260,11 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
   draw(frame: AvatarFrame) {
     const c = this.context;
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.drawBase(frame);
+    this.drawStageClip(frame);
+  }
+
+  private drawBase(frame: AvatarFrame) {
     if (this.bitmap) {
       this.drawContained(this.bitmap, this.bitmap.width, this.bitmap.height);
       return;
@@ -249,6 +307,13 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
   dispose() {
     this.disposed = true;
     this.setFrame(null);
+    this.stageClipOnEnded = undefined;
+    this.releaseStageClipPlayer(this.stageClipPending);
+    this.releaseStageClipPlayer(this.stageClipOutgoing);
+    this.releaseStageClipPlayer(this.stageClipCurrent);
+    this.stageClipPending = null;
+    this.stageClipOutgoing = null;
+    this.stageClipCurrent = null;
     this.portrait.onerror = null;
     this.portrait.removeAttribute('src');
     for (const { video } of this.clips.values()) {
@@ -260,6 +325,173 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
     this.clips.clear();
     this.current = null;
     this.previous = null;
+  }
+
+  private createStageClipPlayer(payload: StageClipPayload): StageClipPlayer {
+    const video = document.createElement('video');
+    const player: StageClipPlayer = {
+      video,
+      payload,
+      readyListener: () => this.activateStageClip(player),
+      endedListener: () => this.endStageClip(player),
+      errorListener: () => this.failStageClip(player),
+      durationTimer: null,
+      started: false,
+      ended: false,
+    };
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.loop = payload.loop;
+    video.addEventListener('loadeddata', player.readyListener);
+    video.addEventListener('canplay', player.readyListener);
+    video.addEventListener('ended', player.endedListener);
+    video.addEventListener('error', player.errorListener);
+    video.src = mediaUrl(payload.video_url);
+    video.load();
+    return player;
+  }
+
+  private activateStageClip(player: StageClipPlayer) {
+    if (
+      this.stageClipPending !== player ||
+      player.started ||
+      player.video.readyState < 2
+    ) {
+      return;
+    }
+    player.started = true;
+    player.video.removeEventListener('loadeddata', player.readyListener);
+    player.video.removeEventListener('canplay', player.readyListener);
+    void player.video.play().then(() => {
+      if (this.disposed || this.stageClipPending !== player) return;
+      this.stageClipPending = null;
+      this.releaseStageClipPlayer(this.stageClipOutgoing);
+      this.stageClipOutgoing = this.stageClipCurrent;
+      this.stageClipCurrent = player;
+      this.stageClipTransition = 'enter';
+      this.stageClipChangedAt = performance.now() / 1000;
+      this.scheduleStageClipDuration(player);
+    }).catch(() => this.failStageClip(player));
+  }
+
+  private failStageClip(player: StageClipPlayer) {
+    if (this.stageClipPending === player) {
+      this.notify('舞台实演视频无法播放，已保留当前形象画面。');
+      this.stageClipPending = null;
+      this.releaseStageClipPlayer(player);
+      if (this.stageClipCurrent?.ended) {
+        this.stageClipTransition = 'exit';
+        this.stageClipChangedAt = performance.now() / 1000;
+        const onEnded = this.stageClipOnEnded;
+        this.stageClipOnEnded = undefined;
+        onEnded?.();
+      }
+      return;
+    }
+    if (this.stageClipCurrent !== player || player.ended) return;
+    this.notify('舞台实演视频中断，正在恢复当前形象画面。');
+    player.ended = true;
+    this.clearStageClipDuration(player);
+    if (this.stageClipPending) return;
+    this.stageClipTransition = 'exit';
+    this.stageClipChangedAt = performance.now() / 1000;
+    const onEnded = this.stageClipOnEnded;
+    this.stageClipOnEnded = undefined;
+    onEnded?.();
+  }
+
+  private endStageClip(player: StageClipPlayer) {
+    if (
+      this.stageClipCurrent !== player ||
+      player.payload.loop ||
+      player.ended
+    ) {
+      return;
+    }
+    player.ended = true;
+    this.clearStageClipDuration(player);
+    if (this.stageClipPending) return;
+    this.stageClipTransition = 'exit';
+    this.stageClipChangedAt = performance.now() / 1000;
+    const onEnded = this.stageClipOnEnded;
+    this.stageClipOnEnded = undefined;
+    onEnded?.();
+  }
+
+  private scheduleStageClipDuration(player: StageClipPlayer) {
+    this.clearStageClipDuration(player);
+    const duration = player.payload.duration_sec;
+    if (player.payload.loop || duration === null || duration <= 0) return;
+    player.durationTimer = window.setTimeout(
+      () => this.endStageClip(player),
+      duration * 1000,
+    );
+  }
+
+  private clearStageClipDuration(player: StageClipPlayer) {
+    if (player.durationTimer === null) return;
+    window.clearTimeout(player.durationTimer);
+    player.durationTimer = null;
+  }
+
+  private cancelPendingStageClip() {
+    this.releaseStageClipPlayer(this.stageClipPending);
+    this.stageClipPending = null;
+  }
+
+  private releaseStageClipPlayer(player: StageClipPlayer | null) {
+    if (!player) return;
+    this.clearStageClipDuration(player);
+    player.video.removeEventListener('loadeddata', player.readyListener);
+    player.video.removeEventListener('canplay', player.readyListener);
+    player.video.removeEventListener('ended', player.endedListener);
+    player.video.removeEventListener('error', player.errorListener);
+    player.video.pause();
+    player.video.removeAttribute('src');
+    player.video.load();
+  }
+
+  private drawStageClip(frame: AvatarFrame) {
+    if (this.stageClipTransition === 'enter') {
+      const mix = Math.min(
+        1,
+        Math.max(0, (frame.time - this.stageClipChangedAt) / STAGE_CLIP_FADE_SECONDS),
+      );
+      this.drawStageClipPlayer(this.stageClipOutgoing, 1 - mix);
+      this.drawStageClipPlayer(this.stageClipCurrent, mix);
+      if (mix >= 1) {
+        this.releaseStageClipPlayer(this.stageClipOutgoing);
+        this.stageClipOutgoing = null;
+        this.stageClipTransition = null;
+      }
+      return;
+    }
+
+    if (this.stageClipTransition === 'exit') {
+      const mix = Math.min(
+        1,
+        Math.max(0, (frame.time - this.stageClipChangedAt) / STAGE_CLIP_FADE_SECONDS),
+      );
+      this.drawStageClipPlayer(this.stageClipCurrent, 1 - mix);
+      if (mix >= 1) {
+        this.releaseStageClipPlayer(this.stageClipCurrent);
+        this.stageClipCurrent = null;
+        this.releaseStageClipPlayer(this.stageClipOutgoing);
+        this.stageClipOutgoing = null;
+        this.stageClipTransition = null;
+      }
+      return;
+    }
+
+    this.drawStageClipPlayer(this.stageClipCurrent, 1);
+  }
+
+  private drawStageClipPlayer(player: StageClipPlayer | null, alpha: number) {
+    if (!player || alpha <= 0 || player.video.readyState < 2) return;
+    this.context.globalAlpha = alpha;
+    this.drawContained(player.video, player.video.videoWidth, player.video.videoHeight);
+    this.context.globalAlpha = 1;
   }
 
   private markFailed(clip: Clip) {

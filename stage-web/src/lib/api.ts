@@ -29,6 +29,7 @@ import type {
   DanmakuPlatformsData,
   DeletedProductData,
   DeletedStoryData,
+  DeletedTalentData,
   HardwareProfile,
   HardwareResponseData,
   HealthData,
@@ -38,9 +39,10 @@ import type {
   OperatorTakeoverData,
   OperatorTakeoverRequest,
   ProductData,
-  ProductInput,
   PlatformLayout,
   ProductsData,
+  StageClipData,
+  StageClipPreviewRequest,
   ScreenCaptureConfigData,
   ScreenCaptureConfigUpdateRequest,
   SessionChatData,
@@ -56,11 +58,17 @@ import type {
   StoryInput,
   StoryVoteData,
   StoryVoteRequest,
+  TalentCreateRequest,
+  TalentData,
+  TalentPerformData,
+  TalentUpdateRequest,
+  TalentsData,
   TemplateSeedData,
   UpdateAvatarData,
   UpdateAvatarRequest,
   UpdateModeData,
   UpdateModeRequest,
+  UpdateProductRequest,
   ViewerDeleteData,
   ViewersData,
 } from "@/types/contract";
@@ -184,9 +192,16 @@ export interface PersonaCastApi {
   createProduct(request: CreateProductRequest): Promise<ProductData>;
   updateProduct(
     productId: string,
-    request: ProductInput,
+    request: UpdateProductRequest,
   ): Promise<ProductData>;
   deleteProduct(productId: string): Promise<DeletedProductData>;
+  listTalents(): Promise<TalentsData>;
+  createTalent(payload: TalentCreateRequest): Promise<TalentData>;
+  updateTalent(id: string, payload: TalentUpdateRequest): Promise<TalentData>;
+  deleteTalent(id: string): Promise<DeletedTalentData>;
+  performTalent(id: string): Promise<TalentPerformData>;
+  previewStageClip(payload: StageClipPreviewRequest): Promise<StageClipData>;
+  stopStageClip(): Promise<StageClipData>;
   getStories(): Promise<StoriesData>;
   createStory(request: CreateStoryRequest): Promise<StoryData>;
   updateStory(storyId: string, request: StoryInput): Promise<StoryData>;
@@ -451,7 +466,7 @@ export const api: PersonaCastApi = {
 
   updateProduct(
     productId: string,
-    product: ProductInput,
+    product: UpdateProductRequest,
   ): Promise<ProductData> {
     return request<ProductData>(
       `/api/products/${encodeURIComponent(productId)}`,
@@ -469,6 +484,52 @@ export const api: PersonaCastApi = {
         method: "DELETE",
       },
     );
+  },
+
+  listTalents(): Promise<TalentsData> {
+    return request<TalentsData>("/api/talents");
+  },
+
+  createTalent(payload: TalentCreateRequest): Promise<TalentData> {
+    return request<TalentData>("/api/talents", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  updateTalent(id: string, payload: TalentUpdateRequest): Promise<TalentData> {
+    return request<TalentData>(`/api/talents/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: payload,
+    });
+  },
+
+  deleteTalent(id: string): Promise<DeletedTalentData> {
+    return request<DeletedTalentData>(`/api/talents/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  performTalent(id: string): Promise<TalentPerformData> {
+    return request<TalentPerformData>(
+      `/api/talents/${encodeURIComponent(id)}/perform`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
+  previewStageClip(payload: StageClipPreviewRequest): Promise<StageClipData> {
+    return request<StageClipData>("/api/talents/preview-clip", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  stopStageClip(): Promise<StageClipData> {
+    return request<StageClipData>("/api/talents/stop", {
+      method: "POST",
+    });
   },
 
   getStories(): Promise<StoriesData> {

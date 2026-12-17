@@ -85,6 +85,22 @@ class EcommerceDirector(BaseDirector):
                 elif event_type in {"gift", "superchat"}:
                     await self._thank_gift(payload, text)
                 else:
+                    product = self.active_product
+                    lowered_text = text.lower()
+                    usage_keywords = ("怎么用", "试用", "演示", "佩戴", "效果", "实测", "上身", "体验")
+                    showcase_keywords = ("看看", "展示", "外观", "细节", "材质", "颜色", "近景")
+                    if (
+                        product is not None
+                        and product.get("usage_video_url")
+                        and any(keyword in lowered_text for keyword in usage_keywords)
+                    ):
+                        await self.runtime.broadcast_product_demo_clip(product, "usage")
+                    elif (
+                        product is not None
+                        and product.get("showcase_video_url")
+                        and any(keyword in lowered_text for keyword in showcase_keywords)
+                    ):
+                        await self.runtime.broadcast_product_demo_clip(product, "showcase")
                     prompt = self._grounded_question_prompt(text, str(payload.get("user", "")))
                     if self.runtime.is_llm_configured() and self.runtime.audio_pipeline is not None:
                         try:
@@ -254,6 +270,14 @@ class EcommerceDirector(BaseDirector):
         danmaku_generation = self._danmaku_generation
         self._interrupted = False
         try:
+            if phase == "核心体验" and product.get("usage_video_url"):
+                await self.runtime.broadcast_product_demo_clip(product, "usage")
+            elif phase in {"痛点开场", "性价比对比", "限时促单"} and product.get("showcase_video_url"):
+                await self.runtime.broadcast_product_demo_clip(product, "showcase")
+            else:
+                talk_clip = await self.runtime.pick_enabled_talent("talk")
+                if talk_clip is not None:
+                    await self.runtime.perform_talent(talk_clip["id"])
             product_context = (
                 f"商品名：{product.get('name', '')}。售价：{product.get('price', '')}。"
                 f"原价：{product.get('original_price', '')}。优惠：{product.get('coupon_text', '')}。"

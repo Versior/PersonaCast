@@ -29,6 +29,7 @@ from backend.protocol.messages import (
     validate_client_message,
     validate_server_message,
 )
+from backend.schemas import StageClipEvent, StageClipPayload
 
 LOGGER = logging.getLogger(__name__)
 MAX_QUEUE_BYTES = 8 * 1024 * 1024
@@ -244,6 +245,16 @@ class StageHub:
 
     async def broadcast_real_frame(self, payload: Mapping[str, Any], ts: int | None = None) -> None:
         await self.broadcast(build_real_frame(dict(payload), ts))
+
+    async def broadcast_stage_clip(self, payload: Mapping[str, Any]) -> None:
+        message = StageClipEvent(
+            ts=time.time_ns() // 1_000_000,
+            payload=StageClipPayload.model_validate(dict(payload)),
+        ).model_dump(mode="json")
+        async with self._lock:
+            clients = tuple(self._clients)
+        for client in clients:
+            await self._enqueue(client, message)
 
     async def clear_audio_queue(self, utterance_id: str | None = None) -> None:
         async with self._lock:

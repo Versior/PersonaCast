@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V11.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V12.0 Delivery Baseline**
 
 > 冻结日期：2026-12-17
 >
@@ -66,6 +66,7 @@ PersonaCast 是独立跨平台桌面软件，由三层组成：
 | `utterance_id` | `utt_` + ULID | `utt_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
 | `asset_id` | `asset_` + ULID | `asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
 | `product_id` | `prod_` + ULID | `prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `talent_id` | `tal_` + ULID | `tal_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
 | `story_id` | `story_` + ULID | `story_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
 | `danmaku_id` | `dm_` + ULID | `dm_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
 | `chapter_id` | `ch_` + 8 位小写十六进制 | `ch_7f3a2c91` |
@@ -131,7 +132,8 @@ ULID 使用 26 位 Crockford Base32 大写字符，字符集为 `0123456789ABCDE
 │  ├─ /ws/stage                                               │
 │  ├─ directors/  四场景导演                                  │
 │  ├─ services/   云 API、硬件、渲染、弹幕、资产              │
-│  └─ 本地 config.json / products.json / stories.json         │
+│  └─ 本地 config.json / avatar.json / products.json /         │
+│     stories.json / talents.json                             │
 └───────────────┬──────────────────────────────┬───────────────┘
                 │ TLS                          │ loopback
 ┌───────────────▼──────────────┐  ┌────────────▼───────────────┐
@@ -202,7 +204,7 @@ OBS 使用以下固定配置：
 1. 设置 `html`、`body`、`#root` 背景为透明。
 2. 不渲染控制台导航、边栏、提示条与调试面板。
 3. 按 `layout` 使用对应逻辑坐标：横屏 `1920×1080`（16:9），竖屏 `1080×1920`（9:16）；使用 CSS `transform: scale()` 适配实际视口并保持画幅比例。
-4. 字幕、商品卡、优惠券、投票浮层必须位于舞台安全区内。
+4. 字幕、商品卡、优惠券、投票与弹幕浮层必须位于舞台安全区内；竖屏模式必须遵守 14.4 的独立占位带与最小间距，任何浮层不得互相覆盖。
 5. `ai_badge` 生效时显示“AI 虚拟主播” / compliance indicator 合规角标；竖屏默认开启，横屏默认关闭，显式 `ai_badge=1|0` 覆盖默认值。
 6. 不自动播放带声音的音频，所有声音由 WebSocket `audio_chunk` 驱动。
 
@@ -240,7 +242,7 @@ Electron 注入以下环境变量：
 | 变量 | 必填 | 含义 |
 | :--- | :--- | :--- |
 | `PERSONACAST_APP_VERSION` | 是 | Electron 应用版本，用于健康校验 |
-| `PERSONACAST_DATA_DIR` | 是 | 用户数据目录，存放配置、商品、故事、资产与日志 |
+| `PERSONACAST_DATA_DIR` | 是 | 用户数据目录，存放配置、形象、商品、故事、才艺、资产与日志 |
 | `PERSONACAST_MODELS_DIR` | 是 | 可选本地权重目录 |
 | `PERSONACAST_LOG_DIR` | 是 | Sidecar 日志目录 |
 | `PERSONACAST_PARENT_PID` | 是 | Electron 主进程 PID，用于孤儿进程看门狗 |
@@ -386,6 +388,7 @@ IDLE -> STARTING -> RUNNING -> STOPPING -> IDLE
 - Electron 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`，只通过 `desktop/electron/preload.ts` 暴露最小 API。
 - 上传文件只作为静态媒体读取，不执行、不解析为代码；文件名做 basename 化与路径穿越校验。
 - `config.json` 含密钥，文件权限为 `0600`；其余数据文件为 `0644`。
+- `avatar.json`、`products.json`、`stories.json` 与 `talents.json` 使用临时文件加原子替换写入；文件缺失时读取规范默认值，文件存在但无法解析时必须明确报错，不得用默认值覆盖用户数据。
 
 ---
 
@@ -844,7 +847,7 @@ subtitle_delta(seq=m, is_final=true)
 - FastAPI 的默认 `422` 校验响应必须被异常处理器改写为 `400 INVALID_ARGUMENT`
 - 列表接口不分页；本地数据量上限：商品 `200` 条、故事 `50` 条、每故事章节 `50` 个、每章节节拍 `200` 个
 - 所有写操作在返回前完成内存状态更新；需要广播的变更在响应发出后立即广播
-- `POST /api/session/stop`、`POST /api/operator/interrupt`、`DELETE /api/danmaku/connect` 为幂等操作
+- `POST /api/session/stop`、`POST /api/operator/interrupt`、`POST /api/talents/stop`、`DELETE /api/danmaku/connect` 为幂等操作
 
 ### 4.1 HTTP 状态码与错误码
 
@@ -913,7 +916,31 @@ subtitle_delta(seq=m, is_final=true)
 | `offset_x` | integer | `-1920` 到 `1920`，默认 `0`，单位：舞台像素 |
 | `offset_y` | integer | `-1080` 到 `1080`，默认 `0`，单位：舞台像素 |
 
-`real_human` 必须有且只有一个非空的 `asset_id` 或 `model_url`。`real_human` + `realtime-video-canvas` 时，`video_states.talk` 非空，或 `asset_id` 属于 `real_image`/`real_video` 类别，或 `model_url` 以 `.png`/`.jpg`/`.jpeg`/`.webp` 结尾，三者至少满足一个。内置演示可用 `model_url="http://127.0.0.1:8765/demo/portrait.webp"` 与 `video_states.talk="http://127.0.0.1:8765/demo/avatar-idle.webm"`。
+`real_human` 必须有且只有一个非空的 `asset_id` 或 `model_url`。`real_human` + `realtime-video-canvas` 时，`video_states.talk` 非空，或 `asset_id` 属于 `real_image`/`real_video` 类别，或 `model_url` 以 `.png`/`.jpg`/`.jpeg`/`.webp` 结尾，三者至少满足一个。内置演示可使用 `model_url="http://127.0.0.1:8765/demo/real-ecommerce.webp"`。
+
+`AvatarStore` 将当前 `AvatarState` 持久化为用户数据目录中的 `avatar.json`，并在 `PUT /api/avatar` 校验与运行时应用成功后原子写入。`avatar.json` 不存在时使用以下规范默认值；`video_states` 的 8 个键必须全部存在且默认为 `null`。
+
+```json
+{
+  "avatar_type": "real_human",
+  "asset_id": null,
+  "model_url": "http://127.0.0.1:8765/demo/real-ecommerce.webp",
+  "real_driver": "realtime-video-canvas",
+  "video_states": {
+    "idle": null,
+    "talk": null,
+    "wave": null,
+    "point_card": null,
+    "nod": null,
+    "cheer": null,
+    "shocked": null,
+    "listen": null
+  },
+  "scale": 1.0,
+  "offset_x": 0,
+  "offset_y": 0
+}
+```
 
 #### 4.2.3 `Product`
 
@@ -926,6 +953,8 @@ subtitle_delta(seq=m, is_final=true)
   "coupon_text": "满 59 减 10",
   "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
   "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+  "showcase_video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/showcase.mp4",
+  "usage_video_url": "",
   "is_active": true,
   "slot_index": 0,
   "stock": 320
@@ -941,9 +970,13 @@ subtitle_delta(seq=m, is_final=true)
 | `coupon_text` | string | 0 到 64 字符；空字符串表示无优惠券 |
 | `selling_points` | string[] | 0 到 12 项，每项 1 到 80 字符 |
 | `image_url` | string | 本地 `/media` URL 或 `https://` URL |
+| `showcase_video_url` | string | 可选展示视频；空字符串默认表示未配置并跳过展示桥段；非空时只允许本地 `/media`、`/demo` URL 或 `https://` URL |
+| `usage_video_url` | string | 可选使用实演视频；规则同 `showcase_video_url` |
 | `is_active` | boolean | 是否参与本轮带货 |
 | `slot_index` | integer | `0` 到 `99`；全局唯一，决定讲解顺序 |
 | `stock` | integer \| null | 可选，`>= 0`；`0` 表示无库存，`null` 表示未提供库存，不得推断为 0 |
+
+`ProductCreateRequest` 使用上表除 `id` 外的全部字段；`showcase_video_url` 与 `usage_video_url` 省略时均取空字符串。`ProductUpdateRequest` 同样不含 `id`，并以完整替换语义提交；两个视频字段类型为 `string | null`、默认 `null`，省略或传 `null` 时保留既有值，传空字符串时清除。
 
 #### 4.2.4 `Story`
 
@@ -1168,6 +1201,55 @@ subtitle_delta(seq=m, is_final=true)
 | Windows | `%APPDATA%\PersonaCast\config.json` |
 
 `PERSONACAST_DATA_DIR` 存在时使用该目录下的 `config.json`。写入采用 `config.json.tmp` + `os.replace` 原子替换；文件权限 `0600`。密钥只从本地配置读取，不得硬编码，不得写入代码、CI 日志或发布产物。
+
+#### 4.2.8 `TalentClip`
+
+`TalentClip` 是才艺库中的唯一持久化对象。`category` 统一使用 `TalentCategory`：`"dance"`、`"showcase"`、`"usage"`、`"gesture"`、`"idle"`、`"talk"`。
+
+```json
+{
+  "id": "tal_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "name": "元气开场舞",
+  "category": "dance",
+  "video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/dance.mp4",
+  "bgm_url": "http://127.0.0.1:8765/media/bgm/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/dance.mp3",
+  "duration_sec": 18.5,
+  "trigger_keywords": ["跳舞", "来支舞"],
+  "trigger_on_gift": true,
+  "min_gift_value": 10.0,
+  "enabled": true,
+  "created_at_ms": 1765900000000,
+  "updated_at_ms": 1765900000000
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `id` | string | 服务端生成，`tal_` + ULID |
+| `name` | string | 1 到 80 字符 |
+| `category` | `TalentCategory` | 必填；决定舞台片段类别与默认循环行为 |
+| `video_url` | string | 必填；只允许本地 `/media`、`/demo` URL 或 `https://` URL |
+| `bgm_url` | string | 可省略，默认空字符串；空字符串表示无独立 BGM；非空时 URL 规则同 `video_url` |
+| `duration_sec` | number \| null | 可省略，默认 `null`；非空时范围为 `1` 到 `180`，单位为秒 |
+| `trigger_keywords` | string[] | 可省略，默认 `[]`；每项 1 到 32 字符 |
+| `trigger_on_gift` | boolean | 可省略，默认 `false`；是否启用礼物/醒目留言阈值触发 |
+| `min_gift_value` | number | 可省略，默认 `0`，且 `>= 0`；礼物触发阈值 |
+| `enabled` | boolean | 可省略，默认 `true`；为 `false` 时不参与自动触发 |
+| `created_at_ms` | integer | 服务端创建时间，Unix 毫秒 |
+| `updated_at_ms` | integer | 服务端最后更新时间，Unix 毫秒 |
+
+`TalentClip` 不保存循环、冷却或调度优先级字段。`loop` 与 `duration_sec` 在生成 `stage_clip` 时决定；冷却与优先级属于运行时调度策略，见 14.2。
+
+#### 4.2.9 本地集合持久化
+
+| Store | 文件 | 顶层结构 | 缺失时默认值 | 写入方 |
+| :--- | :--- | :--- | :--- | :--- |
+| `AvatarStore` | `<data_dir>/avatar.json` | 单个 `AvatarState` 对象 | 4.2.2 的 `real_human` + `/demo/real-ecommerce.webp` 默认值 | `PUT /api/avatar` |
+| `ProductsStore` | `<data_dir>/products.json` | `Product[]` | `[]` | 商品 CRUD 与模板种子 |
+| `StoriesStore` | `<data_dir>/stories.json` | `Story[]` | `[]` | 故事 CRUD 与模板种子 |
+| `TalentsStore` | `<data_dir>/talents.json` | `TalentClip[]` | `[]` | 才艺 CRUD |
+
+所有集合由唯一的 `AppRuntime` 持有，读写必须串行化，并沿用 `JsonCollectionStore` 的临时文件加原子替换规则。`AvatarStore` 保存完整形象配置，不在启动时退回 `vrm`；`TalentsStore` 保持列表写入顺序，不把冷却或当前活动片段写回 JSON。冷却与当前活动片段属于运行时状态。
 
 ### 4.3 端点定义
 
@@ -1784,6 +1866,8 @@ OpenAI-compatible 行为（V8.0 / V9.0）：
         "coupon_text": "满 59 减 10",
         "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
         "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+        "showcase_video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/showcase.mp4",
+        "usage_video_url": "",
         "is_active": true,
         "slot_index": 0,
         "stock": 320
@@ -1807,12 +1891,14 @@ OpenAI-compatible 行为（V8.0 / V9.0）：
   "coupon_text": "满 59 减 10",
   "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
   "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+  "showcase_video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/showcase.mp4",
+  "usage_video_url": "",
   "is_active": true,
   "stock": 320
 }
 ```
 
-`is_active` 可省略，默认 `true`。`slot_index` 可省略，服务端取当前最大值加一；无商品时为 `0`；超过 `99` 时返回 `400 INVALID_ARGUMENT`。`stock` 可省略或为 `null`，表示暂未提供库存信息；`0` 表示无库存。
+`is_active` 可省略，默认 `true`。`slot_index` 可省略，服务端取当前最大值加一；无商品时为 `0`；超过 `99` 时返回 `400 INVALID_ARGUMENT`。`stock` 可省略或为 `null`，表示暂未提供库存信息；`0` 表示无库存。`showcase_video_url` 与 `usage_video_url` 均可省略，默认空字符串。
 
 响应 `201`：
 
@@ -1828,6 +1914,8 @@ OpenAI-compatible 行为（V8.0 / V9.0）：
       "coupon_text": "满 59 减 10",
       "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
       "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+      "showcase_video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/showcase.mp4",
+      "usage_video_url": "",
       "is_active": true,
       "slot_index": 0,
       "stock": 320
@@ -1838,7 +1926,7 @@ OpenAI-compatible 行为（V8.0 / V9.0）：
 
 ##### `PUT /api/products/{product_id}`
 
-请求为完整 `Product`（不含 `id`）。路径中的 `product_id` 为准。`stock` 可省略；省略时保留该商品既有库存值。
+请求为完整 `Product`（不含 `id`）。路径中的 `product_id` 为准。`stock` 可省略；省略时保留该商品既有库存值。`showcase_video_url` 与 `usage_video_url` 省略或传 `null` 时保留既有值，显式传空字符串时清除对应视频。
 
 响应 `200`：`{"ok": true, "data": {"product": <Product>}}`。
 
@@ -2992,6 +3080,153 @@ Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
 
 导出文件不包含凭据、本机用户路径或运行时会话状态；端点不要求 OBS Studio 已安装，不修改 OBS 配置或会话状态。错误响应恢复统一信封：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
 
+### 4.6 V12.0 才艺库与实演端点
+
+本节端点均返回统一响应信封。所有 `TalentClip` 写操作经 `TalentsStore` 原子持久化；`preview-clip` 与运行时表演状态不写入 `talents.json`。
+
+#### 4.6.1 `GET /api/talents`
+
+请求：无。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "talents": [
+      {
+        "id": "tal_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+        "name": "元气开场舞",
+        "category": "dance",
+        "video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/dance.mp4",
+        "bgm_url": "",
+        "duration_sec": 18.5,
+        "trigger_keywords": ["跳舞", "来支舞"],
+        "trigger_on_gift": false,
+        "min_gift_value": 0,
+        "enabled": true,
+        "created_at_ms": 1765900000000,
+        "updated_at_ms": 1765900000000
+      }
+    ]
+  }
+}
+```
+
+列表保持 `talents.json` 的写入顺序，不按时间或优先级重排。未保存任何才艺时返回 `talents: []`。
+
+#### 4.6.2 `POST /api/talents`
+
+请求体为 `TalentCreateRequest`，字段与 4.2.8 相同但不含 `id`、`created_at_ms` 与 `updated_at_ms`。`name`、`category`、`video_url` 必填；其余字段可省略并使用 4.2.8 的默认值。
+
+响应 `201`：`{"ok": true, "data": {"talent": <TalentClip>}}`。服务端生成 `tal_` + ULID 与两个时间戳，保存后返回完整对象。
+
+#### 4.6.3 `PUT /api/talents/{talent_id}`
+
+请求体为 `TalentUpdateRequest`，与 `TalentCreateRequest` 字段相同但全部可省略。服务端只合并请求中实际提供的字段，省略字段保持原值；`duration_sec=null` 清除显式时长，`bgm_url=""` 清除独立 BGM。路径中的 `talent_id` 为准，不能出现在请求体中。
+
+响应 `200`：`{"ok": true, "data": {"talent": <TalentClip>}}`。更新只影响后续表演；已经开始的片段继续使用启动时的快照，直到自然结束、被停止或被新片段替换。
+
+错误：`400 INVALID_ARGUMENT`、`404 NOT_FOUND`。
+
+#### 4.6.4 `DELETE /api/talents/{talent_id}`
+
+端点从 `TalentsStore` 删除对应对象并返回删除 ID。已广播的活动片段是运行时快照，不因库记录删除而自动变化；需要停止时调用 `POST /api/talents/stop`、切换片段或结束会话。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "deleted_id": "tal_01J8Z3K4M5N6P7Q8R9S0T1U2V3"
+  }
+}
+```
+
+错误：`404 NOT_FOUND`。
+
+#### 4.6.5 `POST /api/talents/{talent_id}/perform`
+
+请求：无。表演参数完全取自已保存的 `TalentClip`。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "clip": {
+      "clip_id": "tal_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "active": true,
+      "title": "元气开场舞",
+      "category": "dance",
+      "video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/dance.mp4",
+      "bgm_url": "",
+      "loop": false,
+      "duration_sec": 18.5
+    }
+  }
+}
+```
+
+`clip_id` 等于 Talent ID；`loop` 仅在 `category` 为 `"idle"` 或 `"talk"` 时为 `true`，其他类别为 `false`。手动 `perform` 直接广播新的活动片段并替换当前片段。
+
+错误：`404 NOT_FOUND`。
+
+#### 4.6.6 `POST /api/talents/preview-clip`
+
+请求体：
+
+```json
+{
+  "title": "预览：元气开场舞",
+  "category": "dance",
+  "video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/dance.mp4",
+  "bgm_url": "http://127.0.0.1:8765/media/bgm/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/dance.mp3",
+  "loop": false,
+  "duration_sec": null
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `video_url` | string | 实际请求必填；只允许本地 `/media`、`/demo` URL 或 `https://` URL |
+| `bgm_url` | string | 可省略，默认 `""`；非空时使用与视频一致的 URL 规则 |
+| `title` | string | 可省略，默认 `""`；为空时服务端使用 `"舞台片段预览"`；最长 80 字符 |
+| `category` | `TalentCategory` | 可省略，默认 `"showcase"` |
+| `loop` | boolean | 可省略，默认 `false` |
+| `duration_sec` | number \| null | 可省略，默认 `null`；非空时为 `1` 到 `180` 秒 |
+
+响应 `200`：`{"ok": true, "data": {"clip": <StageClipPayload>}}`，其中 `active=true`、`clip_id=null`。该端点用于舞台预演，不创建或修改 Talent、不占用 Talent 冷却、不写入 `talents.json`；它替换当前活动片段。
+
+#### 4.6.7 `POST /api/talents/stop`
+
+请求：无。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "clip": {
+      "clip_id": null,
+      "active": false,
+      "title": "",
+      "category": null,
+      "video_url": null,
+      "bgm_url": "",
+      "loop": false,
+      "duration_sec": null
+    }
+  }
+}
+```
+
+服务端广播该 `stage_clip.active=false`，舞台停止视频与 BGM、执行 `250ms` 交叉淡出并恢复形象画面。重复调用返回相同结果，端点幂等。
+
 ---
 
 ## 5. WebSocket 精确协议
@@ -3074,6 +3309,8 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
       "coupon_text": "满 59 减 10",
       "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
       "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+      "showcase_video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/showcase.mp4",
+      "usage_video_url": "",
       "is_active": true,
       "slot_index": 0
     },
@@ -3361,6 +3598,8 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
         "coupon_text": "满 59 减 10",
         "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
         "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+        "showcase_video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/showcase.mp4",
+        "usage_video_url": "",
         "is_active": true,
         "slot_index": 0
       }
@@ -3483,7 +3722,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 
 #### 5.3.11 `pong`
 
-`pong` 是协议控制消息，不属于上述十类状态消息。
+`pong` 是协议控制消息，不属于舞台状态消息。
 
 ```json
 {
@@ -3497,6 +3736,47 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 ```
 
 `server_ts` 与顶层 `ts` 相同。
+
+#### 5.3.12 `stage_clip`
+
+`stage_clip` 驱动 `RealtimeVideoCanvas` 在全屏才艺片段、商品展示/使用片段与当前形象之间无缝切换。活动片段示例：
+
+```json
+{
+  "type": "stage_clip",
+  "ts": 1765900000000,
+  "payload": {
+    "clip_id": "tal_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "active": true,
+    "title": "元气开场舞",
+    "category": "dance",
+    "video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/dance.mp4",
+    "bgm_url": "http://127.0.0.1:8765/media/bgm/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/dance.mp3",
+    "loop": false,
+    "duration_sec": 18.5
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `clip_id` | string \| null | 可省略，默认 `null`；Talent 表演使用 `tal_` ID，商品片段使用 `product:<product_id>:<showcase\|usage>`，预演与停止消息为 `null` |
+| `active` | boolean | `true` 开始或替换片段；`false` 立即淡出并恢复当前形象 |
+| `title` | string | 默认 `""`；Talent 表演取 `TalentClip.name`，商品片段使用“展示商品 · 名称”或“实测使用 · 名称” |
+| `category` | `TalentCategory \| null` | 默认 `null`；活动片段使用 4.2.8 的 6 个类别值 |
+| `video_url` | string \| null | 默认 `null`；活动时必须是有效的本地 `/media`、`/demo` URL 或 `https://` URL |
+| `bgm_url` | string | 默认 `""`；非空时必须是有效的本地 `/media`、`/demo` URL 或 `https://` URL |
+| `loop` | boolean | 默认 `false`；决定视频是否循环 |
+| `duration_sec` | number \| null | 默认 `null`；非空时由舞台按显式秒数结束片段，`null` 时使用媒体自然结束或 `loop` 状态 |
+
+舞台行为固定如下：
+
+1. `active=true` 时，`RealtimeVideoCanvas` 使用双媒体层以 `250ms` 交叉淡入新片段；直接替换另一个活动片段时不得经过黑帧或先露出背景。
+2. `active=false` 时，舞台停止视频与独立 BGM、淡出并恢复当前形象。停止消息是全局清除指令，不按 `clip_id` 匹配。
+3. 片段视频固定静音，避免与舞台口播或独立 BGM 重音；`bgm_url` 非空时由独立音频播放器按当前片段启停并循环，空字符串时不播放片段 BGM。两者的活动状态统一由 `stage_clip` 驱动。
+4. 片段层位于形象渲染层之上、字幕/商品卡/AI 合规角标等舞台 UI 之下；跨片段与恢复形象时不得遮挡或移动浮层。
+5. `loop=false` 的片段在媒体 `ended` 后自动淡出；`duration_sec` 非空时还按显式时长计时结束。`loop=true` 持续到新的活动片段或 `active=false` 到达。
+6. `stage_clip` 广播给所有已连接客户端；只有舞台执行视频与 BGM，控制台只用于状态展示。
 
 ### 5.4 Client -> Server 消息
 
@@ -3625,7 +3905,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 - `ctrl_event` 必须先于同一 utterance 的 `subtitle_delta` 与 `audio_chunk`。
 - `interrupt` 必须先于新 utterance 的任何消息。
 - `audio_chunk` 与 `real_frame` 只发送给 `stage` 角色。
-- `state_snapshot`、`ctrl_event`、`subtitle_delta`、`interrupt`、`danmaku_event`、`product_update`、`story_vote_update`、`hardware_telemetry` 发送给所有角色。
+- `state_snapshot`、`ctrl_event`、`subtitle_delta`、`interrupt`、`danmaku_event`、`product_update`、`story_vote_update`、`hardware_telemetry` 与 `stage_clip` 发送给所有角色。
 - `pong` 只发送给发起 `ping` 的连接。
 - 每个连接的服务端发送队列上限 `8MB`。超限时先丢弃该连接的 `real_frame`，再丢弃 `hardware_telemetry`；仍然超限时以 `1013 try_again_later` 关闭。
 - 音频块不得静默丢弃。客户端消费过慢导致持续积压时，关闭连接并由客户端重连获取新快照。
@@ -3676,6 +3956,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 │   │   ├── mode.py
 │   │   ├── avatar.py
 │   │   ├── products.py
+│   │   ├── talents.py
 │   │   ├── story.py
 │   │   ├── danmaku.py
 │   │   ├── operator.py
@@ -3828,9 +4109,9 @@ stage-web/dist/demo/
 | 路径 | 唯一职责 |
 | :--- | :--- |
 | `backend/main.py` | FastAPI 应用工厂、生命周期、静态目录挂载、异常处理器；不写业务逻辑 |
-| `backend/runtime.py` | 唯一的 `AppRuntime`：组装配置、存储、导演、服务与状态机；不得保留 `DirectorManager` 或第二套运行时 |
+| `backend/runtime.py` | 唯一的 `AppRuntime`：组装配置、存储、导演、服务与状态机；负责才艺/商品片段调度、活动片段状态与 `stage_clip` 广播；不得保留 `DirectorManager` 或第二套运行时 |
 | `backend/schemas.py` | 所有 Pydantic 模型、枚举、请求/响应信封；字段以本文件为 Python 侧唯一来源 |
-| `backend/config_store.py` | 配置读取、原子写入、脱敏、默认值合并 |
+| `backend/config_store.py` | 配置与本地集合读取、原子写入、脱敏、默认值合并；承载 `AvatarStore`、`TalentsStore` 及既有集合 Store |
 | `backend/services/hardware_detector.py` | 2.1 至 2.3 的硬件、加速器、权重探测 |
 | `backend/services/real_avatar_engine.py` | 神经驱动生命周期、帧生成、驱动回退 |
 | `backend/services/volcengine_tts.py` | 火山豆包 TTS WebSocket V3 双向流、PCM、时间戳、情绪映射 |
@@ -3843,13 +4124,14 @@ stage-web/dist/demo/
 | `backend/services/asset_store.py` | 上传校验、落盘、Live2D ZIP 解压、资产索引 |
 | `backend/services/viewer_memory.py` | 有界、本地优先的观看者画像记忆、标签推断、持久化与删除 |
 | `backend/directors/base.py` | 场景导演接口：`on_user_text`、`on_danmaku`、`on_screen_frame`、`on_story_vote`、`reset`；不承载应用运行时 |
-| `backend/directors/ecommerce.py` | 商品 RAG、SKU 游标、断点续讲、价格防幻觉 |
+| `backend/directors/ecommerce.py` | 商品 RAG、SKU 游标、断点续讲、价格防幻觉、展示/使用实演节拍与弹幕意图触发 |
 | `backend/directors/gaming.py` | 抽帧触发、突变检测、看屏吐槽、低显存模式 |
 | `backend/directors/story.py` | 章节/节拍、BGM 闪避、投票分支 |
 | `backend/directors/voice_chat.py` | 连麦 VAD、打断、运营接管协同；仅在当前多模态 LLM 支持音频输入时启用 `viewer_mic`，否则保留 `operator_mic` 接管，不引入第三家 ASR API |
 | `backend/protocol/ctrl_parser.py` | 3.4 的 `<ctrl>` 解析状态机 |
 | `backend/protocol/sentence_splitter.py` | 3.5 的首句切分 |
 | `backend/protocol/messages.py` | WebSocket 消息构造与校验，字段名与 5.3/5.4 完全一致 |
+| `backend/routers/talents.py` | 4.6 的才艺 CRUD、预演、手动表演与停止端点；不复制调度逻辑 |
 | `backend/routers/compliance.py` | 合规审计与延迟指标只读接口 |
 | `backend/routers/templates.py` | 商品与故事模板的幂等种子接口 |
 | `backend/routers/viewers.py` | 观看者列表、查询与删除接口 |
@@ -3858,7 +4140,7 @@ stage-web/dist/demo/
 | `stage-web/src/hooks/useStageSocket.ts` | 单连接、重连退避、消息分发、ping/pong |
 | `stage-web/src/hooks/useAudioQueue.ts` | WebAudio 队列、24kHz PCM 解码、打断清空 |
 | `stage-web/src/stage/AvatarCanvas.tsx` | 按 `avatar_type`/`real_driver` 选择渲染器 |
-| `stage-web/src/stage/RealtimeVideoCanvas.ts` | 零权重视频状态机与单图 2.5D 网格 |
+| `stage-web/src/stage/RealtimeVideoCanvas.ts` | 零权重视频状态机、单图 2.5D 网格、`stage_clip` 双媒体层交叉淡入与 BGM 同步 |
 | `stage-web/src/console/ConsoleApp.tsx` | 控制台布局与面板组合 |
 | `desktop/electron/main.ts` | 单实例、窗口、菜单、权限、应用生命周期 |
 | `desktop/electron/sidecar.ts` | 启动、健康轮询、优雅关闭、日志重定向 |
@@ -4181,3 +4463,45 @@ V9.0 在 Contract `v1.0.0` 内重构控制台设置中心与形象面板，不�
 
 - 以真实棚拍风格人像替代方块占位形象，内置 `stage-web/public/demo/portrait.webp`、`real-ecommerce.webp`、`real-male.webp`、`real-story.webp` 4 套真人预置，以及 `anime-2d.webp` 二次元 2D 插画与 `seed-san.vrm` 内置 3D VRM 模型，全部开箱即用且无需下载权重。
 - 上述资产统一通过 `/demo/*` 提供，并设置 `Cache-Control: no-cache`，确保升级后及时取得新版本；同步完成全控制台对称布局打磨与 Live2D 眨眼网格纵向衰减修复。
+
+## 14. V12.0 全自动真人演艺（跳舞/才艺）与商品展示/使用实演导演
+
+V12.0 在 Contract `v1.0.0` 内新增才艺库、全自动商品实演导演与 `stage_clip` 舞台片段协议。唯一调度入口仍为 `AppRuntime`，唯一舞台片段出口仍为 `/ws/stage`，不引入第二套媒体播放器、旁路 WebSocket 或并行运行时。
+
+### 14.1 商品展示与使用实演导演
+
+- `Product`、`ProductCreateRequest` 与 `ProductUpdateRequest` 增加可选 `showcase_video_url` 与 `usage_video_url`。字段省略时按 4.2.3 与 4.3.8 的创建、更新语义处理；空字符串表示该桥段未配置，导演直接跳过，不生成占位片段、不阻断当前讲解。
+- `ECOMMERCE` 导演按商品讲解阶段触发实演：`痛点开场`、`性价比对比`、`限时促单` 可播放 `showcase_video_url`，`核心体验` 可播放 `usage_video_url`；观众在弹幕中要求“展示、看看、细节、材质、颜色”等时也可触发展示片段，要求“怎么用、试用、演示、实测、上身”等时触发使用片段。
+- 当前商品存在对应 URL 时，导演通过统一 `stage_clip` 广播 `category="showcase"` 或 `"usage"`；没有对应 URL 时不广播片段，继续原有讲解或才艺调度。商品片段固定使用 `clip_id="product:<product_id>:<kind>"`、`bgm_url=""`、`loop=true`、`duration_sec=null`，标题分别为“展示商品 · 商品名”和“实测使用 · 商品名”。
+- `RealtimeVideoCanvas` 以 `250ms` 交叉淡入商品片段，视频层静音并位于字幕、商品卡与合规角标之下。片段保持循环，直到下一条 `stage_clip.active=true` 替换、`POST /api/talents/stop` 清除、会话停止或模式切换；停止时同步停止独立 BGM 并恢复当前形象。
+- 商品更新不追改已经广播的活动片段，后续讲解使用新 URL；删除商品记录也不会隐式改写已发送的片段。加载失败或格式不受支持只显示舞台媒体错误并保留当前形象，不阻断商品讲解与 `product_update` 广播。
+
+### 14.2 弹幕与礼物触发的跳舞/才艺表演
+
+- 自动触发仅在会话状态为 `RUNNING` 时生效，且只读取未被丢弃的 `danmaku_event`。`gift` 与 `superchat` 先检查 `trigger_on_gift` 和单次 `gift_value >= min_gift_value`；不累计跨事件礼物。未命中礼物规则时，再以去除首尾空白并转为小写后的 `text` 包含匹配任一 `trigger_keywords`。
+- 只有 `enabled=true` 且类别属于 `dance`、`gesture`、`showcase`、`usage` 的 Talent 参与自动匹配；`idle` 与 `talk` 仅由导演或人工选择。手动 `perform` 与 `preview-clip` 不受自动匹配类别、启用状态或冷却限制。
+- 调度优先级固定为：人工 `perform`/`preview-clip` > 礼物/醒目留言阈值 > 关键词。自动调度对同一 Talent 采用 `30s` 冷却，冷却从自动片段成功广播时开始；人工操作不占用自动冷却。多个候选同级时按 `talents.json` 列表顺序选择第一个，不随机挑选。
+- 同一事件同时满足礼物与关键词规则时只执行一次，礼物候选优先。无活动片段时开始最高优先级候选；已有自动片段时，同级或更低优先级事件不打断，人工操作始终替换当前片段。冷却与优先级是 `AppRuntime` 的运行状态，不写回 `talents.json`。
+- 自动表演只通过 `stage_clip` 生效，不绕过统一协议直接操作 `<video>` 或音频节点。停止、替换、会话停止与模式切换均发送新的 `stage_clip.active=true` 或 `active=false`，由同一舞台生命周期停止旧视频与 BGM。
+- `bgm_url` 非空时，独立 BGM 播放器随活动片段启停并循环，片段视频保持静音；`bgm_url=""` 时不播放片段 BGM。`loop` 由发送的片段决定：手动 Talent 表演在 `idle`/`talk` 类别下为 `true`，其他类别默认 `false`，预演与商品片段按请求或调度器给定值执行。
+
+### 14.3 持久化默认真人形象
+
+- `AvatarStore` 使用 `<data_dir>/avatar.json` 保存单个完整 `AvatarState`。首次启动或文件不存在时固定返回 4.2.2 的 `real_human` 默认值，`real_driver="realtime-video-canvas"`，`model_url="http://127.0.0.1:8765/demo/real-ecommerce.webp"`，不得再默认退回 `vrm`。
+- `PUT /api/avatar` 先完成驱动可用性、媒体关系与渲染能力校验，再应用运行时并原子写入 `avatar.json`；写入失败必须返回错误且不能把未持久化的状态报告为成功。下次启动读取该文件恢复上次有效选择。
+- `avatar.json` 损坏时明确报错并保留原文件，不静默覆盖。`AvatarStore` 只保存用户选择的形象，不保存会话状态、视频片段或临时表演进度。
+
+### 14.4 竖屏舞台无重叠浮层布局
+
+竖屏舞台使用 `1080×1920` 逻辑坐标，左右安全边距固定 `54px`。形象与 `stage_clip` 位于基础视觉层；商品卡、字幕、弹幕、优惠券与顶部状态使用独立占位带，相邻浮层带之间至少保留 `16px` 间隔。实际视口缩放必须整体等比缩放这些坐标。
+
+| 占位带 | 纵坐标 | 最大范围与规则 |
+| :--- | :--- | :--- |
+| 顶部状态带 | `0–230` | 品牌、直播状态、AI 合规角标与实演标题胶囊；不得进入商品卡或字幕带 |
+| 基础视觉带 | `165–1245` | `RealtimeVideoCanvas` 的形象或片段层；`object-fit: cover`，浮层可以叠加但不得改变其基准位置 |
+| 弹幕/优惠券带 | `1199–1295` | 与商品卡至少间隔 `19px`；两者同时出现时按 `24px` 间距分成左右两列，每列最大宽度 `474px` |
+| 商品卡带 | `1314–1490` | 左右边距 `54px`，高度固定上限 `176px`；标题最多两行，超出省略 |
+| 字幕带 | `1534–1824` | 居中最大宽度 `972px`，最大高度 `290px`；与商品卡至少间隔 `44px`，内容只在本带内换行或裁切 |
+| 底部状态带 | `1824–1888` | 仅预览状态、音频启用与提示信息；不得与字幕重叠 |
+
+投票与告警使用顶部临时浮层区，不得到达商品卡带。商品卡、字幕、弹幕、优惠券、投票与告警必须使用互不重叠的占位规则；不得通过负边距、动态高度或绝对定位把字幕压到商品卡上。`stage_clip` 位于形象层之上、所有文字与卡片浮层之下，因此视频切换、循环与恢复形象时，字幕、商品卡与合规角标保持原位且始终可读。
