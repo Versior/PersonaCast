@@ -30,6 +30,15 @@ class StrictSchema(BaseModel):
 
 
 Mode = Literal["ECOMMERCE", "GAMING", "STORY", "VOICE_CHAT"]
+BroadcastAppId = Literal[
+    "douyin_companion",
+    "obs_studio",
+    "kuaishou_companion",
+    "wechat_channels",
+    "taobao_live",
+    "bilibili_livehime",
+]
+StageLayout = Literal["landscape", "portrait"]
 Emotion = Literal[
     "neutral",
     "happy",
@@ -923,6 +932,55 @@ class HardwareRefreshQuery(StrictSchema):
 
 class HardwareData(StrictSchema):
     hardware: HardwareProfile
+
+
+class BroadcastAppInfo(StrictSchema):
+    id: BroadcastAppId
+    name: str
+    platform: DanmakuPlatform
+    installed: bool
+    executable_path: str | None = None
+    recommended_mode: Mode
+    recommended_layout: StageLayout
+    width: int
+    height: int
+    stage_url: str
+    download_url: str
+    capture_tip: str
+    supports_obs_scene_export: bool = False
+
+
+class BroadcastAppsData(StrictSchema):
+    apps: list[BroadcastAppInfo]
+    virtual_audio_detected: bool
+    virtual_audio_device: str | None = None
+    recommended_audio_tip: str
+
+
+BroadcastAppsResponse: TypeAlias = ApiResponse[BroadcastAppsData]
+
+
+class BroadcastPrepareRequest(StrictSchema):
+    app_id: BroadcastAppId
+    layout: StageLayout | None = None
+    mode: Mode | None = None
+    start_session: bool = True
+    launch_app: bool = True
+
+
+class BroadcastPrepareData(StrictSchema):
+    app: BroadcastAppInfo
+    layout: StageLayout
+    stage_url: str
+    session_started: bool
+    session_active: bool
+    app_launched: bool
+    launch_note: str
+    audio_tip: str
+    first_time_steps: list[str]
+
+
+BroadcastPrepareResponse: TypeAlias = ApiResponse[BroadcastPrepareData]
 
 
 class ConfigData(StrictSchema):

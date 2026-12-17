@@ -1,8 +1,8 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V9.0 Delivery Baseline**
+**Single Source of Truth · Contract v1.0.0 · V11.0 Delivery Baseline**
 
-> 冻结日期：2026-12-16
+> 冻结日期：2026-12-17
 >
 > 适用范围：`backend/`、`stage-web/`、`desktop/`、`deploy/` 的全部实现与 CI。
 >
@@ -286,7 +286,7 @@ Sidecar 自身每 `5000ms` 检查 `PERSONACAST_PARENT_PID`。父进程不存在�
 - 单文件上限 `10MB`，保留 `3` 个滚动文件。
 - 日志中的 `api_key`、`access_token`、`cookie` 必须脱敏为 `****` 加末四位。
 - Electron 使用 `app.requestSingleInstanceLock()`。第二次启动只聚焦已有窗口，不启动第二个 Sidecar。
-- 主进程只创建主控制台窗口、16:9 舞台预览窗口与透明桌面挂件窗口。透明桌面挂件由 `openDesktopPetWindow()` 创建，仅在 Sidecar `ready` 后可用；尺寸约 `420×640`，按 `screen.getPrimaryDisplay().workArea` 右下角定位并保留 `24px` 边距，启用 `transparent: true`、`frame: false`、`hasShadow: false`、`alwaysOnTop: true`、`resizable: true`，加载 `http://127.0.0.1:8765/stage?transparent=1`。
+- 主进程只创建主控制台窗口、专用 `PersonaCast 直播舞台` 窗口与透明桌面挂件窗口。直播舞台由 `openStageWindow(options?)` 创建或聚焦，按 `layout` 保持 `landscape` 16:9 或 `portrait` 9:16 画幅，加载带匹配 `layout` 与可选 `ai_badge` 查询参数的 `/stage`，且仅在 Sidecar `ready` 后可用。透明桌面挂件由 `openDesktopPetWindow()` 创建，仅在 Sidecar `ready` 后可用；尺寸约 `420×640`，按 `screen.getPrimaryDisplay().workArea` 右下角定位并保留 `24px` 边距，启用 `transparent: true`、`frame: false`、`hasShadow: false`、`alwaysOnTop: true`、`resizable: true`，加载 `http://127.0.0.1:8765/stage?transparent=1`。
 - 桌面挂件窗口使用与主窗口、舞台预览相同的严格 `webPreferences` 与导航守卫；窗口关闭时清空 `desktopPetWindow`，`before-quit` 在停止 Sidecar 前先关闭该窗口。
 - `CmdOrCtrl+Shift+T` 打开透明桌面挂件舞台；`CmdOrCtrl+Shift+A` 切换已存在舞台预览的置顶状态，没有舞台预览时返回 `false`，不新开窗口。
 - 所有外部链接通过 `shell.openExternal` 打开；renderer 不得创建任意 `BrowserWindow`，受控窗口只能由主进程固定入口创建。
@@ -341,7 +341,7 @@ interface PersonaCastBridge {
   quit(): void;
   getLoadingState(): Promise<SidecarStatus>;
   onLoadingStatus(listener: (status: SidecarStatus) => void): () => void;
-  openStageWindow(): Promise<void>;
+  openStageWindow(options?: { layout?: "landscape" | "portrait"; aiBadge?: boolean }): Promise<void>;
   openDesktopPetWindow(): Promise<void>;
   copyObsUrl(): Promise<string>;
   startScreenCapture(config: {
@@ -355,7 +355,7 @@ interface PersonaCastBridge {
 }
 ```
 
-`stage-web` 只能依赖 `window.personacast`，不得直接调用 Electron 模块。`openStageWindow` 打开 16:9 舞台预览；`openDesktopPetWindow` 打开透明桌面挂件舞台，两者均要求本地引擎 `ready`。`getScreenCaptureSources` 仅用于控制台选择显示器；实际抓帧由 `desktop/electron/screen-capture.ts` 在主进程完成。`openExternal` 只允许打开以 `http://127.0.0.1:8765/stage` 开头的舞台预览地址，其他 URL 一律拒绝。`onLoadingStatus` 返回取消订阅函数。
+`stage-web` 只能依赖 `window.personacast`，不得直接调用 Electron 模块。`openStageWindow(options?)` 创建或聚焦专用 `PersonaCast 直播舞台` 窗口：`layout` 省略时默认 `landscape`，窗口内容区保持对应 `16:9` 或 `9:16` 比例；加载 `http://127.0.0.1:8765/stage?layout=landscape` 或 `http://127.0.0.1:8765/stage?layout=portrait`，仅在显式提供 `aiBadge` 时追加 `ai_badge=1` 或 `ai_badge=0`，省略时沿用舞台默认角标策略。`openStageWindow` 与 `openDesktopPetWindow` 均要求本地引擎 `ready`。`getScreenCaptureSources` 仅用于控制台选择显示器；实际抓帧由 `desktop/electron/screen-capture.ts` 在主进程完成。`openExternal` 只允许打开以 `http://127.0.0.1:8765/stage` 开头的舞台预览地址，其他 URL 一律拒绝。`onLoadingStatus` 返回取消订阅函数。
 
 ### 1.7 会话状态机与并发约束
 
@@ -2779,6 +2779,219 @@ V9.0 草稿测试规则：
 
 记录不存在时仍返回 `200`，`deleted=false`，保证幂等。错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
 
+### 4.5 V11.0 一键选软件开播中心端点
+
+V11.0 通过以下 3 个规范端点完成本地直播软件检测、开播准备与 OBS 场景导出。`app_id` 只允许 `douyin_companion`、`obs_studio`、`kuaishou_companion`、`wechat_channels`、`taobao_live`、`bilibili_livehime` 六个固定值，不提供别名。除 4.5.3 的文件下载外，响应均使用统一信封；请求体未知字段与非法枚举返回 `400 INVALID_ARGUMENT`。
+
+#### 4.5.1 `GET /api/system/broadcast-apps`
+
+请求：无查询参数、无请求体；传入未知查询参数时返回 `400 INVALID_ARGUMENT`。
+
+端点即时扫描本机安装的 6 个允许列表直播软件与系统音频设备。macOS 以设备名包含 `BlackHole` 识别虚拟音频设备，Windows 以设备名包含 `VB-Cable` 识别；扫描只读取本机应用与设备元数据，不访问网络。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "apps": [
+      {
+        "app_id": "douyin_companion",
+        "name": "抖音直播伴侣",
+        "installed": false,
+        "recommended_layout": "portrait",
+        "recommended_mode": "ECOMMERCE",
+        "capture_method": "window_capture",
+        "executable_path": null
+      },
+      {
+        "app_id": "obs_studio",
+        "name": "OBS Studio",
+        "installed": true,
+        "recommended_layout": "landscape",
+        "recommended_mode": "GAMING",
+        "capture_method": "browser_source",
+        "executable_path": "/Applications/OBS.app/Contents/MacOS/OBS"
+      },
+      {
+        "app_id": "kuaishou_companion",
+        "name": "快手直播伴侣",
+        "installed": false,
+        "recommended_layout": "portrait",
+        "recommended_mode": "ECOMMERCE",
+        "capture_method": "window_capture",
+        "executable_path": null
+      },
+      {
+        "app_id": "wechat_channels",
+        "name": "微信视频号助手",
+        "installed": false,
+        "recommended_layout": "portrait",
+        "recommended_mode": "ECOMMERCE",
+        "capture_method": "window_capture",
+        "executable_path": null
+      },
+      {
+        "app_id": "taobao_live",
+        "name": "淘宝直播",
+        "installed": false,
+        "recommended_layout": "portrait",
+        "recommended_mode": "ECOMMERCE",
+        "capture_method": "window_capture",
+        "executable_path": null
+      },
+      {
+        "app_id": "bilibili_livehime",
+        "name": "哔哩哔哩直播姬",
+        "installed": false,
+        "recommended_layout": "landscape",
+        "recommended_mode": "GAMING",
+        "capture_method": "window_capture",
+        "executable_path": null
+      }
+    ],
+    "virtual_audio_detected": true,
+    "virtual_audio_device": "BlackHole 2ch",
+    "recommended_audio_tip": "在所选直播软件中添加音频采集并选择 BlackHole 2ch；未检测到虚拟声卡时，请先安装 BlackHole。"
+  }
+}
+```
+
+| 字段 | 类型 | 约束与说明 |
+| :--- | :--- | :--- |
+| `apps` | `BroadcastAppInfo[]` | 固定返回 6 项，顺序与 4.5.1 的 `app_id` 顺序一致 |
+| `virtual_audio_detected` | boolean | 是否检测到当前系统的受支持虚拟音频设备 |
+| `virtual_audio_device` | string \| null | 检测到的设备显示名；未检测到时为 `null` |
+| `recommended_audio_tip` | string | 1 到 500 字符，始终非空；说明音频路由方式或缺失虚拟声卡的安装提示 |
+
+`BroadcastAppInfo`：
+
+| 字段 | 类型 | 约束与说明 |
+| :--- | :--- | :--- |
+| `app_id` | string | 六项封闭枚举之一 |
+| `name` | string | 固定显示名：`抖音直播伴侣`、`OBS Studio`、`快手直播伴侣`、`微信视频号助手`、`淘宝直播`、`哔哩哔哩直播姬` |
+| `installed` | boolean | 当前系统是否检测到该允许列表应用 |
+| `recommended_layout` | `"landscape" \| "portrait"` | 该应用的开播默认画幅 |
+| `recommended_mode` | `"ECOMMERCE" \| "GAMING" \| "STORY" \| "VOICE_CHAT"` | 该应用的开播默认导演模式 |
+| `capture_method` | `"browser_source" \| "window_capture"` | `browser_source` 仅用于 OBS Studio；其余应用使用专用 `PersonaCast 直播舞台` 窗口采集 |
+| `executable_path` | string \| null | 已安装时为规范化后的本机绝对可执行路径；未安装时为 `null`。该值仅供展示与受控启动内部校验，不接受客户端回传作为启动目标 |
+
+规范推荐值与采集方式：
+
+| `app_id` | `recommended_layout` | `recommended_mode` | `capture_method` |
+| :--- | :--- | :--- | :--- |
+| `douyin_companion` | `portrait` | `ECOMMERCE` | `window_capture` |
+| `obs_studio` | `landscape` | `GAMING` | `browser_source` |
+| `kuaishou_companion` | `portrait` | `ECOMMERCE` | `window_capture` |
+| `wechat_channels` | `portrait` | `ECOMMERCE` | `window_capture` |
+| `taobao_live` | `portrait` | `ECOMMERCE` | `window_capture` |
+| `bilibili_livehime` | `landscape` | `GAMING` | `window_capture` |
+
+未安装任何允许列表应用或虚拟音频设备属于正常扫描结果，仍返回 `200`。错误：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
+#### 4.5.2 `POST /api/system/broadcast-apps/prepare`
+
+请求：
+
+```json
+{
+  "app_id": "obs_studio",
+  "layout": "portrait",
+  "mode": "ECOMMERCE",
+  "start_session": true,
+  "launch_app": true
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `app_id` | string | 必填；仅允许 4.5.1 的 6 个规范值 |
+| `layout` | `"landscape" \| "portrait"` | 可省略；省略时使用该应用的 `recommended_layout` |
+| `mode` | `"ECOMMERCE" \| "GAMING" \| "STORY" \| "VOICE_CHAT"` | 可省略；省略时使用该应用的 `recommended_mode` |
+| `start_session` | boolean | 可省略，默认 `false` |
+| `launch_app` | boolean | 可省略，默认 `false` |
+
+字段不可为 `null`；未知字段、缺失必填字段、非法枚举或非布尔开关均返回 `400 INVALID_ARGUMENT`。
+
+准备行为：
+
+1. 重新执行本机扫描并解析请求。布局与模式以请求值为准，省略时采用 4.5.1 的规范推荐值；`app_id` 不在允许列表时不执行任何探测、配置或启动操作。
+2. 准备操作串行执行。先完成全部前置校验，再在同一个核心准备流程中应用 OBS 配置、切换导演模式并按需启动会话；任一核心步骤失败时恢复本次已写入的 OBS 配置与先前模式，不留下半套配置，也不改变既有会话状态。
+3. 当 OBS Studio 已安装且目标配置可用时，以同目录临时文件加原子替换更新 PersonaCast 专用 OBS profile 与 Scene Collection：`landscape` 使用 `1920×1080`、`http://127.0.0.1:8765/stage?transparent=1`；`portrait` 使用 `1080×1920`、`http://127.0.0.1:8765/stage?transparent=1&layout=portrait`。浏览器源固定 `60fps`，透明 CSS 为 `body { background: transparent !important; margin: 0; overflow: hidden; }`。OBS 未安装时不写入其目录，响应仍给出可直接使用的 `stage_url`。
+4. 设置解析后的导演模式。`start_session=false` 时仅应用模式；`start_session=true` 且会话为 `IDLE` 时启动会话，且仅在本次调用完成启动时令 `session_started=true`；会话已为 `RUNNING` 时热切换模式，不重复启动，返回 `session_started=false`、`session_active=true`。会话为 `STARTING` 时返回 `409 SESSION_ALREADY_ACTIVE`；会话为 `STOPPING` 时返回 `503 SERVICE_UNAVAILABLE`。
+5. 应用启动发生在核心准备成功之后，且只在 `launch_app=true` 时尝试。服务端只能启动本次扫描确认已安装、规范化路径仍位于允许列表安装位置、并与该 `app_id` 固定应用身份匹配的可执行文件；不得接受请求中的路径、命令、脚本或任意参数，不得经过 shell。进程已运行时只尝试聚焦，不重复启动。未安装、身份校验失败或系统启动失败均返回 `200`，以 `app_launched=false` 与非空 `launch_note` 明确报告，不回滚已经就绪的舞台、模式或会话。
+6. `stage_url` 是规范舞台地址。一次成功准备后，桌面端调用 `openStageWindow(options?)` 并将该地址复制到剪贴板；Sidecar 不直接创建 Electron 窗口或操作剪贴板。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "app": {
+      "app_id": "obs_studio",
+      "name": "OBS Studio",
+      "installed": true,
+      "recommended_layout": "landscape",
+      "recommended_mode": "GAMING",
+      "capture_method": "browser_source",
+      "executable_path": "/Applications/OBS.app/Contents/MacOS/OBS"
+    },
+    "layout": "portrait",
+    "stage_url": "http://127.0.0.1:8765/stage?transparent=1&layout=portrait",
+    "session_started": true,
+    "session_active": true,
+    "app_launched": true,
+    "launch_note": "已启动 OBS Studio，并加载 PersonaCast portrait 配置。",
+    "audio_tip": "在 OBS Studio 的音频采集设备中选择 BlackHole 2ch。",
+    "first_time_steps": [
+      "确认 OBS Studio 使用 PersonaCast portrait 配置。",
+      "确认浏览器源为 1080×1920、60fps 且背景透明。",
+      "将 OBS Studio 的音频输出路由到 BlackHole 2ch 后再开始平台推流。"
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 约束与说明 |
+| :--- | :--- | :--- |
+| `app` | `BroadcastAppInfo` | 本次准备所解析应用的最新扫描结果 |
+| `layout` | `"landscape" \| "portrait"` | 本次实际应用的画幅 |
+| `stage_url` | string | 与画幅匹配的规范 OBS 透明舞台地址 |
+| `session_started` | boolean | 仅当本次调用将会话从 `IDLE` 启动时为 `true` |
+| `session_active` | boolean | 响应发出时的会话活动状态 |
+| `app_launched` | boolean | 仅当本次调用新启动允许列表应用时为 `true`；未请求、已运行、未安装或启动失败均为 `false` |
+| `launch_note` | string | 1 到 500 字符，始终非空；说明启动、聚焦、未安装或失败结果 |
+| `audio_tip` | string | 1 到 500 字符，始终非空；基于本次虚拟音频检测结果给出路由或安装提示 |
+| `first_time_steps` | string[] | 1 到 8 项有序步骤，每项 1 到 240 字符；不含密钥或本机用户信息 |
+
+`start_session=true` 且启动所需配置不完整时返回 `409 CONFIG_INCOMPLETE`，不得留下部分 OBS 配置或模式变更。错误：`400 INVALID_ARGUMENT`、`409 CONFIG_INCOMPLETE`、`409 SESSION_ALREADY_ACTIVE`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
+#### 4.5.3 `GET /api/system/broadcast-apps/obs-scene`
+
+查询参数：
+
+| 参数 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `layout` | `"landscape" \| "portrait"` | 可省略，默认 `landscape`；其他值或重复参数返回 `400 INVALID_ARGUMENT` |
+
+成功响应直接返回可下载的 OBS Studio Scene Collection JSON 文件，不使用统一信封；这是文件下载端点的明确例外。响应头固定包含：
+
+```text
+Content-Type: application/json; charset=utf-8
+Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
+```
+
+`portrait` 时文件名为 `PersonaCast-portrait-obs-scene.json`。Scene Collection 名称与其中的浏览器源名称均为 `PersonaCast 直播舞台`，浏览器源预配置如下：
+
+| `layout` | 浏览器源 `url` | `width` | `height` | `fps` | 透明 CSS |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `landscape` | `http://127.0.0.1:8765/stage?transparent=1` | `1920` | `1080` | `60` | `body { background: transparent !important; margin: 0; overflow: hidden; }` |
+| `portrait` | `http://127.0.0.1:8765/stage?transparent=1&layout=portrait` | `1080` | `1920` | `60` | `body { background: transparent !important; margin: 0; overflow: hidden; }` |
+
+导出文件不包含凭据、本机用户路径或运行时会话状态；端点不要求 OBS Studio 已安装，不修改 OBS 配置或会话状态。错误响应恢复统一信封：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
 ---
 
 ## 5. WebSocket 精确协议
@@ -3954,3 +4167,17 @@ V9.0 在 Contract `v1.0.0` 内重构控制台设置中心与形象面板，不�
 - 形象面板重构为双栏 `Avatar Studio`：左栏为预置形象库、视觉控制、缩放/位置变换滑块与可折叠的高级多状态视频槽位；右栏为吸顶（sticky）的实时交互预览与情绪/动作测试器。
 - 内置 3 套开箱即用、无需手动上传即可测试的预置形象，分别覆盖 3D VRM、2D Live2D 与 Photorealistic 真人形象，沿用 2.4 至 2.7 的渲染驱动与零权重能力。
 - 情绪/动作测试器复用现有 `PUT /api/avatar` 与 WebSocket 舞台协议驱动预览，不新增第二套形象状态或旁路协议。
+
+## 13. V11.0 一键选软件开播中心与真实棚拍数字人资产
+
+### 13.1 一键选软件开播中心（V11.0）
+
+- `GET /api/system/broadcast-apps` 自动检测 6 个允许列表直播软件（抖音直播伴侣、OBS Studio、快手直播伴侣、微信视频号助手、淘宝直播、哔哩哔哩直播姬）以及 macOS `BlackHole` / Windows `VB-Cable` 虚拟音频设备，并返回布局、模式与采集方式推荐。
+- `POST /api/system/broadcast-apps/prepare` 以统一准备流程对 OBS Studio 原子应用横屏 `1920×1080` 或竖屏 `1080×1920` 的配置与透明设置，切换推荐或指定导演模式，按需启动会话，并在核心准备成功后仅启动允许列表内的已安装本机应用；不得通过 shell 或请求传入的路径执行任意程序。会话与模式变更统一经过 `AppRuntime`。
+- 桌面端通过 `PersonaCastBridge.openStageWindow(options?)` 创建或聚焦专用 `PersonaCast 直播舞台` 窗口，按 `landscape` 16:9 / `portrait` 9:16 调整画幅并传递匹配的 `layout` 与可选 `ai_badge`；准备完成后将规范舞台地址复制到剪贴板，供外部直播软件或浏览器源使用。
+- `GET /api/system/broadcast-apps/obs-scene` 一键导出可直接导入 OBS Studio 的 Scene Collection JSON，内含 `60fps`、透明 CSS 与匹配横竖屏地址的 `PersonaCast 直播舞台` 浏览器源。
+
+### 13.2 真实棚拍、二次元 2D 与 3D VRM 内置演示资产（V10.0）
+
+- 以真实棚拍风格人像替代方块占位形象，内置 `stage-web/public/demo/portrait.webp`、`real-ecommerce.webp`、`real-male.webp`、`real-story.webp` 4 套真人预置，以及 `anime-2d.webp` 二次元 2D 插画与 `seed-san.vrm` 内置 3D VRM 模型，全部开箱即用且无需下载权重。
+- 上述资产统一通过 `/demo/*` 提供，并设置 `Cache-Control: no-cache`，确保升级后及时取得新版本；同步完成全控制台对称布局打磨与 Live2D 眨眼网格纵向衰减修复。

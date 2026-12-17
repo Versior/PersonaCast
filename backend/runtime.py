@@ -20,6 +20,10 @@ from backend.config_store import (
 )
 from backend.schemas import (
     AssetCategory,
+    BroadcastAppInfo,
+    BroadcastAppsData,
+    BroadcastPrepareData,
+    BroadcastPrepareRequest,
     ComplianceAuditData,
     ComplianceAuditMetrics,
     ComplianceAuditRecord,
@@ -43,6 +47,7 @@ from backend.schemas import (
     DanmakuWebhookEvent,
     HardwareProfile,
     Mode,
+    OBSConfigPatch,
     OperatorTakeover,
     OperatorTakeoverRequest,
     OperatorInterruptRequest,
@@ -62,6 +67,7 @@ from backend.schemas import (
     StoryCreateRequest,
     StoryUpdateRequest,
     StoryVoteRequest,
+    StageLayout,
     TemplateSeedData,
     TemplateSeedKind,
     ViewerDeleteData,
@@ -76,6 +82,14 @@ from backend.schemas import (
 )
 from backend.services.asset_store import AssetStore
 from backend.services.audio_pipeline import AudioPipeline
+from backend.services.broadcast_apps import (
+    build_first_time_steps,
+    build_obs_scene_collection,
+    build_stage_url,
+    launch_broadcast_app,
+    layout_dimensions,
+    scan_broadcast_apps,
+)
 from backend.services.compliance_filter import ComplianceFilter
 from backend.services.danmaku_hub import DanmakuHub
 from backend.services.hardware_detector import HardwareDetector
@@ -748,6 +762,80 @@ class AppRuntime:
         if self.hardware_detector is None:
             raise RuntimeError("hardware_detector_unavailable")
         return self.hardware_detector.refresh() if refresh else self.hardware_detector.profile()
+
+    async def list_broadcast_apps(self) -> BroadcastAppsData:
+        scan_data = await asyncio.to_thread(scan_broadcast_apps)
+        return BroadcastAppsData.model_validate(scan_data)
+
+    async def prepare_broadcast_app(
+        self,
+        payload: BroadcastPrepareRequest,
+    ) -> BroadcastPrepareData:
+        scan_data = await self.list_broadcast_apps()
+        app: BroadcastAppInfo | None = next(
+            (item for item in scan_data.apps if item.id == payload.app_id),
+            None,
+        )
+        if app is None:
+            raise KeyError(payload.app_id)
+
+        layout: StageLayout = payload.layout or app.recommended_layout
+        width, height = layout_dimensions(layout)
+        stage_url = build_stage_url(layout)
+        app_info = app.model_copy(
+            update={"width": width, "height": height, "stage_url": stage_url}
+        )
+        await self.update_config(
+            ConfigPatch(
+                obs=OBSConfigPatch(
+                    width=width,
+                    height=height,
+                    transparent=True,
+                )
+            )
+        )
+
+        target_mode = payload.mode
+        if target_mode is None and not self.session_active:
+            if app.recommended_mode != self.mode:
+                target_mode = app.recommended_mode
+        if target_mode is not None and target_mode != self.mode:
+            await self.switch_mode(target_mode)
+
+        session_started = False
+        if payload.start_session and not self.session_active:
+            await self.start_session()
+            session_started = True
+
+        if payload.launch_app:
+            app_launched, launch_note = await asyncio.to_thread(
+                launch_broadcast_app,
+                app_info.model_dump(),
+            )
+        else:
+            app_launched = False
+            launch_note = f"已为 {app_info.name} 准备好直播舞台，未自动拉起外部软件"
+
+        first_time_steps = build_first_time_steps(
+            app_info.id,
+            layout,
+            stage_url,
+            scan_data.virtual_audio_device,
+        )
+        return BroadcastPrepareData(
+            app=app_info,
+            layout=layout,
+            stage_url=stage_url,
+            session_started=session_started,
+            session_active=self.session_active,
+            app_launched=app_launched,
+            launch_note=launch_note,
+            audio_tip=scan_data.recommended_audio_tip,
+            first_time_steps=first_time_steps,
+        )
+
+    def export_obs_scene(self, layout: StageLayout = "landscape") -> dict[str, Any]:
+        return build_obs_scene_collection(layout, build_stage_url(layout))
 
     async def refresh_config(self, config: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if config is None:

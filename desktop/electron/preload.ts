@@ -5,6 +5,13 @@ import type {
 } from "./screen-capture";
 import type { SidecarInfo, SidecarStatus } from "./sidecar";
 
+export type StageLayout = "landscape" | "portrait";
+
+export type StageWindowOptions = {
+  layout?: StageLayout;
+  aiBadge?: boolean;
+};
+
 export interface PersonaCastBridge {
   getSidecarInfo(): Promise<SidecarInfo>;
   openModelsFolder(): Promise<void>;
@@ -15,7 +22,7 @@ export interface PersonaCastBridge {
   quit(): void;
   getLoadingState(): Promise<SidecarStatus>;
   onLoadingStatus(listener: (status: SidecarStatus) => void): () => void;
-  openStageWindow(): Promise<void>;
+  openStageWindow(options?: StageWindowOptions): Promise<void>;
   openDesktopPetWindow(): Promise<void>;
   copyObsUrl(): Promise<string>;
   startScreenCapture(config: ScreenCaptureStartConfig): Promise<void>;
@@ -55,8 +62,8 @@ const bridge: PersonaCastBridge = {
       ipcRenderer.removeListener("personacast:loadingStatus", handler);
     };
   },
-  openStageWindow: async () => {
-    await ipcRenderer.invoke("personacast:openStageWindow");
+  openStageWindow: async (options?: StageWindowOptions) => {
+    await ipcRenderer.invoke("personacast:openStageWindow", options);
   },
   openDesktopPetWindow: async () => {
     await ipcRenderer.invoke("personacast:openDesktopPetWindow");

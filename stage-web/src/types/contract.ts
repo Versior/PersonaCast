@@ -7,6 +7,18 @@ export const MODES = [
 
 export type Mode = (typeof MODES)[number];
 
+export const BROADCAST_APP_IDS = [
+  "douyin_companion",
+  "obs_studio",
+  "kuaishou_companion",
+  "wechat_channels",
+  "taobao_live",
+  "bilibili_livehime",
+] as const;
+
+export type BroadcastAppId = (typeof BROADCAST_APP_IDS)[number];
+export type StageLayout = "landscape" | "portrait";
+
 export const EMOTIONS = [
   "neutral",
   "happy",
@@ -327,7 +339,7 @@ export const DANMAKU_PLATFORMS = [
 export type DanmakuPlatform = (typeof DANMAKU_PLATFORMS)[number];
 export type DanmakuEventType = "chat" | "gift" | "superchat" | "join" | "order" | "like";
 export type PlatformCategory = "ecommerce" | "live" | "debug";
-export type PlatformLayout = "portrait" | "landscape";
+export type PlatformLayout = StageLayout;
 export type PlatformComplianceLevel = "friendly" | "moderate" | "strict" | "restricted";
 export type DanmakuAdapterMode =
   | "native_ws"
@@ -352,6 +364,53 @@ export interface DanmakuEvent {
   drop_reason: DanmakuDropReason | null;
   created_at_ms: number;
 }
+
+export interface BroadcastAppInfo {
+  id: BroadcastAppId;
+  name: string;
+  platform: DanmakuPlatform;
+  installed: boolean;
+  executable_path: string | null;
+  recommended_mode: Mode;
+  recommended_layout: StageLayout;
+  width: number;
+  height: number;
+  stage_url: string;
+  download_url: string;
+  capture_tip: string;
+  supports_obs_scene_export: boolean;
+}
+
+export interface BroadcastAppsData {
+  apps: BroadcastAppInfo[];
+  virtual_audio_detected: boolean;
+  virtual_audio_device: string | null;
+  recommended_audio_tip: string;
+}
+
+export type BroadcastAppsResponse = ApiResponse<BroadcastAppsData>;
+
+export interface BroadcastPrepareRequest {
+  app_id: BroadcastAppId;
+  layout?: StageLayout | null;
+  mode?: Mode | null;
+  start_session?: boolean;
+  launch_app?: boolean;
+}
+
+export interface BroadcastPrepareData {
+  app: BroadcastAppInfo;
+  layout: StageLayout;
+  stage_url: string;
+  session_started: boolean;
+  session_active: boolean;
+  app_launched: boolean;
+  launch_note: string;
+  audio_tip: string;
+  first_time_steps: string[];
+}
+
+export type BroadcastPrepareResponse = ApiResponse<BroadcastPrepareData>;
 
 export interface StateSnapshot {
   session_active: boolean;
@@ -1126,7 +1185,10 @@ export interface PersonaCastBridge {
     jpeg_quality?: number;
   }): Promise<void>;
   stopScreenCapture?(): Promise<void>;
-  openStageWindow?(): Promise<void>;
+  openStageWindow?(options?: {
+    layout?: StageLayout;
+    aiBadge?: boolean;
+  }): Promise<void>;
   openDesktopPetWindow?(): Promise<void>;
   copyObsUrl?(): Promise<string>;
   quit(): void;

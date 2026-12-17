@@ -2,6 +2,9 @@ import type {
   ApiErrorCode,
   AssetUploadData,
   AssetUploadRequest,
+  BroadcastAppsData,
+  BroadcastPrepareData,
+  BroadcastPrepareRequest,
   ComplianceAuditData,
   ConfigModelsData,
   ConfigModelsRequest,
@@ -47,6 +50,7 @@ import type {
   SessionStartData,
   SessionStartRequest,
   SessionStopData,
+  StageLayout,
   StoriesData,
   StoryData,
   StoryInput,
@@ -153,6 +157,10 @@ async function request<T>(
 
 export interface PersonaCastApi {
   getHealth(): Promise<HealthData>;
+  getBroadcastApps(): Promise<BroadcastAppsData>;
+  prepareBroadcastApp(
+    payload: BroadcastPrepareRequest,
+  ): Promise<BroadcastPrepareData>;
   getHardware(refresh?: boolean): Promise<HardwareProfile>;
   getConfig(): Promise<ConfigResponseData>;
   updateConfig(patch: ConfigPatch): Promise<ConfigResponseData>;
@@ -213,6 +221,14 @@ export interface PersonaCastApi {
 }
 
 const PRODUCTION_SIDECAR_HOST = "127.0.0.1:8765";
+
+function apiBase(): string {
+  return window.location.origin;
+}
+
+export function obsSceneDownloadUrl(layout: StageLayout): string {
+  return `${apiBase()}/api/system/broadcast-apps/obs-scene?layout=${layout}`;
+}
 
 function devSidecarPath(value: string): string {
   if (!import.meta.env.DEV || value === "") {
@@ -282,6 +298,19 @@ export function stageUrl(options: StageUrlOptions = {}): string {
 export const api: PersonaCastApi = {
   getHealth(): Promise<HealthData> {
     return request<HealthData>("/api/health");
+  },
+
+  getBroadcastApps(): Promise<BroadcastAppsData> {
+    return request<BroadcastAppsData>("/api/system/broadcast-apps");
+  },
+
+  prepareBroadcastApp(
+    payload: BroadcastPrepareRequest,
+  ): Promise<BroadcastPrepareData> {
+    return request<BroadcastPrepareData>("/api/system/broadcast-apps/prepare", {
+      method: "POST",
+      body: payload,
+    });
   },
 
   getHardware(refresh = false): Promise<HardwareProfile> {

@@ -11,7 +11,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 | 产品形态 | Mac Apple Silicon 与 Windows x64 独立桌面直播软件 |
 | 云成本 | 仅火山引擎豆包 TTS V3 + 多模态 LLM API，按实际用量计费 |
 | 零 GPU 租金 | 本机 Metal / Direct3D / CPU 渲染，无云显卡实例 |
-| 开箱形象 | 程序化 3D VRM、Live2D 风格、单图/视频真人，无需先下载权重 |
+| 开箱形象 | 内置真实棚拍风格真人、二次元 2D 插画与 3D VRM 预置，无需先下载权重 |
 | 直播模式 | 电商带货、游戏陪玩、深夜故事、语音连麦 |
 | OBS 出口 | `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明 |
 | 本地服务 | 控制台 `http://127.0.0.1:8765/console`，WebSocket `ws://127.0.0.1:8765/ws/stage` |
@@ -25,7 +25,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 
 ## 核心能力 · Highlights
 
-- **零权重开箱**：内置程序化 3D VRM 兼容形象、2D Live2D 风格傀儡、单图 2.5D 真人与多状态真人视频图，不需要预先下载模型。
+- **零权重开箱**：内置真实棚拍风格真人、二次元 2D 插画与 3D VRM 预置形象，不需要预先下载模型。
 - **硬件自适应**：macOS 使用 Metal WebGL2、MLX、CoreML；Windows 使用 Direct3D/WebGL2、CUDA、DirectML。`backend/services/hardware_detector.py` 自动推荐驱动，`real_avatar_engine.py` 负责帧输出。
 - **四种直播导演**：`ECOMMERCE` 电商带货、`GAMING` 游戏陪玩、`STORY` 深夜故事、`VOICE_CHAT` 语音连麦。
 - **`<ctrl>` 流式协议**：LLM 首包控制情绪、动作与舞台 UI；标签在 TTS 与字幕前剥离。
@@ -37,6 +37,8 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V7.0 音视频与桌面体验**：系统音频输出可路由至 `BlackHole` / `VB-Cable`，总览舞台支持监听静音与语音连麦麦克风输入，`GamingDirector` 可在无画面时回复弹幕，macOS Dock 图标遵循 HIG `824/1024` 规范。
 - **V8.0 OpenAI 全兼容生态**：8 个服务商一键预设、实时 `/models` 发现、基础地址自动规范化与本机回环免密模式；非视觉模型在 HTTP `400/422` 后自动改用纯文本重试，连接测试提供脱敏中文诊断。控制台内置 `GuidePanel` 交互式图解教程。
 - **V9.0 极简设置与形象演播台**：Cherry Studio 风格 4 标签页设置中心与底部固定保存栏，支持保存前用 `POST /api/config/test` 实测草稿；OpenAI-compatible 中继支持 `/v1` 自动回退与同源密钥复用，火山 V3 TTS 仅凭 `App ID` + `Access Token` 自动探测资源与音色；内置 3 套即开即用的 3D VRM / 2D Live2D / 真人预置形象与 Amica / AIRI 风格双栏形象演播台。
+- **V10.0 真实棚拍 / 2D / 3D-VRM 预置形象与对称演播台**：内置 4 套真实棚拍风格真人形象、二次元 2D 插画与 3D VRM 模型，全部开箱即用、无需下载权重；控制台完成对称布局打磨，并修复 Live2D 眨眼网格纵向衰减。
+- **V11.0 一键选软件开播中心**：自动检测抖音直播伴侣、OBS Studio、快手直播伴侣、微信视频号助手、淘宝直播、哔哩哔哩直播姬与 `BlackHole` / `VB-Cable` 虚拟音频设备；一键准备画幅、模式、会话、专用舞台窗口、剪贴板地址与安全启动，并支持导出可直接导入 OBS 的场景集合 JSON。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -56,13 +58,14 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
    - **多模态 LLM**：`API 地址`、`模型`、`API Key`；可一键发现模型，基础地址省略 `/v1` 时会自动回退补全。
    - **火山引擎 TTS**：`App ID`、`Access Token`；可点击「自动探测」发现已授权的 `Resource ID` 与音色。`集群` 为可选项，V3 双向流式由 `Resource ID` 路由，留空即可。
    - 可先测试当前草稿确认链路，再点击「保存设置」。凭据只写入本机用户数据目录，下次开播时生效。
-3. **在「形象」选择数字人。** 类型可选 `VRM`（3D）、`Live2D` 或 `真人`（Photorealistic）。内置 3 套 3D VRM / 2D Live2D / 真人预置形象，无需上传即可选中即用，也可上传自己的资产；调整缩放、偏移后点击「应用构图」。
+3. **在「形象」选择数字人。** 类型可选 `VRM`（3D）、`Live2D` 或 `真人`（Photorealistic）。内置真实棚拍真人、二次元 2D 与 3D VRM 预置形象，无需上传即可选中即用，也可上传自己的资产；调整缩放、偏移后点击「应用构图」。
 4. **切换直播模式。** 在控制台顶部选择「电商带货」`ECOMMERCE`、「游戏陪玩」`GAMING`、「深夜故事」`STORY` 或「语音连麦」`VOICE_CHAT`，然后点击「开始直播」。
-5. **接入 OBS。** 添加「浏览器」源，URL 填：
+5. **一键准备开播（推荐）。** 打开「一键选软件开播中心」，从抖音直播伴侣、OBS Studio、快手直播伴侣、微信视频号助手、淘宝直播或哔哩哔哩直播姬中选择目标软件。PersonaCast 会检测本机安装状态与 `BlackHole` / `VB-Cable` 虚拟音频设备，按所选应用自动配置横屏 `16:9` 或竖屏 `9:16`、推荐导演模式，并可选直接启动会话；准备完成后会打开专用 `PersonaCast 直播舞台` 窗口、把舞台地址复制到剪贴板，并安全启动已安装的目标软件。OBS Studio 还可一键导出可直接导入的 Scene Collection JSON，无需手工填写浏览器源参数。
+6. **手动接入或调整 OBS。** 如需手动配置，在 OBS 中添加「浏览器」源，横屏 URL 填：
    ```text
    http://127.0.0.1:8765/stage?transparent=1
    ```
-   分辨率设为 `1920 × 1080`，FPS 设为 `60`。控制台总览页的「复制 OBS 地址」可直接复制。若画面出现不透明背景，确认 URL 带 `transparent=1`，并移除自定义 CSS 中的不透明背景。需要由 OBS 直接控制舞台音频时，勾选浏览器源的「Control audio via OBS」；否则使用系统音频采集。
+   竖屏 URL 填 `http://127.0.0.1:8765/stage?transparent=1&layout=portrait`。横屏分辨率设为 `1920 × 1080`，竖屏设为 `1080 × 1920`，FPS 均设为 `60`。也可在 OBS 的「场景集合 → 导入」中载入一键开播中心导出的 `PersonaCast-landscape-obs-scene.json` 或 `PersonaCast-portrait-obs-scene.json`。控制台总览页的「复制 OBS 地址」可再次复制地址；若画面出现不透明背景，确认 URL 带 `transparent=1`，并移除自定义 CSS 中的不透明背景。需要由 OBS 直接控制舞台音频时，勾选浏览器源的「Control audio via OBS」；否则使用系统音频采集。
 
 ## V3.0 运营台 · Operator Console
 
@@ -187,6 +190,27 @@ V9.0 在 Contract `v1.0.0` 内把设置与形象流程收敛为向导式界面�
 | 火山 V3 TTS 自动发现 | `POST /api/config/tts/probe` 仅凭 `App ID` 与 `Access Token` 自动探测已授权的 `Resource ID` 与可用音色；`集群` 可选可留空，双向流式使用官方 `BidirectionalTTS` `req_params`。 |
 | 预置形象演播台 | 内置 3 套无需手动上传即可测试的预置形象（3D VRM / 2D Live2D / Photorealistic 真人）；Amica / AIRI 风格双栏 `Avatar Studio` 提供左侧预置库、视觉控制、变换滑块与可折叠多状态视频槽位，右侧吸顶实时预览与情绪/动作测试器。 |
 | 草稿实测 | `POST /api/config/test` 支持可选的 `llm` / `tts` 草稿覆盖（含 `api_key`、`access_token` 等字段），仅用于本次测试，不写入 `config.json`。 |
+
+## V10.0 真实棚拍与多风格预置形象 · Built-in Studio Avatars
+
+V10.0 把内置演示形象从占位风格升级为可直接开播的棚拍与多风格资产，所有预置仍随应用提供，无需额外下载模型权重。
+
+| 范围 | 升级 |
+| :--- | :--- |
+| 真实棚拍人像 | 内置 `portrait.webp`、`real-ecommerce.webp`、`real-male.webp` 与 `real-story.webp` 4 套 Photorealistic 真人预置，覆盖通用主播、电商主播、男主播与故事主播场景。 |
+| 2D / 3D 预置 | 内置 `anime-2d.webp` 二次元 2D 插画与 `seed-san.vrm` 3D VRM 模型，选中即可在实时演播台预览和驱动。 |
+| 演播台打磨 | 全控制台采用对称布局；Live2D 眨眼网格增加纵向衰减，眨眼不再牵动脸部下方区域。全部 `/demo/*` 资产使用 `Cache-Control: no-cache`，升级后无需清理旧缓存。 |
+
+## V11.0 一键选软件开播中心 · One-Click Broadcast App Launcher
+
+V11.0 把“选软件、配画幅、开窗口、复制地址、启动应用”收敛为一个本地准备流程，仍只监听 `127.0.0.1:8765`，不引入第二套运行时。
+
+| 范围 | 升级 |
+| :--- | :--- |
+| 软件与音频检测 | 自动检测抖音直播伴侣、OBS Studio、快手直播伴侣、微信视频号助手、淘宝直播、哔哩哔哩直播姬 6 个本地直播软件，以及 macOS `BlackHole` / Windows `VB-Cable` 虚拟音频设备，并给出对应音频路由提示。 |
+| 一键准备 | 选择目标软件后，自动应用横屏 `1920×1080` 或竖屏 `1080×1920`、推荐导演模式，可选立即启动会话；随后打开专用 `PersonaCast 直播舞台` 窗口、复制舞台地址，并仅安全启动允许列表内已安装的本机应用，不执行任意命令。 |
+| 专用舞台窗口 | `PersonaCastBridge.openStageWindow(options?)` 创建或聚焦 `PersonaCast 直播舞台`，按 `landscape` 16:9 / `portrait` 9:16 调整画幅，并传递匹配的 `layout` 与可选 `ai_badge`。 |
+| OBS 场景导出 | 通过 `GET /api/system/broadcast-apps/obs-scene?layout=landscape\|portrait` 下载可直接导入 OBS Studio 的 Scene Collection JSON；已预置 `PersonaCast 直播舞台` 浏览器源、`60fps`、透明 CSS 与正确的横竖屏地址。 |
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

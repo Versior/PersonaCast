@@ -4144,6 +4144,370 @@ button.pc-readiness-step:hover:not(:disabled) {
 .pc-avatar-real-upload > span {
   overflow-wrap:anywhere;
 }
+
+.pc-launcher {
+  display:grid;
+  gap:15px;
+  min-width:0;
+  padding:18px;
+  border:1px solid #26354a;
+  border-radius:13px;
+  background:linear-gradient(145deg,#131d2b,#101722 72%);
+  box-shadow:0 15px 42px #00000014;
+}
+.pc-launcher-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:14px;
+  min-width:0;
+}
+.pc-launcher-head-left,
+.pc-launcher-head-right {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+}
+.pc-launcher-head-left {
+  flex-wrap:wrap;
+}
+.pc-launcher-head-left h2 {
+  margin-right:3px;
+}
+.pc-launcher-head-right {
+  flex:0 0 auto;
+}
+.pc-launcher-head-right .pc-compact {
+  width:auto;
+  min-height:30px;
+  height:30px;
+}
+.pc-launcher-pill {
+  display:inline-flex;
+  align-items:center;
+  min-height:25px;
+  padding:4px 9px;
+  border:1px solid #2b3b51;
+  border-radius:99px;
+  background:#172130;
+  color:#aebbd0;
+  font-size:10px;
+  line-height:1.25;
+  white-space:nowrap;
+}
+.pc-launcher-audio-pill.is-ready {
+  border-color:#31533d;
+  background:#15251c;
+  color:#b9f39a;
+}
+.pc-launcher-audio-pill.is-muted {
+  border-color:#30394a;
+  background:#171d28;
+  color:#8996aa;
+}
+.pc-launcher-head-right .pc-preview-toggle {
+  flex:0 0 auto;
+  align-items:center;
+  flex-wrap:nowrap;
+  width:auto;
+}
+.pc-launcher-head-right .pc-preview-toggle button {
+  flex:0 0 auto;
+  min-height:30px;
+  height:30px;
+  padding:0 9px;
+  font-size:10px;
+  white-space:nowrap;
+}
+.pc-launcher-grid {
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:10px;
+}
+.pc-launcher-card {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  justify-content:space-between;
+  gap:11px;
+  width:100%;
+  height:auto;
+  min-height:76px;
+  padding:11px 12px;
+  border-color:#273449;
+  border-radius:10px;
+  background:linear-gradient(145deg,#111a28,#0e1520);
+  text-align:left;
+  white-space:normal;
+}
+.pc-launcher-card.is-installed {
+  border-color:#2c3b4e;
+}
+.pc-launcher-card.is-selected {
+  border-color:#78b95b;
+  background:linear-gradient(145deg,#1a2a24,#141e24);
+  box-shadow:inset 0 0 0 1px #8ddc6940,0 5px 16px #0003;
+}
+.pc-launcher-card-top {
+  display:flex;
+  align-items:center;
+  gap:9px;
+  min-width:0;
+}
+.pc-launcher-card-top strong {
+  overflow:hidden;
+  flex:1 1 auto;
+  min-width:0;
+  color:#e6edf8;
+  font-size:12px;
+  font-weight:650;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.pc-launcher-icon {
+  display:grid;
+  place-items:center;
+  flex:0 0 32px;
+  width:32px;
+  height:32px;
+  border:1px solid #70513566;
+  border-radius:9px;
+  background:linear-gradient(145deg,#382516,#211a19);
+  color:#ffc779;
+  font-size:13px;
+  font-weight:800;
+  letter-spacing:-.04em;
+  box-shadow:inset 0 1px #ffffff12;
+}
+.pc-launcher-icon--douyin_companion {
+  border-color:#80503f88;
+  background:linear-gradient(145deg,#43251f,#261b20);
+  color:#ff9d8c;
+}
+.pc-launcher-icon--obs_studio {
+  border-color:#58667888;
+  background:linear-gradient(145deg,#283543,#1a2330);
+  color:#c6d9ef;
+  font-size:10px;
+  letter-spacing:.02em;
+}
+.pc-launcher-icon--kuaishou_companion {
+  border-color:#78573d88;
+  background:linear-gradient(145deg,#392c19,#241d17);
+  color:#ffd080;
+}
+.pc-launcher-icon--wechat_channels {
+  border-color:#39785b88;
+  background:linear-gradient(145deg,#153b2c,#14271f);
+  color:#8ee5a6;
+}
+.pc-launcher-icon--taobao_live {
+  border-color:#8c493b88;
+  background:linear-gradient(145deg,#48251e,#2b1b1a);
+  color:#ff9b79;
+}
+.pc-launcher-icon--bilibili_livehime {
+  border-color:#654a8c88;
+  background:linear-gradient(145deg,#302241,#211c30);
+  color:#d5adff;
+}
+.pc-launcher-badge {
+  display:inline-flex;
+  align-items:center;
+  flex:0 0 auto;
+  min-height:21px;
+  padding:3px 7px;
+  border:1px solid #394252;
+  border-radius:99px;
+  background:#1b202b;
+  color:#8e9aae;
+  font-size:9px;
+  line-height:1.2;
+}
+.pc-launcher-badge.is-installed {
+  border-color:#31513b;
+  background:#17271d;
+  color:#aeea8f;
+}
+.pc-launcher-card-detail {
+  overflow:hidden;
+  color:#8492a8;
+  font-size:10px;
+  line-height:1.3;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.pc-launcher-bar {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:12px;
+  flex-wrap:wrap;
+  padding-top:2px;
+}
+.pc-launcher-summary {
+  display:grid;
+  flex:1 1 420px;
+  min-width:240px;
+  gap:8px;
+}
+.pc-launcher-summary p {
+  margin:0;
+  color:#d2dbea;
+  font-size:11px;
+  line-height:1.5;
+}
+.pc-launcher-skip {
+  display:flex;
+  align-items:center;
+  justify-content:flex-start;
+  gap:7px;
+  width:max-content;
+  max-width:100%;
+  min-height:24px;
+  color:#8997ac;
+  font-size:10px;
+  font-weight:500;
+  line-height:1.35;
+  cursor:pointer;
+}
+.pc-launcher-skip input[type=checkbox] {
+  flex:0 0 15px;
+  width:15px;
+  height:15px;
+  margin:0;
+}
+.pc-launcher-actions {
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  gap:8px;
+  flex:0 0 auto;
+  flex-wrap:wrap;
+}
+.pc-launcher-actions button {
+  width:auto;
+  height:auto;
+  min-height:38px;
+  flex:0 0 auto;
+  padding:0 11px;
+  font-size:11px;
+}
+.pc-launcher-actions .pc-primary {
+  border-color:#a8ef7c;
+  background:#a8ef7c;
+  color:#121a0c;
+  font-weight:750;
+}
+.pc-launcher-guide {
+  display:grid;
+  gap:10px;
+  min-width:0;
+  padding:13px 14px;
+  border:1px solid #2c4836;
+  border-radius:10px;
+  background:linear-gradient(130deg,#14251c,#111b20);
+}
+.pc-launcher-guide-heading {
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:12px;
+}
+.pc-launcher-guide-status {
+  display:inline-flex;
+  align-items:center;
+  min-height:25px;
+  margin:0;
+  padding:4px 9px;
+  border:1px solid #315b3c;
+  border-radius:99px;
+  background:#18301f;
+  color:#baf398;
+  font-size:10px;
+  font-weight:700;
+  line-height:1.4;
+}
+.pc-launcher-guide-note {
+  margin:7px 0 0;
+  color:#b6c2d2;
+  font-size:10px;
+  line-height:1.5;
+}
+.pc-launcher-guide-steps {
+  display:grid;
+  gap:5px;
+  margin:0;
+  padding-left:21px;
+  color:#c5d0df;
+  font-size:11px;
+  line-height:1.45;
+}
+.pc-launcher-guide-steps li::marker {
+  color:#a1f477;
+  font-weight:700;
+}
+.pc-launcher-guide-tip {
+  margin:0;
+  padding-top:8px;
+  border-top:1px solid #263b30;
+  color:#a9c497;
+  font-size:10px;
+  line-height:1.5;
+}
+.pc-launcher-guide-actions {
+  display:flex;
+  align-items:center;
+  gap:7px;
+  overflow-x:auto;
+  padding:1px 1px 3px;
+  scrollbar-width:thin;
+}
+.pc-launcher-guide-actions .pc-compact {
+  flex:0 0 auto;
+  width:auto;
+  min-height:30px;
+  height:30px;
+  padding:0 9px;
+  font-size:10px;
+}
+.pc-launcher :focus-visible {
+  outline:2px solid #a1f477;
+  outline-offset:2px;
+}
+
+@media(max-width:900px) {
+  .pc-launcher-grid {
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+  }
+}
+@media(max-width:560px) {
+  .pc-launcher {
+    padding:14px;
+  }
+  .pc-launcher-head {
+    align-items:flex-start;
+    flex-direction:column;
+  }
+  .pc-launcher-head-right {
+    justify-content:space-between;
+    width:100%;
+  }
+  .pc-launcher-grid {
+    grid-template-columns:1fr;
+  }
+  .pc-launcher-summary {
+    flex-basis:100%;
+    min-width:0;
+  }
+  .pc-launcher-actions {
+    justify-content:flex-start;
+  }
+  .pc-launcher-guide-heading {
+    flex-direction:column;
+  }
+}
 @media(max-width:720px) {
   .pc-settings-header > div:first-child {
     max-width:100%;

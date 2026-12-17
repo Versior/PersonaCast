@@ -32,6 +32,16 @@ const APP_ID = "ai.personacast.desktop";
 const MAIN_BACKGROUND = "#0b0e14";
 const LOCAL_ORIGIN = new URL(SIDECAR_BASE_URL).origin;
 const ALLOWED_WEB_PERMISSIONS = new Set(["media", "display-capture", "clipboard-read"]);
+const STAGE_WINDOW_TITLE = "PersonaCast 直播舞台";
+
+type StageLayout = "landscape" | "portrait";
+
+type StageWindowOptions = {
+  layout?: StageLayout;
+  aiBadge?: boolean;
+};
+
+type ParsedStageWindowOptions = Required<StageWindowOptions>;
 
 let mainWindow: BrowserWindow | null = null;
 let stageWindow: BrowserWindow | null = null;
@@ -50,6 +60,30 @@ function errorMessage(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseStageWindowOptions(value: unknown): ParsedStageWindowOptions {
+  if (value === undefined || value === null) {
+    return { layout: "landscape", aiBadge: true };
+  }
+  if (!isRecord(value)) {
+    throw new Error("舞台窗口选项必须是对象。");
+  }
+
+  const layout = value.layout;
+  if (layout !== undefined && layout !== "landscape" && layout !== "portrait") {
+    throw new Error('舞台布局必须是 "landscape" 或 "portrait"。');
+  }
+
+  const aiBadge = value.aiBadge;
+  if (aiBadge !== undefined && typeof aiBadge !== "boolean") {
+    throw new Error("舞台 AI 角标选项必须是布尔值。");
+  }
+
+  return {
+    layout: layout ?? "landscape",
+    aiBadge: aiBadge ?? true,
+  };
 }
 
 function parseHttpUrl(rawUrl: string): URL | null {
@@ -302,38 +336,62 @@ async function restartEngine(): Promise<void> {
   }
 }
 
-async function openStageWindow(): Promise<void> {
+async function openStageWindow(options: ParsedStageWindowOptions = {
+  layout: "landscape",
+  aiBadge: true,
+}): Promise<void> {
   const manager = requireSidecar();
   if (manager.getStatus().phase !== "ready") {
     throw new Error("本地引擎尚未就绪，暂时无法打开舞台预览。");
   }
 
+  const portrait = options.layout === "portrait";
+  const aspectRatio = portrait ? 9 / 16 : 16 / 9;
+  const widthUnit = portrait ? 9 : 16;
+  const heightUnit = portrait ? 16 : 9;
+  const targetUnits = portrait ? 50 : 80;
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const workArea = display.workArea;
+  const units = Math.max(
+    2,
+    Math.floor(
+      Math.min(
+        targetUnits,
+        workArea.width / widthUnit,
+        workArea.height / heightUnit,
+      ) / 2,
+    ) * 2,
+  );
+  const width = widthUnit * units;
+  const height = heightUnit * units;
+  const targetUrl = portrait
+    ? `${SIDECAR_BASE_URL}/stage?layout=portrait&transparent=1&ai_badge=${options.aiBadge ? "1" : "0"}`
+    : `${SIDECAR_BASE_URL}/stage?transparent=1&ai_badge=${options.aiBadge ? "1" : "0"}`;
+
   if (stageWindow && !stageWindow.isDestroyed()) {
     if (stageWindow.isMinimized()) {
       stageWindow.restore();
+    }
+    stageWindow.setAspectRatio(aspectRatio);
+    stageWindow.setContentSize(width, height);
+    stageWindow.setTitle(STAGE_WINDOW_TITLE);
+    if (stageWindow.webContents.getURL() !== targetUrl) {
+      await stageWindow.loadURL(targetUrl);
     }
     stageWindow.show();
     stageWindow.focus();
     return;
   }
 
-  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const availableWidth = Math.max(320, display.workArea.width - 60);
-  const availableHeight = Math.max(180, display.workArea.height - 60);
-  const width = Math.max(
-    320,
-    Math.min(1920, availableWidth, Math.floor((availableHeight * 16) / 9)),
-  );
-  const height = Math.max(180, Math.min(1080, availableHeight, Math.floor((width * 9) / 16)));
-
   const window = new BrowserWindow({
-    width: width - (width % 2),
-    height: height - (height % 2),
+    width,
+    height,
     useContentSize: true,
     show: false,
     center: true,
     backgroundColor: "#000000",
-    title: "PersonaCast Stage Preview",
+    title: STAGE_WINDOW_TITLE,
+    resizable: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -344,10 +402,13 @@ async function openStageWindow(): Promise<void> {
       spellcheck: false,
     },
   });
-  window.setAspectRatio(16 / 9);
+  window.setAspectRatio(aspectRatio);
 
   stageWindow = window;
   installWindowNavigationGuards(window.webContents);
+  window.on("page-title-updated", (event) => {
+    event.preventDefault();
+  });
   window.once("ready-to-show", () => {
     if (!window.isDestroyed()) {
       window.show();
@@ -358,7 +419,7 @@ async function openStageWindow(): Promise<void> {
       stageWindow = null;
     }
   });
-  await window.loadURL(`${SIDECAR_BASE_URL}/stage`);
+  await window.loadURL(targetUrl);
   if (!window.isDestroyed() && !window.isVisible()) {
     window.show();
   }
@@ -439,7 +500,7 @@ function toggleStageAlwaysOnTop(): boolean {
 
 function installMenuItemActions(): ApplicationMenuActions {
   return {
-    openStageWindow,
+    openStageWindow: () => openStageWindow(),
     openDesktopPetWindow,
     toggleStageAlwaysOnTop,
     copyObsUrl: async () => {
@@ -476,8 +537,8 @@ function installIpcHandlers(): void {
   ipcMain.handle("personacast:getLoadingState", () => {
     return latestStatus ?? requireSidecar().getStatus();
   });
-  ipcMain.handle("personacast:openStageWindow", async () => {
-    await openStageWindow();
+  ipcMain.handle("personacast:openStageWindow", async (_event, options: unknown) => {
+    await openStageWindow(parseStageWindowOptions(options));
   });
   ipcMain.handle("personacast:openDesktopPetWindow", async () => {
     await openDesktopPetWindow();

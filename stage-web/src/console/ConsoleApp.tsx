@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
 import { startMicCapture, type MicCaptureSession } from '@/lib/micCapture';
 import { MODES } from '@/types/contract';
-import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, PlatformLayout, Product, ServerMessage, SessionHistoryData, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
+import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, Product, ServerMessage, SessionHistoryData, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
 import { useStageSocket, type StageSocketStatus } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
@@ -16,6 +16,7 @@ import { DanmakuPanel } from './DanmakuPanel';
 import { OperatorPanel } from './OperatorPanel';
 import { ScreenCapturePanel } from './ScreenCapturePanel';
 import { GuidePanel } from './GuidePanel';
+import { BroadcastLauncher } from './BroadcastLauncher';
 
 const sections = [
   ['overview', '总览'], ['avatar', '形象'], ['products', '商品'], ['story', '故事'],
@@ -93,7 +94,7 @@ export function ConsoleApp() {
   const [working, setWorking] = useState(false);
   const [seedBusy, setSeedBusy] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(true);
-  const [stageLayout, setStageLayout] = useState<PlatformLayout>('landscape');
+  const [stageLayout, setStageLayout] = useState<StageLayout>('landscape');
   const toastTimer = useRef<number | undefined>(undefined);
   const historyRequestRef = useRef(0);
   const finalUtteranceRef = useRef<string | null>(null);
@@ -457,9 +458,18 @@ export function ConsoleApp() {
     } catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
-  async function openDesktopStage() {
+  async function openDesktopStage(layout?: StageLayout) {
+    const targetLayout = layout ?? stageLayout;
     try {
-      await window.personacast?.openStageWindow?.();
+      if (window.personacast?.openStageWindow) {
+        await window.personacast.openStageWindow({ layout: targetLayout, aiBadge: true });
+      } else {
+        window.open(
+          stageUrl({ transparent: true, layout: targetLayout, aiBadge: true }),
+          '_blank',
+          'noopener,noreferrer',
+        );
+      }
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -489,10 +499,15 @@ export function ConsoleApp() {
     }
   }
 
-  async function copyStage(layout: PlatformLayout = stageLayout) {
+  async function copyStage(layout: StageLayout = stageLayout) {
     const url = stageUrl({ transparent: true, layout, aiBadge: layout === 'portrait' ? true : undefined });
     try { await navigator.clipboard.writeText(url); notify(`已复制 ${layout === 'portrait' ? '9:16 竖屏' : '16:9 横屏'} OBS 地址`); }
     catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
+  }
+
+  async function copyDirectUrl(url: string) {
+    await navigator.clipboard.writeText(url);
+    notify('已复制舞台地址');
   }
 
   function openConfigTab(tab: ConfigTab) {
@@ -609,6 +624,18 @@ export function ConsoleApp() {
               </div>}
             </details>
           </section>
+          <BroadcastLauncher
+            active={active}
+            compatible={compatible}
+            connected={status === 'open'}
+            stageLayout={stageLayout}
+            onStageLayoutChange={setStageLayout}
+            onPrepared={refreshHealth}
+            onOpenConfig={openConfigTab}
+            onOpenDanmaku={() => setSection('danmaku')}
+            onOpenStageWindow={(layout) => openDesktopStage(layout)}
+            onCopyUrl={copyDirectUrl}
+          />
           <div className="pc-overview-grid">
             <article className="pc-panel pc-live-panel">
               <div className="pc-heading">
