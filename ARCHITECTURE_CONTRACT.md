@@ -1268,6 +1268,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
   "trigger_on_gift": true,
   "min_gift_value": 10.0,
   "enabled": true,
+  "livetalking_audiotype": 4,
   "created_at_ms": 1765900000000,
   "updated_at_ms": 1765900000000
 }
@@ -1285,6 +1286,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
 | `trigger_on_gift` | boolean | 可省略，默认 `false`；是否启用礼物/醒目留言阈值触发 |
 | `min_gift_value` | number | 可省略，默认 `0`，且 `>= 0`；礼物触发阈值 |
 | `enabled` | boolean | 可省略，默认 `true`；为 `false` 时不参与自动触发 |
+| `livetalking_audiotype` | `integer \| null` | 可省略，默认 `null`；非空时范围为 `0` 到 `99`（`0`/`1` 为 LiveTalking 内置默认状态，`2` 到 `99` 对应 `custom_video.json` 中的自定义全身动作编号）；当外接 LiveTalking 会话活动时，表演该才艺可同步触发对应动作 |
 | `created_at_ms` | integer | 服务端创建时间，Unix 毫秒 |
 | `updated_at_ms` | integer | 服务端最后更新时间，Unix 毫秒 |
 
@@ -3185,13 +3187,13 @@ Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
 
 #### 4.6.2 `POST /api/talents`
 
-请求体为 `TalentCreateRequest`，字段与 4.2.8 相同但不含 `id`、`created_at_ms` 与 `updated_at_ms`。`name`、`category`、`video_url` 必填；其余字段可省略并使用 4.2.8 的默认值。
+请求体为 `TalentCreateRequest`，字段与 4.2.8 相同但不含 `id`、`created_at_ms` 与 `updated_at_ms`。`name`、`category`、`video_url` 必填；其余字段可省略并使用 4.2.8 的默认值。`livetalking_audiotype` 可省略，省略时默认为 `null`；非空时必须是 `0` 到 `99` 的整数。
 
 响应 `201`：`{"ok": true, "data": {"talent": <TalentClip>}}`。服务端生成 `tal_` + ULID 与两个时间戳，保存后返回完整对象。
 
 #### 4.6.3 `PUT /api/talents/{talent_id}`
 
-请求体为 `TalentUpdateRequest`，与 `TalentCreateRequest` 字段相同但全部可省略。服务端只合并请求中实际提供的字段，省略字段保持原值；`duration_sec=null` 清除显式时长，`bgm_url=""` 清除独立 BGM。路径中的 `talent_id` 为准，不能出现在请求体中。
+请求体为 `TalentUpdateRequest`，与 `TalentCreateRequest` 字段相同但全部可省略。服务端只合并请求中实际提供的字段，省略字段保持原值；`duration_sec=null` 清除显式时长，`bgm_url=""` 清除独立 BGM，`livetalking_audiotype=null` 清除 LiveTalking 动作绑定。路径中的 `talent_id` 为准，不能出现在请求体中。
 
 响应 `200`：`{"ok": true, "data": {"talent": <TalentClip>}}`。更新只影响后续表演；已经开始的片段继续使用启动时的快照，直到自然结束、被停止或被新片段替换。
 
@@ -3294,7 +3296,7 @@ Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
 
 服务端广播该 `stage_clip.active=false`，舞台停止视频与 BGM、执行 `250ms` 交叉淡出并恢复形象画面。重复调用返回相同结果，端点幂等。
 
-### 4.7 V13.0 外接 GPU 实时引擎与本机弹幕统计端点
+### 4.7 V13.0/V14.0 外接 GPU 实时引擎与本机弹幕统计端点
 
 本节端点均返回统一 REST 响应信封。`live-engine` 请求中的草稿覆盖只影响当前请求，不写入 `config.json`；Sidecar 负责代理外接 GPU 引擎请求，浏览器不直接访问 GPU Worker。
 
@@ -3454,6 +3456,78 @@ Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
 ```
 
 `stats.ai_budget` 返回当前配置的 `danmaku_ai_budget` 整数（`0` 表示不限）。重置只清空统计计数，不修改 `config.json`。
+
+#### 4.7.6 `GET /api/live-engine/status`
+
+返回外接 GPU 实时引擎的当前配置与运行状态。请求无参数。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "enabled": false,
+    "base_url": "http://127.0.0.1:8010",
+    "push_audio": true,
+    "active_sessionid": null,
+    "current_audiotype": 0,
+    "speaking": false
+  }
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `enabled` | boolean | 是否启用外接 GPU 实时引擎；`false` 时不建立或维持外部会话 |
+| `base_url` | string | 当前生效的 LiveTalking 基础地址；配置为空字符串时回退 `http://127.0.0.1:8010` |
+| `push_audio` | boolean | 活动外接会话存在时是否向 LiveTalking 推送合成音频 |
+| `active_sessionid` | `integer \| null` | 当前活动外接会话编号；没有活动会话时为 `null` |
+| `current_audiotype` | integer | 当前 LiveTalking 动作编号，范围 `0` 到 `99`；`0`/`1` 为内置默认/待机状态，`2` 到 `99` 对应 `custom_video.json` 中的自定义全身动作 |
+| `speaking` | boolean | 当前外接会话是否处于播报状态 |
+
+#### 4.7.7 `POST /api/live-engine/action`
+
+实时切换活动 LiveTalking 会话的全身动作。请求体为 `LiveEngineActionRequest`：
+
+```json
+{
+  "audiotype": 4,
+  "reinit": true
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `audiotype` | integer | 必填；范围 `0` 到 `99`。`0`/`1` 为 LiveTalking 内置默认/待机动作，`2` 到 `99` 对应 `custom_video.json` 中的自定义全身动作编号 |
+| `reinit` | boolean | 可省略，默认 `true`；传递给 LiveTalking `/set_audiotype`，用于立即重新初始化动作循环 |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "applied": true,
+    "audiotype": 4,
+    "sessionid": 123456,
+    "message": "已切换 LiveTalking 动作 #4"
+  }
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `applied` | boolean | 是否已把动作切换应用到活动外接会话；没有活动外接会话时为 `false` |
+| `audiotype` | integer | 本次请求的动作编号，范围 `0` 到 `99` |
+| `sessionid` | `integer \| null` | 接收动作切换的活动外接会话编号；没有活动会话时为 `null` |
+| `message` | string | 切换结果或未应用原因的诊断说明 |
+
+行为规则：
+
+1. 存在活动外接会话时，Sidecar 将请求转发到 LiveTalking `/set_audiotype`，并透传 `reinit`；成功后返回 `applied=true`、当前 `sessionid` 与中文说明。
+2. 没有活动外接会话时仍返回 `200`，响应 `applied=false`、`sessionid=null`，并在 `message` 中说明未应用原因。
+3. `audiotype` 不在 `0..99` 范围内或缺失时返回 `400 INVALID_ARGUMENT`。
 
 ---
 
@@ -4760,3 +4834,10 @@ V13.0 继续使用 Contract `v1.0.0`、唯一 `AppRuntime` 与 `127.0.0.1:8765` 
 - `danmaku_ai_budget` 是 `0` 到 `10000` 的整数，默认 `0`。`0` 表示不限 AI 回复数；`> 0` 表示 AI 回复总数上限。
 - `GET /api/danmaku/stats` 返回 `data.stats` 对象，字段固定为 `total_danmaku`、`total_joins`、`welcomed_count`、`replied_count`、`local_rule_hits`、`ai_reply_count` 与 `ai_budget`。`POST /api/danmaku/stats/reset` 请求无参数，清零统计计数并返回携带当前 `ai_budget` 的同一 `stats` 结构。
 - 统计重置不修改 `config.json` 中的 `danmaku_rules` 或 `danmaku_ai_budget`，也不删除观众记忆。
+
+### 15.4 V14.0 实时状态、全身动作控制与一键部署套件
+
+- 新增 `GET /api/live-engine/status`（4.7.6），返回 `enabled`、`base_url`、`push_audio`、`active_sessionid`、`current_audiotype` 与 `speaking`，用于判断外接 LiveTalking 会话是否活动及当前动作。
+- 新增 `POST /api/live-engine/action`（4.7.7），通过统一 `AppRuntime` 把 `audiotype` 与 `reinit` 桥接到 LiveTalking `/set_audiotype`；没有活动外接会话时返回 `200` 与 `applied=false`，非法动作编号返回 `400 INVALID_ARGUMENT`。
+- `TalentClip` 增加可选 `livetalking_audiotype`（`integer | null`，默认 `null`，非空范围 `0..99`）；外接 LiveTalking 会话活动时，表演已绑定该字段的才艺会同步触发对应全身动作，`PUT /api/talents/{talent_id}` 传 `null` 可清除绑定。
+- `deploy/gpu-worker/` 的 V14.0 一键部署套件新增 `prepare-videos.sh`、`oneclick-autodl.sh` 与 `oneclick-windows.ps1`：统一完成主头像生成、编号动作视频抽帧、16kHz 音频或静音轨生成、`custom_video.json` 写入、显存选型、镜像源、权重检查/下载与 LiveTalking 启动；`README.md` 同步三步开播与连接地址说明。

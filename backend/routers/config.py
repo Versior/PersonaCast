@@ -8,6 +8,7 @@ from backend.schemas import (
     ConfigPatch,
     ConfigTestRequest,
     ConfigTTSProbeRequest,
+    LiveEngineActionRequest,
     LiveEngineOfferRequest,
     LiveEngineProbeRequest,
 )
@@ -52,6 +53,21 @@ async def probe_live_engine(
 ):
     runtime = get_runtime(request)
     return ok_response(await runtime.probe_live_engine(payload))
+
+
+@router.get("/api/live-engine/status")
+async def get_live_engine_status(request: Request):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.get_live_engine_status())
+
+
+@router.post("/api/live-engine/action")
+async def set_live_engine_action(
+    request: Request,
+    payload: LiveEngineActionRequest,
+):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.set_live_engine_action(payload))
 
 
 @router.post("/api/live-engine/offer")

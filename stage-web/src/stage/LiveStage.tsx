@@ -94,6 +94,7 @@ export function LiveStage() {
   const [audioError, setAudioError] = useState('');
   const [audioContextState, setAudioContextState] = useState<string>('uninitialized');
   const [engineStatus, setEngineStatus] = useState<'off' | 'connecting' | 'connected' | 'fallback'>('off');
+  const [engineRetryNonce, setEngineRetryNonce] = useState(0);
   const [engineStream, setEngineStream] = useState<MediaStream | null>(null);
   const [motion, setMotion] = useState<Motion>('idle');
   const [emotion, setEmotion] = useState<Emotion>('neutral');
@@ -101,6 +102,7 @@ export function LiveStage() {
   const latestFrame = useRef<RealFrame | null>(null);
   const stageBgmRef = useRef<HTMLAudioElement | null>(null);
   const engineVideoRef = useRef<HTMLVideoElement | null>(null);
+  const engineAudioActiveRef = useRef(false);
   const stageBgmClipRef = useRef<StageClipPayload | null>(null);
   const gaze = useRef({ x: 0, y: 0 });
   const timersRef = useRef<Record<OverlayTimerKey, number | null>>({
@@ -202,8 +204,10 @@ export function LiveStage() {
         setSubtitle(message.payload);
         break;
       case 'audio_chunk':
-        audioRef.current.enqueueAudioChunk(message.payload as AudioChunk);
-        setAudioContextState(audioRef.current.context_state);
+        if (!engineAudioActiveRef.current) {
+          audioRef.current.enqueueAudioChunk(message.payload as AudioChunk);
+          setAudioContextState(audioRef.current.context_state);
+        }
         break;
       case 'interrupt':
         audioRef.current.clearAudioQueue();
@@ -400,9 +404,35 @@ export function LiveStage() {
       }
       if ('type' in event.data && event.data.type === 'personacast_config_updated') void loadConfig();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void loadConfig();
+    };
     window.addEventListener('message', onConfigUpdated);
-    return () => window.removeEventListener('message', onConfigUpdated);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('message', onConfigUpdated);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [loadConfig]);
+
+  useEffect(() => {
+    const engineAudioActive = engineStatus === 'connected' && Boolean(config?.live_engine.push_audio);
+    if (engineAudioActive) audioRef.current.clearAudioQueue();
+    engineAudioActiveRef.current = engineAudioActive;
+  }, [config?.live_engine.push_audio, engineStatus]);
+
+  useEffect(() => {
+    if (!config?.live_engine.enabled || engineStatus !== 'fallback' || health !== 'ready') return;
+    const timer = window.setTimeout(() => setEngineRetryNonce((current) => current + 1), 8000);
+    return () => window.clearTimeout(timer);
+  }, [
+    config?.live_engine.enabled,
+    config?.live_engine.base_url,
+    config?.live_engine.provider,
+    config?.live_engine.push_audio,
+    engineStatus,
+    health,
+  ]);
 
   useEffect(() => {
     const engine = config?.live_engine;
@@ -513,7 +543,7 @@ export function LiveStage() {
       }
       if (engineVideoRef.current) engineVideoRef.current.srcObject = null;
     };
-  }, [config?.live_engine.base_url, config?.live_engine.enabled, health]);
+  }, [config?.live_engine.base_url, config?.live_engine.enabled, engineRetryNonce, health]);
 
   useEffect(() => {
     const video = engineVideoRef.current;

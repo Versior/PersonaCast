@@ -41,6 +41,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V11.0 一键选软件开播中心**：自动检测抖音直播伴侣、OBS Studio、快手直播伴侣、微信视频号助手、淘宝直播、哔哩哔哩直播姬与 `BlackHole` / `VB-Cable` 虚拟音频设备；一键准备画幅、模式、会话、专用舞台窗口、剪贴板地址与安全启动，并支持导出可直接导入 OBS 的场景集合 JSON。
 - **V12.0 全自动真人演艺与商品实演导演**：新增跳舞/才艺库、商品展示与使用实演视频调度，支持弹幕关键词与礼物阈值自动触发、优先级和冷却仲裁、BGM 同步，以及持久化真人默认形象与竖屏无重叠浮层布局。
 - **V13.0 外接 GPU 全身引擎、演播室氛围包装与弹幕规则中控**：可选对接本机或云端 `LiveTalking`（MuseTalk 1.5 / Wav2Lip）/ `EchoMimicV3` WebRTC 全身真人流，新增演播室氛围包装（`stage_decor`）、本机弹幕规则中控与 AI 调用预算护栏及实时统计，并附带 `deploy/gpu-worker/` 一键部署套件。
+- **V14.0 LiveTalking 一键 GPU 部署与全身动作实时控制**：新增 `prepare-videos.sh`、`oneclick-autodl.sh` 与 `oneclick-windows.ps1`，自动转换主视频与编号动作素材并生成 `custom_video.json`；新增 `GET /api/live-engine/status` 状态查询与 `POST /api/live-engine/action` 实时切换 LiveTalking `/set_audiotype` 全身动作，才艺库可通过 `TalentClip.livetalking_audiotype` 绑定动作编号。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -239,6 +240,19 @@ V13.0 保持零权重、零强制云 GPU 的开箱默认，同时把外接实时
 | GPU Worker 一键部署套件 | [`deploy/gpu-worker/README.md`](./deploy/gpu-worker/README.md) 提供 Windows NVIDIA / AutoDL / 恒源云部署步骤、显存参考、权重说明与全身动作循环规范，并配套 `docker-compose.livetalking.yml` 与 `start-livetalking.sh`。 |
 | 演播室氛围包装 | `stage_decor` 提供背景预设与自定义图片/视频、粒子特效、主题横幅标题/副标题及柔光暗角；装饰层不侵入 14.4 安全带，并兼容 OBS `transparent=1` 透明舞台。 |
 | 本机弹幕规则与 AI 预算护栏 | `danmaku_rules` 以关键词、`reply_text` 与可选 `talent_id` 组成快捷规则；`danmaku_ai_budget` 为 `0` 时不限 AI 回复数，为 `1` 到 `10000` 的整数时限制 AI 回复总数；`GET /api/danmaku/stats` 与 `POST /api/danmaku/stats/reset` 提供统计与计数重置。 |
+
+## V14.0 LiveTalking 一键 GPU 部署与全身动作控制 · One-Click GPU Deployment & Action Control
+
+V14.0 把 LiveTalking 的素材准备、权重获取与启动收敛为三条开箱脚本，并把状态查询与全身动作切换纳入现有 `/api/live-engine/*` 代理链路。
+
+| 能力 | 说明 |
+| :--- | :--- |
+| 视频素材预处理 | `deploy/gpu-worker/prepare-videos.sh` 从 `raw_videos/anchor.mp4` 生成主头像，扫描 `raw_videos/actions/2-wave.mp4` 等 `2..99` 编号动作，输出 `action_<id>/img/`、16kHz `aud.wav` 与按 `audiotype` 排序的 `avatars/custom_video.json`；无音轨自动补齐静音 WAV。 |
+| Linux / 云端一键部署 | `deploy/gpu-worker/oneclick-autodl.sh` 面向 AutoDL / 恒源云 / Ubuntu NVIDIA GPU，自动选择持久化目录、配置国内镜像源、按显存推荐 `musetalk` / `wav2lip`、安装依赖、检查并下载权重、转换素材并启动 `8010`。 |
+| Windows 一键部署 | `deploy/gpu-worker/oneclick-windows.ps1` 面向本机 Windows NVIDIA RTX，支持 `-Mode`（`auto` / `docker` / `conda`）、`-Model`、`-AvatarId`、`-Port` 与 `-SkipInstall`，自动对齐头像目录并输出本机与局域网 PersonaCast 地址。 |
+| 实时状态查询 | `GET /api/live-engine/status` 返回 `enabled`、`base_url`、`push_audio`、`active_sessionid`、`current_audiotype` 与 `speaking`，浏览器仍只访问本机 Sidecar。 |
+| 全身动作实时切换 | `POST /api/live-engine/action` 以 `audiotype`（`0..99`）与 `reinit`（默认 `true`）桥接 LiveTalking `/set_audiotype`；无活动外接会话时返回 `200` 与 `applied=false`，非法编号返回 `400 INVALID_ARGUMENT`。 |
+| 才艺库联动 | `TalentClip.livetalking_audiotype` 可绑定 `custom_video.json` 中的动作编号；外接 LiveTalking 会话活动时，表演才艺会同步切换全身动作，`PUT /api/talents/{talent_id}` 传 `null` 可清除绑定。 |
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

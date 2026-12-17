@@ -12,6 +12,7 @@ import httpx
 
 LOGGER = logging.getLogger(__name__)
 _HTTP_TIMEOUT = httpx.Timeout(8.0, connect=3.0)
+_SPEAKING_TIMEOUT = httpx.Timeout(2.0, connect=1.0)
 
 
 class LiveTalkingClient:
@@ -19,6 +20,7 @@ class LiveTalkingClient:
 
     def __init__(self) -> None:
         self.active_sessionid: int | None = None
+        self.current_audiotype: int = 0
         self._client: httpx.AsyncClient | None = None
 
     @staticmethod
@@ -199,11 +201,108 @@ class LiveTalkingClient:
             raise RuntimeError("LiveTalking 响应中的会话编号无效") from error
 
         self.active_sessionid = sessionid
+        self.current_audiotype = 0
         return {
             "sdp": answer_sdp,
             "type": answer_type,
             "sessionid": sessionid,
         }
+
+    async def set_action(
+        self,
+        base_url: str,
+        audiotype: int,
+        *,
+        reinit: bool = True,
+        sessionid: int | None = None,
+    ) -> bool:
+        sid = sessionid if sessionid is not None else self.active_sessionid
+        if sid is None:
+            return False
+
+        try:
+            normalized_url = self._normalize_base_url(base_url)
+            client = await self._get_client()
+            response = await client.post(
+                f"{normalized_url}/set_audiotype",
+                json={
+                    "sessionid": sid,
+                    "audiotype": int(audiotype),
+                    "reinit": bool(reinit),
+                },
+            )
+            response.raise_for_status()
+        except (ValueError, httpx.HTTPError) as error:
+            status_code = (
+                error.response.status_code
+                if isinstance(error, httpx.HTTPStatusError)
+                else None
+            )
+            LOGGER.warning(
+                "LiveTalking action change failed (status=%s, error=%s)",
+                status_code,
+                type(error).__name__,
+            )
+            return False
+
+        try:
+            response_data = response.json()
+        except ValueError:
+            response_data = None
+        if isinstance(response_data, Mapping):
+            error_code = response_data.get("code")
+            if isinstance(error_code, bool):
+                failed = error_code
+            elif isinstance(error_code, (int, float)):
+                failed = error_code != 0
+            elif isinstance(error_code, str):
+                failed = error_code.strip().casefold() not in {
+                    "",
+                    "0",
+                    "ok",
+                    "success",
+                }
+            else:
+                failed = bool(error_code)
+            if failed:
+                LOGGER.warning(
+                    "LiveTalking action change was rejected (code=%s)",
+                    error_code,
+                )
+                return False
+
+        self.current_audiotype = int(audiotype)
+        return True
+
+    async def is_speaking(
+        self,
+        base_url: str,
+        sessionid: int | None = None,
+    ) -> bool:
+        sid = sessionid if sessionid is not None else self.active_sessionid
+        if sid is None:
+            return False
+
+        try:
+            normalized_url = self._normalize_base_url(base_url)
+            client = await self._get_client()
+            response = await client.post(
+                f"{normalized_url}/is_speaking",
+                json={"sessionid": sid},
+                timeout=_SPEAKING_TIMEOUT,
+            )
+            response.raise_for_status()
+            response_data = response.json()
+        except (ValueError, httpx.HTTPError) as error:
+            LOGGER.warning(
+                "LiveTalking speaking status failed (error=%s)",
+                type(error).__name__,
+            )
+            return False
+
+        if not isinstance(response_data, Mapping):
+            return False
+        return bool(response_data.get("data", False))
 
     async def push_pcm_audio(
         self,
@@ -316,6 +415,7 @@ class LiveTalkingClient:
 
     def clear_session(self) -> None:
         self.active_sessionid = None
+        self.current_audiotype = 0
 
     async def aclose(self) -> None:
         client = self._client

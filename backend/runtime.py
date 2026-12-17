@@ -52,10 +52,13 @@ from backend.schemas import (
     DanmakuWebhookData,
     DanmakuWebhookEvent,
     HardwareProfile,
+    LiveEngineActionData,
+    LiveEngineActionRequest,
     LiveEngineOfferData,
     LiveEngineOfferRequest,
     LiveEngineProbeData,
     LiveEngineProbeRequest,
+    LiveEngineStatusData,
     Mode,
     OBSConfigPatch,
     OperatorTakeover,
@@ -972,6 +975,62 @@ class AppRuntime:
             "sessionid": self.livetalking_client.active_sessionid,
         }
 
+    async def get_live_engine_status(self) -> dict[str, Any]:
+        live_engine = self._live_engine_settings()
+        base_url = self._live_engine_base_url()
+        sid = self.livetalking_client.active_sessionid
+        enabled = bool(live_engine.get("enabled", False))
+        push_audio = bool(live_engine.get("push_audio", False))
+        speaking = False
+        if enabled is True and sid is not None:
+            speaking = await self.livetalking_client.is_speaking(base_url)
+        return LiveEngineStatusData(
+            enabled=enabled,
+            base_url=base_url,
+            push_audio=push_audio,
+            active_sessionid=sid,
+            current_audiotype=self.livetalking_client.current_audiotype,
+            speaking=speaking,
+        ).model_dump(mode="json")
+
+    async def set_live_engine_action(
+        self,
+        payload: LiveEngineActionRequest,
+    ) -> dict[str, Any]:
+        live_engine = self._live_engine_settings()
+        if live_engine.get("enabled") is not True:
+            return LiveEngineActionData(
+                applied=False,
+                audiotype=payload.audiotype,
+                sessionid=None,
+                message="请先开启 LiveTalking GPU 实时引擎",
+            ).model_dump(mode="json")
+
+        sid = self.livetalking_client.active_sessionid
+        if sid is None:
+            return LiveEngineActionData(
+                applied=False,
+                audiotype=payload.audiotype,
+                sessionid=None,
+                message="GPU 实时引擎尚未建立舞台视频连接，请先打开直播舞台",
+            ).model_dump(mode="json")
+
+        applied = await self.livetalking_client.set_action(
+            self._live_engine_base_url(),
+            payload.audiotype,
+            reinit=payload.reinit,
+        )
+        return LiveEngineActionData(
+            applied=applied,
+            audiotype=payload.audiotype,
+            sessionid=sid,
+            message=(
+                f"已切换 GPU 动作编号 {payload.audiotype}"
+                if applied
+                else f"切换 GPU 动作编号 {payload.audiotype} 失败，请检查 LiveTalking 服务状态"
+            ),
+        ).model_dump(mode="json")
+
     async def get_config(self) -> dict[str, Any]:
         if self.config_store is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
@@ -1594,6 +1653,11 @@ class AppRuntime:
         )
         if payload.duration_sec is None and "duration_sec" in payload.model_fields_set:
             updates["duration_sec"] = None
+        if (
+            payload.livetalking_audiotype is None
+            and "livetalking_audiotype" in payload.model_fields_set
+        ):
+            updates["livetalking_audiotype"] = None
         async with self._data_lock:
             for index, existing in enumerate(self._talents):
                 if existing["id"] != talent_id:
@@ -1628,6 +1692,33 @@ class AppRuntime:
         )
         if talent is None:
             raise KeyError(talent_id)
+        if self.stage_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+
+        if (
+            self._live_engine_settings().get("enabled") is True
+            and self.livetalking_client.active_sessionid is not None
+            and talent.get("livetalking_audiotype") is not None
+        ):
+            applied = await self.livetalking_client.set_action(
+                self._live_engine_base_url(),
+                int(talent["livetalking_audiotype"]),
+                reinit=True,
+            )
+            if applied:
+                payload = StageClipPayload(
+                    active=False,
+                    clip_id=talent["id"],
+                    title=talent["name"],
+                    category=talent["category"],
+                    video_url=None,
+                    bgm_url=talent.get("bgm_url"),
+                    loop=False,
+                    duration_sec=talent.get("duration_sec"),
+                ).model_dump(mode="json")
+                await self.stage_hub.broadcast_stage_clip(payload)
+                return payload
+
         clip = StageClipPayload.model_validate(
             {
                 "active": True,
@@ -1640,8 +1731,6 @@ class AppRuntime:
                 "duration_sec": talent.get("duration_sec"),
             }
         )
-        if self.stage_hub is None:
-            raise RuntimeError("SERVICE_UNAVAILABLE")
         payload = clip.model_dump(mode="json")
         await self.stage_hub.broadcast_stage_clip(payload)
         return payload
@@ -1699,6 +1788,16 @@ class AppRuntime:
         if self.stage_hub is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
         await self.stage_hub.broadcast_stage_clip(payload)
+        if (
+            self._live_engine_settings().get("enabled") is True
+            and self.livetalking_client.active_sessionid is not None
+            and self.livetalking_client.current_audiotype != 0
+        ):
+            await self.livetalking_client.set_action(
+                self._live_engine_base_url(),
+                0,
+                reinit=False,
+            )
         return payload
 
     async def pick_enabled_talent(self, category: TalentCategory) -> dict[str, Any] | None:

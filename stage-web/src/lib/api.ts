@@ -77,6 +77,11 @@ import type {
   ViewerDeleteData,
   ViewersData,
 } from "@/types/contract";
+import type {
+  LiveEngineActionData,
+  LiveEngineActionRequest,
+  LiveEngineStatusData,
+} from "../types/contract";
 
 type TransportErrorCode = "NETWORK_ERROR" | "INVALID_RESPONSE";
 
@@ -235,6 +240,8 @@ export interface PersonaCastApi {
   ): Promise<DanmakuDisconnectData>;
   probeLiveEngine(payload?: LiveEngineProbeRequest): Promise<LiveEngineProbeData>;
   offerLiveEngine(payload: LiveEngineOfferRequest): Promise<LiveEngineOfferData>;
+  getLiveEngineStatus(): Promise<LiveEngineStatusData>;
+  triggerLiveEngineAction(payload: LiveEngineActionRequest): Promise<LiveEngineActionData>;
   interruptLiveEngine(): Promise<Record<string, unknown>>;
   getDanmakuStats(): Promise<DanmakuStatsResponseData>;
   resetDanmakuStats(): Promise<DanmakuStatsResponseData>;
@@ -658,6 +665,17 @@ export const api: PersonaCastApi = {
 
   offerLiveEngine(payload: LiveEngineOfferRequest): Promise<LiveEngineOfferData> {
     return request<LiveEngineOfferData>("/api/live-engine/offer", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  getLiveEngineStatus(): Promise<LiveEngineStatusData> {
+    return request<LiveEngineStatusData>("/api/live-engine/status");
+  },
+
+  triggerLiveEngineAction(payload: LiveEngineActionRequest): Promise<LiveEngineActionData> {
+    return request<LiveEngineActionData>("/api/live-engine/action", {
       method: "POST",
       body: payload,
     });

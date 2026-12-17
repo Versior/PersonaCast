@@ -1,23 +1,61 @@
-# PersonaCast V13.0 GPU Worker 部署指南
+# PersonaCast V14.0 GPU Worker 部署指南
 
 PersonaCast 默认依然零权重、零强制云 GPU 开箱运行：内置真人形象、`realtime-video-canvas`、VRM 与 Live2D 都不要求本机下载模型，也不要求租用显卡。
 
-本套件是可选的进阶路径，用 **本机 Windows NVIDIA 显卡**（RTX 3060 / 4070 / 4090）或 **按小时租用的云端 GPU**（AutoDL / 恒源云）运行全身实时真人数字人，再通过 WebRTC 低延迟回传到 PersonaCast 舞台。它不替代唯一的 `AppRuntime`，也不改变本机 Sidecar 默认监听 `127.0.0.1:8765` 的边界。
+本套件是可选的进阶路径，用 **本机 Windows NVIDIA 显卡**（RTX 3060 / 4070 / 4090）或 **按小时租用的云端 GPU**（AutoDL / 恒源云）运行全身实时真人数字人，再通过 WebRTC 低延迟回传到 PersonaCast 舞台。V14.0 把素材转换、权重下载、模型选择和启动流程收敛为三条一键脚本；它不替代唯一的 `AppRuntime`，也不改变本机 Sidecar 默认监听 `127.0.0.1:8765` 的边界。
+
+## 0. 三步一键开播（推荐 · V14.0）
+
+### 第 1 步：放好素材视频
+
+在 `deploy/gpu-worker/raw_videos/`（云端脚本默认使用 `${WORK_DIR}/raw_videos`）准备：
+
+- 主视频 `raw_videos/anchor.mp4`：`1080p`、`25fps`、固定机位、`8–15 秒`自然闭口呼吸循环。
+- 可选动作视频 `raw_videos/actions/2-wave.mp4`、`3-showcase.mp4`、`4-dance.mp4`、`5-walk.mp4` 等。文件名开头的数字就是 LiveTalking `audiotype` ID，范围为 `2..99`；`0` 和 `1` 是内置保留状态。
+
+`prepare-videos.sh` 会自动生成头像目录、动作 `img/` 帧序列、`aud.wav` 与 `avatars/custom_video.json`。无音轨的 MP4 会按视频时长补齐 `16kHz` 单声道静音 WAV；已有完整输出默认复用，设置 `FORCE_REBUILD=1` 可强制重建。
+
+### 第 2 步：运行一键部署脚本
+
+- **AutoDL / 恒源云 / Linux NVIDIA GPU**：
+
+  ```bash
+  bash deploy/gpu-worker/oneclick-autodl.sh
+  ```
+
+  脚本会自动识别 `/root/autodl-tmp` 持久化盘、配置国内镜像源、按显存推荐 `musetalk` 或 `wav2lip`、安装依赖、下载缺失权重、调用 `prepare-videos.sh` 转换素材，并在 `8010` 端口启动 LiveTalking。
+
+- **本机 Windows NVIDIA RTX**：
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File deploy\gpu-worker\oneclick-windows.ps1
+  ```
+
+  支持 `-Mode auto|docker|conda -Model musetalk|wav2lip -AvatarId avator_1 -Port 8010`，以及 `-SkipInstall` 跳过 Conda/Python 模式的依赖安装。
+
+### 第 3 步：粘贴地址进 PersonaCast 控制台
+
+填写 `http://127.0.0.1:8010`（本机或 SSH 隧道）或对应的局域网 / 云端地址，点击「探测连通性」并启用。进入「才艺库」后可把 `livetalking_audiotype` 绑定为 `2..99` 的动作编号，或通过 `POST /api/live-engine/action` 实时切换全身动作；`GET /api/live-engine/status` 可查看当前会话与动作状态。
+
+AutoDL / 恒源云自定义服务端口映射与 WebRTC UDP/TURN 限制见 3.3 与第 7 节；SSH 隧道通常只能转发 TCP，不能单独解决媒体 UDP 通路。
 
 ## 1. 定位说明与运行边界
 
 ```text
 PersonaCast 控制台
   -> 本机 Sidecar / AppRuntime
+       -> GET /api/live-engine/status
        -> POST /api/live-engine/probe
        -> POST /api/live-engine/offer
        -> POST /api/live-engine/interrupt
+       -> POST /api/live-engine/action
             -> GPU Worker（LiveTalking 或 EchoMimicV3 桥接服务）
                  -> WebRTC 视频/音频
                       -> PersonaCast 舞台视频层
 ```
 
 - 浏览器只访问本机 Sidecar。外接 GPU 的探测、SDP 握手和打断都由 Sidecar 代理，因此不依赖浏览器直连 GPU Worker 的 CORS。
+- `GET /api/live-engine/status` 返回 `enabled`、`base_url`、`push_audio`、`active_sessionid`、`current_audiotype` 与 `speaking`；`POST /api/live-engine/action` 会把 `audiotype`（`0..99`）与 `reinit` 转发到 LiveTalking `/set_audiotype`，用于实时切换全身动作。没有活动外接会话时返回 `200` 且 `applied=false`，非法 `audiotype` 返回 `400 INVALID_ARGUMENT`。
 - 外接引擎关闭、GPU Worker 不可达、握手失败或连接中断时，舞台保留本地形象渲染，字幕、商品卡与舞台浮层继续工作。
 - 本套件不保存 API Key、TTS 凭据或 PersonaCast 的 `config.json`。GPU Worker 只负责实时视频引擎。
 - `docker-compose.livetalking.yml` 会把 `8010` 发布到宿主机所有网卡。请用防火墙限制为可信局域网，不要把裸端口直接暴露到公网；云端请使用受控隧道、TURN 或带访问控制的网关。
@@ -251,6 +289,8 @@ PersonaCast 的 V13.0 `live_engine` 配置只包含 `enabled` 与 `base_url`，�
 
 ## 5. 自定义全身视频循环：行走 / 跳舞 / 商品实演
 
+V14.0 推荐直接运行 `bash deploy/gpu-worker/prepare-videos.sh`：脚本会生成主头像、把编号动作视频转换为 `action_<id>/img/` 帧序列与 `aud.wav`，并写入排序后的 `avatars/custom_video.json`。下面的目录与命令保留用于手工排障或自定义路径。
+
 ### 5.1 素材规范
 
 - 拍摄 `1080p`、`25fps`、固定机位；人物从头到脚完整入镜，手部不要被商品或画面边缘截断。
@@ -283,6 +323,8 @@ avatars/
     └── product-demo/
         └── frames/00000000.png ...
 ```
+
+由 `prepare-videos.sh` 生成时，动作目录固定为 `avatars/actions/action_<id>/img/` 与 `avatars/actions/action_<id>/aud.wav`，配置由脚本自动写入 `avatars/custom_video.json`。
 
 ### 5.3 `custom_video.json` 示例
 
@@ -320,6 +362,8 @@ avatars/
 3. 点击「探测连通性」。控制台通过本机 Sidecar 的 `POST /api/live-engine/probe` 代理检测，不需要在浏览器里处理 CORS；可先不保存配置，探测草稿不会写入 `config.json`。
 4. 确认探测可达后，启用外接 GPU 引擎并点击应用。舞台会自动通过 `POST /api/live-engine/offer` 建立 WebRTC 实时视频流，实现全身实景渲染、口型同步；播报被打断时由统一打断链路调用 `POST /api/live-engine/interrupt`，并与 `AppRuntime` 的其他打断动作保持一致。
 5. 外接引擎关闭、不可用、握手失败或流中断时，舞台使用本地形象渲染；配置中没有单独的回退开关。
+
+直播过程中可用 `GET /api/live-engine/status` 查看当前是否已启用、活动会话编号、当前动作与播报状态；调用 `POST /api/live-engine/action` 并传入 `{"audiotype": 4, "reinit": true}` 可实时切换到 `custom_video.json` 中的全身动作。才艺库的 `livetalking_audiotype` 绑定也会在活动外接会话中同步触发对应动作。
 
 接入后可以用控制台的弹幕规则中控测试本机规则与 AI 预算护栏；实时统计由 `GET /api/danmaku/stats` 提供，重置运行时统计使用 `POST /api/danmaku/stats/reset`，不会修改 `config.json` 中的规则或观众记忆。
 

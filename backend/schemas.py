@@ -656,6 +656,7 @@ class TalentClip(StrictSchema):
     video_url: AvatarMediaUrl
     bgm_url: AvatarMediaUrlOrEmpty = ""
     duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
+    livetalking_audiotype: Annotated[int, Field(ge=0, le=99)] | None = None
     trigger_keywords: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(default_factory=list)
     trigger_on_gift: bool = False
     min_gift_value: Annotated[float, Field(ge=0)] = 0
@@ -670,6 +671,7 @@ class TalentCreateRequest(StrictSchema):
     video_url: AvatarMediaUrl
     bgm_url: AvatarMediaUrlOrEmpty = ""
     duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
+    livetalking_audiotype: Annotated[int, Field(ge=0, le=99)] | None = None
     trigger_keywords: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(default_factory=list)
     trigger_on_gift: bool = False
     min_gift_value: Annotated[float, Field(ge=0)] = 0
@@ -682,6 +684,7 @@ class TalentUpdateRequest(StrictSchema):
     video_url: AvatarMediaUrl | None = None
     bgm_url: AvatarMediaUrlOrEmpty | None = None
     duration_sec: Annotated[float, Field(ge=1, le=180)] | None = None
+    livetalking_audiotype: Annotated[int, Field(ge=0, le=99)] | None = None
     trigger_keywords: list[Annotated[str, Field(min_length=1, max_length=32)]] | None = None
     trigger_on_gift: bool | None = None
     min_gift_value: Annotated[float, Field(ge=0)] | None = None
@@ -1243,6 +1246,27 @@ class LiveEngineOfferData(StrictSchema):
     sdp: str
     type: str
     sessionid: int
+
+
+class LiveEngineStatusData(StrictSchema):
+    enabled: bool
+    base_url: str
+    push_audio: bool
+    active_sessionid: int | None = None
+    current_audiotype: Annotated[int, Field(ge=0, le=99)] = 0
+    speaking: bool = False
+
+
+class LiveEngineActionRequest(StrictSchema):
+    audiotype: Annotated[int, Field(ge=0, le=99)]
+    reinit: bool = True
+
+
+class LiveEngineActionData(StrictSchema):
+    applied: bool
+    audiotype: Annotated[int, Field(ge=0, le=99)]
+    sessionid: int | None = None
+    message: str
 
 
 ConfigTTSProbeResponse: TypeAlias = ApiResponse[ConfigTTSProbeData]

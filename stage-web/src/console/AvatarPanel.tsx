@@ -11,7 +11,9 @@ import type {
   AvatarState,
   Emotion,
   HardwareProfile,
+  LiveEngineActionRequest,
   LiveEngineConfig,
+  LiveEngineStatusData,
   Motion,
   RealDriver,
   StageBackgroundPreset,
@@ -189,6 +191,24 @@ const STAGE_PARTICLE_LABELS: Record<StageParticleEffect, string> = {
   warm_dust: '暖光微尘',
 };
 
+const LIVE_TALKING_ACTIONS: LiveEngineActionRequest[] = [
+  { audiotype: 0 },
+  { audiotype: 2 },
+  { audiotype: 3 },
+  { audiotype: 4 },
+  { audiotype: 5 },
+];
+
+const LIVE_TALKING_ACTION_LABELS: Record<number, string> = {
+  0: '默认待机口播',
+  2: '挥手欢迎',
+  3: '拿品展示',
+  4: '全身跳舞',
+  5: '走动互动',
+};
+
+type GpuGuideTab = 'cloud' | 'windows';
+
 export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: AvatarPanelProps) {
   const [appliedAvatar, setAppliedAvatar] = useState(avatar);
   const [type, setType] = useState<AvatarState['avatar_type']>(avatar.avatar_type);
@@ -221,6 +241,14 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
   const [decorBusy, setDecorBusy] = useState(false);
   const [engineBusy, setEngineBusy] = useState(false);
   const [engineProbe, setEngineProbe] = useState('');
+  const [engineStatus, setEngineStatus] = useState<LiveEngineStatusData | null>(null);
+  const [engineActionBusy, setEngineActionBusy] = useState(false);
+  const [customAudiotype, setCustomAudiotype] = useState('');
+  const [actionFeedback, setActionFeedback] = useState('');
+  const [lastAppliedAudiotype, setLastAppliedAudiotype] = useState<number | null>(null);
+  const [guideTab, setGuideTab] = useState<GpuGuideTab>('cloud');
+  const [copiedCommand, setCopiedCommand] = useState('');
+  const copyFeedbackTimer = useRef<number | null>(null);
   const decorInput = useRef<HTMLInputElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const vrmInput = useRef<HTMLInputElement>(null);
@@ -241,6 +269,35 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refreshStatus = () => {
+      void api.getLiveEngineStatus()
+        .then((status) => {
+          if (active) setEngineStatus(status);
+        })
+        .catch((cause: unknown) => {
+          if (active) setEngineProbe(messageFrom(cause));
+        });
+    };
+    refreshStatus();
+    const timer = window.setInterval(refreshStatus, 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => () => {
+    if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current);
+  }, []);
+
+  function refreshLiveEngineStatus() {
+    void api.getLiveEngineStatus()
+      .then(setEngineStatus)
+      .catch((cause: unknown) => setEngineProbe(messageFrom(cause)));
+  }
 
   function notifyStageConfigUpdated() {
     frame.current?.contentWindow?.postMessage({ type: 'personacast_config_updated' }, window.location.origin);
@@ -287,24 +344,103 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
     } catch (cause) {
       setEngineProbe(messageFrom(cause));
     } finally {
+      refreshLiveEngineStatus();
       setEngineBusy(false);
     }
   }
 
   async function saveLiveEngine() {
     setEngineBusy(true);
-    setError('');
+    setEngineProbe('');
     try {
       const result = await api.updateConfig({ live_engine: liveEngine });
       setLiveEngine(result.config.live_engine);
-      setFeedback('LiveTalking 设置已保存');
+      setEngineProbe('LiveTalking 设置已保存');
       notifyStageConfigUpdated();
     } catch (cause) {
-      setError(messageFrom(cause));
+      setEngineProbe(messageFrom(cause));
     } finally {
+      refreshLiveEngineStatus();
       setEngineBusy(false);
     }
   }
+
+  async function interruptLiveEngine() {
+    setEngineActionBusy(true);
+    setActionFeedback('');
+    try {
+      const result = await api.interruptLiveEngine();
+      const interrupted = result.interrupted === true;
+      const sessionid = typeof result.sessionid === 'number' ? result.sessionid : null;
+      setActionFeedback(interrupted
+        ? sessionid === null ? '已打断当前播报。' : `已打断 Session #${sessionid}。`
+        : '当前没有活动播报。');
+    } catch (cause) {
+      setActionFeedback(messageFrom(cause));
+    } finally {
+      refreshLiveEngineStatus();
+      setEngineActionBusy(false);
+    }
+  }
+
+  async function applyLiveTalkingAction(audiotype: number) {
+    setEngineActionBusy(true);
+    setActionFeedback('');
+    try {
+      const result = await api.triggerLiveEngineAction({ audiotype, reinit: true });
+      setActionFeedback(result.message);
+      setLastAppliedAudiotype(result.applied ? result.audiotype : null);
+    } catch (cause) {
+      setActionFeedback(messageFrom(cause));
+    } finally {
+      refreshLiveEngineStatus();
+      setEngineActionBusy(false);
+    }
+  }
+
+  async function applyCustomAudiotype() {
+    if (customAudiotype.trim() === '') {
+      setActionFeedback('请输入 0–99 的动作编号。');
+      return;
+    }
+    const audiotype = Number(customAudiotype);
+    if (!Number.isInteger(audiotype) || audiotype < 0 || audiotype > 99) {
+      setActionFeedback('动作编号须为 0–99 的整数。');
+      return;
+    }
+    await applyLiveTalkingAction(audiotype);
+  }
+
+  async function copyGpuCommand(key: string, command: string) {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopiedCommand(key);
+      if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current);
+      copyFeedbackTimer.current = window.setTimeout(() => {
+        setCopiedCommand('');
+        copyFeedbackTimer.current = null;
+      }, 1800);
+    } catch (cause) {
+      setEngineProbe(messageFrom(cause));
+    }
+  }
+
+  const engineStatusLabel = !engineStatus?.enabled
+    ? '未启用'
+    : engineStatus.speaking
+      ? engineStatus.active_sessionid === null
+        ? '正在播报'
+        : `正在播报 · Session #${engineStatus.active_sessionid}`
+      : engineStatus.active_sessionid !== null
+        ? `GPU 在线 · Session #${engineStatus.active_sessionid}`
+        : '等待舞台握手';
+  const engineStatusTone = !engineStatus?.enabled
+    ? 'is-off'
+    : engineStatus.speaking
+      ? 'is-speaking'
+      : engineStatus.active_sessionid === null
+        ? 'is-waiting'
+        : 'is-online';
   useEffect(() => {
     const receive = (event: MessageEvent<unknown>) => {
       if (
@@ -807,14 +943,97 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
             <button type="button" className="pc-primary pc-stage-decor-apply" disabled={decorBusy} onClick={() => void saveStageDecor()}>{decorBusy ? '保存中…' : '应用氛围'}</button>
           </section>
 
-          <details className="pc-advanced-drawer pc-live-engine-drawer">
-            <summary>外接 GPU 全身真人引擎（LiveTalking / MuseTalk / EchoMimicV3）</summary>
+          <section className="pc-gpu-workbench" aria-label="LiveTalking GPU 全身真人引擎">
+            <header className="pc-gpu-workbench-header">
+              <div>
+                <p className="pc-eyebrow">LIVETALKING · WEBRTC</p>
+                <h3>LiveTalking GPU 全身真人引擎（推荐正式开播）</h3>
+              </div>
+              <span className={`pc-gpu-status-pill ${engineStatusTone}`} role="status">
+                <i aria-hidden="true" />{engineStatusLabel}
+              </span>
+            </header>
+            <div className="pc-gpu-settings-grid">
+              <label className="pc-gpu-toggle">
+                <input type="checkbox" checked={liveEngine.enabled} onChange={(event) => setLiveEngine((current) => ({ ...current, enabled: event.target.checked }))} />
+                启用 GPU 全身真人引擎
+              </label>
+              <label className="pc-gpu-toggle">
+                <input type="checkbox" checked={liveEngine.push_audio} onChange={(event) => setLiveEngine((current) => ({ ...current, push_audio: event.target.checked }))} />
+                推送火山语音同步口型
+              </label>
+              <label className="pc-gpu-url">
+                LiveTalking 服务地址
+                <input value={liveEngine.base_url} onChange={(event) => setLiveEngine((current) => ({ ...current, base_url: event.target.value }))} placeholder="http://127.0.0.1:8010" />
+              </label>
+            </div>
+            <div className="pc-gpu-button-row">
+              <button type="button" className="pc-compact" disabled={engineBusy} onClick={() => void probeLiveEngine()}>{engineBusy ? '测试中…' : '测试连通'}</button>
+              <button type="button" className="pc-primary pc-compact" disabled={engineBusy} onClick={() => void saveLiveEngine()}>{engineBusy ? '保存中…' : '保存引擎设置'}</button>
+              <button type="button" className="pc-danger pc-compact" disabled={engineActionBusy} onClick={() => void interruptLiveEngine()}>{engineActionBusy ? '处理中…' : '紧急打断播报'}</button>
+            </div>
+            {(actionFeedback || engineProbe) && (
+              <p className="pc-gpu-feedback" role="status">{actionFeedback || engineProbe}</p>
+            )}
+
+            <div className="pc-gpu-actions-bar">
+              <h4>实时动作编排遥控（LiveTalking /set_audiotype）</h4>
+              <div className="pc-gpu-action-presets">
+                {LIVE_TALKING_ACTIONS.map(({ audiotype }) => (
+                  <button
+                    key={audiotype}
+                    type="button"
+                    className={engineStatus?.current_audiotype === audiotype || lastAppliedAudiotype === audiotype ? 'is-active' : ''}
+                    aria-pressed={engineStatus?.current_audiotype === audiotype || lastAppliedAudiotype === audiotype}
+                    disabled={engineActionBusy || !engineStatus?.enabled}
+                    onClick={() => void applyLiveTalkingAction(audiotype)}
+                  >
+                    {audiotype} · {LIVE_TALKING_ACTION_LABELS[audiotype]}
+                  </button>
+                ))}
+              </div>
+              <div className="pc-gpu-custom-action">
+                <label htmlFor="livetalking-custom-audiotype">自定义编号</label>
+                <input
+                  id="livetalking-custom-audiotype"
+                  type="number"
+                  min={0}
+                  max={99}
+                  step={1}
+                  value={customAudiotype}
+                  onChange={(event) => setCustomAudiotype(event.target.value)}
+                  aria-label="自定义 LiveTalking 动作编号"
+                />
+                <button type="button" className="pc-compact" disabled={engineActionBusy || !engineStatus?.enabled} onClick={() => void applyCustomAudiotype()}>切换</button>
+              </div>
+            </div>
+          </section>
+
+          <details className="pc-advanced-drawer pc-gpu-guide">
+            <summary>3 步一键启动 4090 / Windows 显卡引擎（AutoDL · 恒源云 · Win 独显）</summary>
             <div className="pc-advanced-content">
-              <label className="pc-stage-decor-toggle"><input type="checkbox" checked={liveEngine.enabled} onChange={(event) => setLiveEngine((current) => ({ ...current, enabled: event.target.checked }))} />启用远程 GPU 实时引擎</label>
-              <label>LiveTalking 服务地址<input value={liveEngine.base_url} onChange={(event) => setLiveEngine((current) => ({ ...current, base_url: event.target.value }))} placeholder="http://127.0.0.1:8010" /></label>
-              <p className="pc-muted">lipku / LiveTalking WebRTC `/offer` + `/humanaudio`，提供 GPU 实时全身口型与走舞。</p>
-              <div className="pc-actions pc-live-engine-actions"><button type="button" className="pc-compact" disabled={engineBusy} onClick={() => void probeLiveEngine()}>{engineBusy ? '测试中…' : '测试引擎连通'}</button><button type="button" className="pc-primary" disabled={engineBusy} onClick={() => void saveLiveEngine()}>{engineBusy ? '保存中…' : '保存引擎设置'}</button></div>
-              {engineProbe && <p className="pc-muted" role="status">{engineProbe}</p>}
+              <div className="pc-gpu-guide-tabs" role="tablist" aria-label="GPU 部署指南">
+                <button type="button" role="tab" aria-controls="pc-gpu-guide-cloud" aria-selected={guideTab === 'cloud'} className={guideTab === 'cloud' ? 'is-active' : ''} onClick={() => setGuideTab('cloud')}>云端 GPU（AutoDL / 恒源云）</button>
+                <button type="button" role="tab" aria-controls="pc-gpu-guide-windows" aria-selected={guideTab === 'windows'} className={guideTab === 'windows' ? 'is-active' : ''} onClick={() => setGuideTab('windows')}>本机 Windows N 卡</button>
+              </div>
+              {guideTab === 'cloud' ? (
+                <div id="pc-gpu-guide-cloud" className="pc-gpu-guide-steps" role="tabpanel">
+                  <p><strong>1.</strong> 在仓库的 <code>deploy/gpu-worker/raw_videos/</code> 放入 <code>anchor.mp4</code>，并按需把动作视频放入 <code>raw_videos/actions/*.mp4</code>。</p>
+                  <div className="pc-gpu-cmd-box"><pre><code>mkdir -p deploy/gpu-worker/raw_videos/actions</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-prepare', 'mkdir -p deploy/gpu-worker/raw_videos/actions')}>{copiedCommand === 'cloud-prepare' ? '已复制' : '复制'}</button></div>
+                  <p><strong>2.</strong> 在 AutoDL / 恒源云 GPU 实例的仓库根目录运行一键部署。脚本会配置 Python 与模型、克隆 LiveTalking、调用素材预处理，再于 <code>8010</code> 端口启动服务。</p>
+                  <div className="pc-gpu-cmd-box"><pre><code>bash deploy/gpu-worker/oneclick-autodl.sh</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-start', 'bash deploy/gpu-worker/oneclick-autodl.sh')}>{copiedCommand === 'cloud-start' ? '已复制' : '复制'}</button></div>
+                  <p><strong>3.</strong> 用平台端口映射，或从本地建立 SSH 转发，然后把服务地址填为 <code>http://127.0.0.1:8010</code>。</p>
+                  <div className="pc-gpu-cmd-box"><pre><code>ssh -CNg -L 8010:127.0.0.1:8010 -p &lt;ssh_port&gt; root@&lt;host&gt;</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-tunnel', 'ssh -CNg -L 8010:127.0.0.1:8010 -p <ssh_port> root@<host>')}>{copiedCommand === 'cloud-tunnel' ? '已复制' : '复制'}</button></div>
+                </div>
+              ) : (
+                <div id="pc-gpu-guide-windows" className="pc-gpu-guide-steps" role="tabpanel">
+                  <p><strong>1.</strong> 安装 NVIDIA 驱动、WSL2 与 Docker Desktop，并在仓库的 <code>deploy/gpu-worker/raw_videos/</code> 放入 <code>anchor.mp4</code> 和可选的 <code>raw_videos/actions/*.mp4</code>。</p>
+                  <p><strong>2.</strong> 在 WSL2 GPU worker 环境先准备好 LiveTalking 代码仓库、模型权重和 Python 依赖，再从仓库根目录运行素材预处理。处理结果会生成供 Windows 一键启动脚本使用的头像与动作帧。</p>
+                  <div className="pc-gpu-cmd-box"><pre><code>cd deploy/gpu-worker &amp;&amp; bash prepare-videos.sh</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('windows-prepare', 'cd deploy/gpu-worker && bash prepare-videos.sh')}>{copiedCommand === 'windows-prepare' ? '已复制' : '复制'}</button></div>
+                  <p><strong>3.</strong> 回到 Windows PowerShell，在 PersonaCast 仓库根目录运行一键部署脚本，等待服务完成预热后连接 <code>http://127.0.0.1:8010</code>。</p>
+                  <div className="pc-gpu-cmd-box"><pre><code>powershell -ExecutionPolicy Bypass -File deploy\gpu-worker\oneclick-windows.ps1</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('windows-start', 'powershell -ExecutionPolicy Bypass -File deploy\\gpu-worker\\oneclick-windows.ps1')}>{copiedCommand === 'windows-start' ? '已复制' : '复制'}</button></div>
+                </div>
+              )}
             </div>
           </details>
 

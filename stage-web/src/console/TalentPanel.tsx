@@ -26,6 +26,7 @@ function emptyTalent(): TalentDraft {
     trigger_on_gift: false,
     min_gift_value: 0,
     enabled: true,
+    livetalking_audiotype: null,
   };
 }
 
@@ -40,6 +41,7 @@ function talentRequest(talent: TalentClip): TalentDraft {
     trigger_on_gift: talent.trigger_on_gift,
     min_gift_value: talent.min_gift_value,
     enabled: talent.enabled,
+    livetalking_audiotype: talent.livetalking_audiotype ?? null,
   };
 }
 
@@ -103,12 +105,18 @@ export function TalentPanel() {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const audiotype = draft.livetalking_audiotype;
+    if (audiotype !== null && (!Number.isInteger(audiotype) || audiotype < 0 || audiotype > 99)) {
+      setError('LiveTalking 动作编号须为 0–99 的整数，留空则不指定动作。');
+      return;
+    }
     const request: TalentCreateRequest = {
       ...draft,
       name: draft.name.trim(),
       video_url: draft.video_url.trim(),
       bgm_url: draft.bgm_url.trim(),
       trigger_keywords: keywordsText.split(/[,，]/).map((keyword) => keyword.trim()).filter(Boolean),
+      livetalking_audiotype: audiotype,
     };
     if (!request.name || !request.video_url) {
       setError('请填写才艺名称并上传或填写动作视频 URL。');
@@ -261,6 +269,9 @@ export function TalentPanel() {
               <button className="pc-talent-select" type="button" aria-current={talent.id === selectedId ? 'true' : undefined} onClick={() => selectTalent(talent)}>
                 <strong>{talent.name}</strong>
                 <span className="pc-talent-category">{CATEGORY_LABELS[talent.category]}</span>
+                {talent.livetalking_audiotype !== null && talent.livetalking_audiotype !== undefined && (
+                  <span className="pc-talent-gpu-badge">GPU #{talent.livetalking_audiotype}</span>
+                )}
                 <small>{triggerSummary(talent)}</small>
               </button>
               <button className="pc-compact pc-talent-perform" type="button" aria-busy={busy} disabled={busy || !talent.enabled} onClick={() => void perform(talent)}>
@@ -317,6 +328,21 @@ export function TalentPanel() {
                 ...current,
                 duration_sec: event.target.value === '' ? null : Number(event.target.value),
               }))} />
+            </label>
+            <label>
+              LiveTalking 动作编号（可选，0–99）
+              <input
+                type="number"
+                min={0}
+                max={99}
+                step={1}
+                value={draft.livetalking_audiotype ?? ''}
+                placeholder="留空仅播本地视频，如填 4 对应跳舞"
+                onChange={(event) => setDraft((current) => ({
+                  ...current,
+                  livetalking_audiotype: event.target.value === '' ? null : Number(event.target.value),
+                }))}
+              />
             </label>
 
             <div className="pc-talent-trigger-row pc-wide">

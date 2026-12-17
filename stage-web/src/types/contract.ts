@@ -226,6 +226,27 @@ export interface LiveEngineOfferData {
   sessionid: number;
 }
 
+export interface LiveEngineStatusData {
+  enabled: boolean;
+  base_url: string;
+  push_audio: boolean;
+  active_sessionid: number | null;
+  current_audiotype: number;
+  speaking: boolean;
+}
+
+export interface LiveEngineActionRequest {
+  audiotype: number;
+  reinit?: boolean;
+}
+
+export interface LiveEngineActionData {
+  applied: boolean;
+  audiotype: number;
+  sessionid: number | null;
+  message: string;
+}
+
 export interface ScreenCaptureConfig {
   enabled: boolean;
   fps: number;
@@ -354,6 +375,7 @@ export interface TalentClip {
   trigger_on_gift: boolean;
   min_gift_value: number;
   enabled: boolean;
+  livetalking_audiotype?: number | null;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -370,6 +392,7 @@ export type TalentCreateRequest = Pick<
     | "trigger_on_gift"
     | "min_gift_value"
     | "enabled"
+    | "livetalking_audiotype"
   >
 >;
 export type TalentUpdateRequest = Partial<{
