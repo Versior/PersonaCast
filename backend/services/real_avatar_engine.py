@@ -371,8 +371,8 @@ class RealAvatarEngine:
         return source_path if source_path.is_file() else None
 
     @staticmethod
-    def _demo_portrait_path(filename: str = "portrait.webp") -> Path | None:
-        if filename not in {"portrait.webp", "real-story.webp", "real-male.webp"}:
+    def _demo_portrait_path(filename: str = "real-ecommerce.webp") -> Path | None:
+        if filename not in {"real-ecommerce.webp", "portrait.webp", "real-story.webp", "real-male.webp"}:
             return None
         bundle_root = getattr(sys, "_MEIPASS", None)
         candidates = []
@@ -383,7 +383,10 @@ class RealAvatarEngine:
             Path(__file__).resolve().parent.parent / "static" / "demo" / filename,
             repository_root / "stage-web" / "public" / "demo" / filename,
         ))
-        return next((path for path in candidates if path.is_file()), None)
+        path = next((candidate for candidate in candidates if candidate.is_file()), None)
+        if path is None and filename == "real-ecommerce.webp":
+            return RealAvatarEngine._demo_portrait_path("portrait.webp")
+        return path
 
     @staticmethod
     def _audio_features(np: Any, audio: Any) -> Any:

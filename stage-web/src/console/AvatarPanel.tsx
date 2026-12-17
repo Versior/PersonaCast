@@ -55,6 +55,9 @@ type BuiltInAvatar = {
 };
 
 const SIDECAR_ORIGIN = 'http://127.0.0.1:8765';
+const CANONICAL_DEMO_MODEL_PATHS: Readonly<Record<string, string>> = {
+  '/demo/portrait.webp': '/demo/real-ecommerce.webp',
+};
 
 const BUILT_INS: BuiltInAvatar[] = [
   {
@@ -62,8 +65,8 @@ const BUILT_INS: BuiltInAvatar[] = [
     title: '林知夏 · 电商带货',
     subtitle: '棚拍透明抠图 · 开箱即用',
     badge: '内置真人',
-    modelPath: '/demo/portrait.webp',
-    thumbnailUrl: '/demo/portrait.webp',
+    modelPath: '/demo/real-ecommerce.webp',
+    thumbnailUrl: '/demo/real-ecommerce.webp',
     group: 'real',
   },
   {
@@ -118,7 +121,8 @@ function findBuiltInAvatar({
   try {
     const url = new URL(mediaUrl(model_url), SIDECAR_ORIGIN);
     if (url.origin !== SIDECAR_ORIGIN) return undefined;
-    return BUILT_INS.find((preset) => preset.id === avatar_type && preset.modelPath === url.pathname);
+    const modelPath = CANONICAL_DEMO_MODEL_PATHS[url.pathname] ?? url.pathname;
+    return BUILT_INS.find((preset) => preset.id === avatar_type && preset.modelPath === modelPath);
   } catch {
     return undefined;
   }

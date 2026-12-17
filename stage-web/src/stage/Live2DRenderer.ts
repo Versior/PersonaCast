@@ -288,7 +288,7 @@ export class Live2DRenderer implements AvatarRenderer {
         this.grid[index + 1] = height * (
           v +
           mouthDistance * lip * this.smooth.mouth * (0.18 + this.expressionWeights.surprised * 0.035) -
-          eyeDistance * eye * 0.94 +
+          eyeDistance * eyes * eye * 0.94 +
           (v - (ILLUSTRATION_EYE_Y - 0.045)) * brow * browMotion
         );
       }

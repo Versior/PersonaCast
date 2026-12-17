@@ -2,7 +2,7 @@ import { mediaUrl } from '@/lib/api';
 import type { AvatarState, Emotion, Motion, RealFrame } from '@/types/contract';
 import type { AvatarFrame, AvatarRenderer } from './AvatarCanvas';
 
-const DEMO_IMAGE = '/demo/portrait.webp';
+const DEMO_IMAGE = '/demo/real-ecommerce.webp';
 const FADE_SECONDS = 0.12;
 export const PORTRAIT_MESH_COLS = 20;
 const MESH_STRIDE = (PORTRAIT_MESH_COLS + 1) * 2;
@@ -22,6 +22,7 @@ type FaceLandmarks = {
 
 const FACE_LANDMARKS: Array<{ suffix: string; landmarks: FaceLandmarks }> = [
   { suffix: '/demo/portrait.webp', landmarks: { eyeY: 0.275, leftEyeX: 0.38, rightEyeX: 0.62, mouthY: 0.392 } },
+  { suffix: '/demo/real-ecommerce.webp', landmarks: { eyeY: 0.275, leftEyeX: 0.38, rightEyeX: 0.62, mouthY: 0.392 } },
   { suffix: '/demo/real-story.webp', landmarks: { eyeY: 0.285, leftEyeX: 0.38, rightEyeX: 0.62, mouthY: 0.405 } },
   { suffix: '/demo/real-male.webp', landmarks: { eyeY: 0.315, leftEyeX: 0.38, rightEyeX: 0.62, mouthY: 0.460 } },
   { suffix: '/demo/anime-2d.webp', landmarks: { eyeY: 0.310, leftEyeX: 0.415, rightEyeX: 0.585, mouthY: 0.398 } },

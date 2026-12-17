@@ -153,8 +153,10 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def static_cache_headers(request: Request, call_next: Any) -> Any:
         response = await call_next(request)
-        if request.url.path.startswith(("/assets/", "/demo/")) and response.status_code == 200:
+        if request.url.path.startswith("/assets/") and response.status_code == 200:
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif request.url.path.startswith("/demo/") and response.status_code == 200:
+            response.headers["Cache-Control"] = "no-cache"
         elif request.url.path.startswith("/media/") and response.status_code == 200:
             response.headers["Cache-Control"] = "public, max-age=3600"
         return response
