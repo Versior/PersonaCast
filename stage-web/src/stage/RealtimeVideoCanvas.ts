@@ -229,8 +229,9 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
       return;
     }
 
+    const videoUrl = clip.video_url;
     this.cancelPendingStageClip();
-    this.stageClipPending = this.createStageClipPlayer(clip);
+    this.stageClipPending = this.createStageClipPlayer(clip, videoUrl);
   }
 
   private async decodeFrame() {
@@ -295,9 +296,9 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
           this.previous = null;
         }
         const video = this.current.video;
-        c.globalAlpha = mix;
+        this.context.globalAlpha = mix;
         this.drawContained(video, video.videoWidth, video.videoHeight);
-        c.globalAlpha = 1;
+        this.context.globalAlpha = 1;
         return;
       }
     }
@@ -327,7 +328,7 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
     this.previous = null;
   }
 
-  private createStageClipPlayer(payload: StageClipPayload): StageClipPlayer {
+  private createStageClipPlayer(payload: StageClipPayload, videoUrl: string): StageClipPlayer {
     const video = document.createElement('video');
     const player: StageClipPlayer = {
       video,
@@ -347,7 +348,7 @@ export class RealtimeVideoCanvas implements AvatarRenderer {
     video.addEventListener('canplay', player.readyListener);
     video.addEventListener('ended', player.endedListener);
     video.addEventListener('error', player.errorListener);
-    video.src = mediaUrl(payload.video_url);
+    video.src = mediaUrl(videoUrl);
     video.load();
     return player;
   }
