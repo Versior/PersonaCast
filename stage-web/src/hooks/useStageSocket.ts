@@ -25,6 +25,7 @@ const SERVER_MESSAGE_TYPES = new Set<ServerMessageType>([
   "product_update",
   "story_vote_update",
   "hardware_telemetry",
+  "stage_clip",
   "real_frame",
   "pong",
 ]);

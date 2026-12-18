@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
 import { startMicCapture, type MicCaptureSession } from '@/lib/micCapture';
 import { MODES } from '@/types/contract';
-import type { ComplianceAuditData, DanmakuEvent, HealthData, Mode, MonitorStatusData, Product, ProductSelectData, ServerMessage, SessionHistoryData, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
+import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, MonitorStatusData, Product, ProductSelectData, ServerMessage, SessionHistoryData, StageClipPayload, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
 import { useStageSocket, type StageSocketStatus } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
@@ -122,6 +122,8 @@ export function ConsoleApp() {
   const [events, setEvents] = useState<DanmakuEvent[]>([]);
   const [vote, setVote] = useState<StoryState | null>(null);
   const [subtitle, setSubtitle] = useState<SubtitleDelta | null>(null);
+  const [stageClip, setStageClip] = useState<StageClipPayload | null>(null);
+  const [hardwareTelemetry, setHardwareTelemetry] = useState<HardwareTelemetry | null>(null);
   const [toast, setToast] = useState('');
   const [actionError, setActionError] = useState('');
   const [history, setHistory] = useState<SessionHistoryData | null>(null);
@@ -170,8 +172,10 @@ export function ConsoleApp() {
       case 'state_snapshot':
         setActiveProductId(message.payload.active_product?.id ?? null);
         setVote(message.payload.story_state);
-        if (!message.payload.session_active) setSubtitle(null);
+        if (!message.payload.session_active) { setSubtitle(null); setStageClip(null); setHardwareTelemetry(null); }
         break;
+      case 'stage_clip': setStageClip(message.payload); break;
+      case 'hardware_telemetry': setHardwareTelemetry(message.payload); break;
       case 'product_update':
         setProducts(message.payload.products);
         setActiveProductId(message.payload.active_product_id);
@@ -191,7 +195,7 @@ export function ConsoleApp() {
     }
   }, []);
   const { status, latency_ms: latencyMs, last_snapshot: snapshot, send } = useStageSocket({ role: 'console', onMessage: handleSocketMessage });
-  const { hardware } = useHardware({ snapshot });
+  const { hardware, loading: hardwareLoading, error: hardwareError } = useHardware({ snapshot });
   const refreshHealth = useCallback(async () => {
     try { setHealth(await api.getHealth()); setHealthError(''); }
     catch (cause) { setHealth(null); setHealthError(cause instanceof Error ? cause.message : String(cause)); }
@@ -619,8 +623,8 @@ export function ConsoleApp() {
     setSection('talents');
   }
 
-  return <div className="pc-console">
-    <aside className="pc-sidebar">
+  return <div className={`pc-console${section === 'overview' ? ' pc-console-desk' : ''}`}>
+    <aside className="pc-sidebar" hidden={section === 'overview'}>
       <button type="button" className="pc-brand" onClick={() => setSection('overview')} aria-label="PersonaCast 总览"><span className="pc-brand-mark">P</span><span>PersonaCast</span></button>
       <nav aria-label="控制台">
         {navigationGroups.map((group) => <div className="pc-nav-group" key={group.label}>
@@ -651,8 +655,8 @@ export function ConsoleApp() {
         {latencyMs !== null && status === 'open' && <small>{latencyMs} ms</small>}
       </div>
     </aside>
-    <main className="pc-main">
-      <header className="pc-topbar">
+    <main className={section === 'overview' ? "pc-desk-main" : "pc-main"}>
+      <header className="pc-topbar" hidden={section === 'overview'}>
         <h1>{sections.find((item) => item.id === section)?.label ?? '总览'}</h1>
         <div className="pc-session-controls">
           <div className="pc-mode-segmented" role="group" aria-label="直播模式">
@@ -671,11 +675,51 @@ export function ConsoleApp() {
           <button type="button" className="pc-danger pc-topbar-interrupt" aria-busy={working} title={active ? '立即打断当前播报' : '直播开始后可使用急停打断'} disabled={!active || working} onClick={() => void emergencyInterrupt()}>急停打断 <kbd>⌘⇧X</kbd></button>
         </div>
       </header>
-      <div className="pc-content">
+      <div className={section === 'overview' ? "pc-desk-content" : "pc-content"}>
         {health && !compatible && <p className="pc-error" role="alert">服务协议 {health.contract_version} 与本控制台不兼容，开播已停用。</p>}
         {healthError && <p className="pc-error" role="alert">健康检查失败 · {healthError} <button type="button" onClick={() => void refreshHealth()}>重新检查</button></p>}
         {actionError && <div className="pc-error pc-action-error" role="alert"><span>{actionError}</span>{/(缺少配置|CONFIG_INCOMPLETE)/.test(actionError) && <button type="button" onClick={() => { setActionError(''); openConfigTab('llm'); }}>前往设置</button>}<button type="button" onClick={() => setActionError('')}>关闭</button></div>}
-        <div className="pc-section-stack" hidden={section !== 'overview'}>
+        {section === 'overview' && <div className="pc-desk-main-inner"><div className="pc-desk-content-inner">          <LiveCockpit
+            products={products}
+            activeProductId={activeProductId}
+            currentSlotIndex={currentSlotIndex}
+            events={events}
+            avatar={snapshot?.avatar ?? null}
+            stageClip={stageClip}
+            hardware={hardware}
+            hardwareLoading={hardwareLoading}
+            hardwareError={hardwareError ?? ""}
+            hardwareTelemetry={hardwareTelemetry}
+            stories={stories}
+            mode={currentMode}
+            connected={status === 'open'}
+            compatible={compatible}
+            working={working}
+            latencyMs={latencyMs}
+            elapsedSeconds={elapsedSeconds}
+            llmReadiness={llmReadiness}
+            ttsReadiness={ttsReadiness}
+            llmReady={health ? health.llm_configured : null}
+            ttsReady={health ? health.tts_connected : null}
+            healthError={healthError}
+            onModeChange={updateMode}
+            onToggleSession={toggleSession}
+            onEmergencyInterrupt={emergencyInterrupt}
+            previewIframeRef={previewIframeRef}
+            previewSrc={stablePreviewUrl}
+            stageLayout={stageLayout}
+            previewMuted={previewMuted}
+            previewVisible={previewVisible}
+            onStageLayoutChange={setStageLayout}
+            onPreviewMutedChange={setPreviewMuted}
+            onPreviewVisibleChange={setPreviewVisible}
+            onCopyStage={() => copyStage()}
+            onOpenStage={openStage}
+            onNavigate={setSection}
+            onProductSelected={handleProductSelected}
+            statusLabel={statusLabel}
+            sessionActive={active}
+          /><details className="pc-desk-advanced"><summary>高级设置 / 开播准备</summary><div className="pc-desk-advanced-body"><nav className="pc-desk-nav" aria-label="控制台导航">{sections.filter(({ id }) => id !== 'overview').map(({ id, label }) => <button type="button" key={id} onClick={() => setSection(id)}>{sectionIcons[id]} {label}</button>)}</nav><div className="pc-section-stack" hidden={section !== 'overview'}>
           <section className="pc-readiness-bar" aria-label="开播准备与延迟遥测">
             <div className="pc-readiness-status">
               <span className="pc-muted">API 就绪</span>
@@ -730,27 +774,7 @@ export function ConsoleApp() {
             onOpenStageWindow={(layout) => openDesktopStage(layout)}
             onCopyUrl={copyDirectUrl}
           />
-          <LiveCockpit
-            products={products}
-            activeProductId={activeProductId}
-            currentSlotIndex={currentSlotIndex}
-            events={events}
-            avatar={snapshot?.avatar ?? null}
-            previewIframeRef={previewIframeRef}
-            previewSrc={stablePreviewUrl}
-            stageLayout={stageLayout}
-            previewMuted={previewMuted}
-            previewVisible={previewVisible}
-            onStageLayoutChange={setStageLayout}
-            onPreviewMutedChange={setPreviewMuted}
-            onPreviewVisibleChange={setPreviewVisible}
-            onCopyStage={() => copyStage()}
-            onOpenStage={openStage}
-            onNavigate={setSection}
-            onProductSelected={handleProductSelected}
-            statusLabel={statusLabel}
-            sessionActive={active}
-          />
+
           <details className="pc-panel pc-advanced-drawer pc-chat-workbench">
             <summary className="pc-heading">
               <h2>实时对话与多轮记忆工作台</h2>
@@ -815,7 +839,7 @@ export function ConsoleApp() {
               {chatError && <p className="pc-error" role="alert">{chatError}</p>}
             </div>
           </details>
-        </div>
+        </div></div></details></div></div>}
         {section === 'config' && <ConfigPanel initialTab={configInitialTab} onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
