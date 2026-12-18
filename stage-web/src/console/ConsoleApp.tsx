@@ -624,7 +624,7 @@ export function ConsoleApp() {
   }
 
   return <div className={`pc-console${section === 'overview' ? ' pc-console-desk' : ''}`}>
-    <aside className="pc-sidebar" hidden={section === 'overview'}>
+    <aside className="pc-sidebar">
       <button type="button" className="pc-brand" onClick={() => setSection('overview')} aria-label="PersonaCast 总览"><span className="pc-brand-mark">P</span><span>PersonaCast</span></button>
       <nav aria-label="控制台">
         {navigationGroups.map((group) => <div className="pc-nav-group" key={group.label}>
@@ -656,7 +656,7 @@ export function ConsoleApp() {
       </div>
     </aside>
     <main className={section === 'overview' ? "pc-desk-main" : "pc-main"}>
-      <header className="pc-topbar" hidden={section === 'overview'}>
+      <header className="pc-topbar">
         <h1>{sections.find((item) => item.id === section)?.label ?? '总览'}</h1>
         <div className="pc-session-controls">
           <div className="pc-mode-segmented" role="group" aria-label="直播模式">
@@ -720,7 +720,7 @@ export function ConsoleApp() {
             onProductSelected={handleProductSelected}
             statusLabel={statusLabel}
             sessionActive={active}
-          /><details className="pc-desk-advanced"><summary>高级设置 / 开播准备</summary><div className="pc-desk-advanced-body"><nav className="pc-desk-nav" aria-label="控制台导航">{sections.filter(({ id }) => id !== 'overview').map(({ id, label }) => <button type="button" key={id} onClick={() => setSection(id)}>{sectionIcons[id]} {label}</button>)}</nav><div className="pc-section-stack" hidden={section !== 'overview'}>
+          /><details className="pc-desk-advanced"><summary>高级设置 / 开播准备</summary><div className="pc-desk-advanced-body"><nav className="pc-desk-nav" aria-label="控制台导航">{sections.filter(({ id }) => id !== 'overview').map(({ id, label }) => <button type="button" key={id} onClick={() => setSection(id)}>{sectionIcons[id]} {label}</button>)}</nav><div className="pc-section-stack">
           <section className="pc-readiness-bar" aria-label="开播准备与延迟遥测">
             <div className="pc-readiness-status">
               <span className="pc-muted">API 就绪</span>

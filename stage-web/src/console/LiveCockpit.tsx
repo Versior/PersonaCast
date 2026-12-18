@@ -498,10 +498,19 @@ export function LiveCockpit(props: LiveCockpitProps) {
   const subtitleMeta = subtitle
     ? `${speakerNames[subtitle.speaker]} · ${subtitle.is_final ? "已定稿" : "播报中"}`
     : "暂无台词";
+  const aiStateText = engine.loading
+    ? "AI 读取中…"
+    : engine.error
+      ? "AI 状态失败"
+      : engine.value
+        ? engine.value.speaking
+          ? "AI 播报中"
+          : "AI 空闲"
+        : "AI —";
 
   return (
-    <div className="pc-desk">
-      <header className="pc-desk-topbar">
+    <div className="pc-desk nd-desk">
+      <header className="pc-desk-topbar nd-command-rail">
         <div className="pc-desk-brand">
           <b>PersonaCast</b>
           <strong>直播驾驶舱</strong>
@@ -575,8 +584,8 @@ export function LiveCockpit(props: LiveCockpitProps) {
         </div>
       </header>
 
-      <div className="pc-desk-grid">
-        <section className="pc-desk-panel pc-desk-assets">
+      <div className="pc-desk-grid nd-main-grid">
+        <section className="pc-desk-panel pc-desk-assets nd-asset-rail">
           <div className="pc-desk-heading">
             <h2>素材 / 货盘</h2>
             <small>
@@ -760,7 +769,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
           </button>
         </section>
 
-        <section className="pc-desk-panel pc-desk-stage">
+        <section className="pc-desk-panel pc-desk-stage nd-stage-hero">
           <div className="pc-desk-heading">
             <h2>节目画面</h2>
             <span>{modeNames[mode]}</span>
@@ -824,6 +833,13 @@ export function LiveCockpit(props: LiveCockpitProps) {
               </button>
             )}
           </div>
+          <div className="pc-desk-subtitle pc-desk-footer-button nd-stage-subtitle">
+            <div className="pc-desk-subtitle-head">
+              <b>实时台词</b>
+              <span>{subtitleMeta}</span>
+            </div>
+            <p>{subtitleText}</p>
+          </div>
           <div className="pc-desk-stage-actions">
             <button
               aria-pressed={stageLayout === "landscape"}
@@ -864,8 +880,29 @@ export function LiveCockpit(props: LiveCockpitProps) {
           </div>
         </section>
 
-        <div className="pc-desk-side">
-          <section className="pc-desk-panel pc-desk-avatar">
+        <div className="pc-desk-side nd-inspector">
+          <section className="pc-desk-panel pc-desk-avatar nd-inspector-card">
+            <div className="pc-desk-heading">
+              <h2>当前商品</h2>
+              <button onClick={() => onNavigate("products")}>商品管理</button>
+            </div>
+            {activeProduct ? (
+              <div className="pc-desk-facts">
+                <span>商品</span>
+                <b>{activeProduct.name}</b>
+                <span>价格</span>
+                <b>{price(activeProduct.price)}</b>
+                <span>库存</span>
+                <b>{activeProduct.stock == null ? "库存不限" : activeProduct.stock}</b>
+                <span>讲解进度</span>
+                <b>
+                  卖点 {slot + 1} / {activeProduct.selling_points.length}
+                </b>
+              </div>
+            ) : (
+              <p className="pc-desk-state">尚未指定当前主讲商品</p>
+            )}
+            <hr />
             <div className="pc-desk-heading">
               <h2>数字人</h2>
               <button onClick={() => onNavigate("avatar")}>形象与图层</button>
@@ -917,17 +954,10 @@ export function LiveCockpit(props: LiveCockpitProps) {
             </div>
           </section>
 
-          <section className="pc-desk-panel pc-desk-ai">
+          <section className="pc-desk-panel pc-desk-ai nd-inspector-card">
             <div className="pc-desk-heading">
-              <h2>AI 自动中控</h2>
+              <h2>AI 监控</h2>
               <button onClick={() => onNavigate("operator")}>规则与场控</button>
-            </div>
-            <div className="pc-desk-subtitle">
-              <div className="pc-desk-subtitle-head">
-                <b>实时台词</b>
-                <span>{subtitleMeta}</span>
-              </div>
-              <p>{subtitleText}</p>
             </div>
             <div className="pc-desk-engine">
               {engine.loading
@@ -960,8 +990,8 @@ export function LiveCockpit(props: LiveCockpitProps) {
         </div>
       </div>
 
-      <div className="pc-desk-lower">
-        <section className="pc-desk-panel pc-desk-queue">
+      <div className="pc-desk-lower nd-bottom-deck">
+        <section className="pc-desk-panel pc-desk-queue nd-bottom-queue">
           <div className="pc-desk-heading">
             <h2>SKU 队列</h2>
             <span>
@@ -1016,10 +1046,12 @@ export function LiveCockpit(props: LiveCockpitProps) {
           </div>
         </section>
 
-        <section className="pc-desk-panel pc-desk-danmaku">
+        <section className="pc-desk-panel pc-desk-danmaku nd-event-flow">
           <div className="pc-desk-heading">
             <h2>实时弹幕</h2>
-            <span>{events.length}</span>
+            <span>
+              {aiStateText} · {events.length}
+            </span>
           </div>
           {orderedEvents.length ? (
             orderedEvents.map((e) => (
@@ -1038,7 +1070,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
           )}
         </section>
 
-        <section className="pc-desk-panel pc-desk-handoff">
+        <section className="pc-desk-panel pc-desk-handoff nd-event-flow">
           <div className="pc-desk-heading">
             <h2>接管队列</h2>
             <span>{handoffs.value ? visibleHandoffs.length : "—"}</span>
@@ -1066,7 +1098,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
           <button onClick={() => onNavigate("operator")}>前往人工接管</button>
         </section>
 
-        <section className="pc-desk-panel pc-desk-metrics">
+        <section className="pc-desk-panel pc-desk-metrics nd-bottom-metrics">
           <div className="pc-desk-heading">
             <h2>监控指标</h2>
             <span>
@@ -1132,7 +1164,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
         </section>
       </div>
 
-      <details className="pc-desk-sim">
+      <details className="pc-desk-sim nd-sim-drawer">
         <summary>
           离线模拟弹幕
           <span>{sessionActive ? "开播中已禁用" : "未开播可用"}</span>
@@ -1174,7 +1206,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
         </div>
       </details>
 
-      <details className="pc-desk-rules">
+      <details className="pc-desk-rules nd-drawer-summary">
         <summary>
           AI 互动中控 · 话术与规则{" "}
           <span>
