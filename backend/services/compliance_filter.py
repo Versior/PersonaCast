@@ -135,6 +135,7 @@ class ComplianceFilter:
         enabled: bool = True,
         terms_path: Path | None = None,
         terms: Iterable[str] | None = None,
+        custom_terms: Iterable[str] | None = None,
         audit_capacity: int = 256,
     ) -> None:
         self.enabled = enabled
@@ -161,14 +162,51 @@ class ComplianceFilter:
                         / "compliance_terms.txt"
                     )
             terms = self._read_terms(terms_path)
-        normalized_terms: list[tuple[str, int]] = []
+        self._base_terms: tuple[str, ...] = tuple(terms)
+        self._custom_terms: tuple[str, ...] = ()
         self._replacements: dict[int, str] = {}
-        for term_id, term in enumerate(terms, start=1):
-            term_text, separator, replacement = term.partition("|")
-            normalized, _ = _normalize_with_mapping(term_text.strip())
-            if normalized:
+        self._rebuild_matcher()
+        if custom_terms is not None:
+            self.set_custom_terms(custom_terms)
+
+    def set_custom_terms(self, custom_terms: Iterable[str]) -> None:
+        normalized_terms: set[str] = set()
+        cleaned_terms: list[str] = []
+        for term in custom_terms:
+            if not isinstance(term, str):
+                continue
+            cleaned = term.strip()
+            if not cleaned:
+                continue
+            normalized, _ = _normalize_with_mapping(cleaned)
+            if not normalized or normalized in normalized_terms:
+                continue
+            normalized_terms.add(normalized)
+            cleaned_terms.append(cleaned)
+        self._custom_terms = tuple(cleaned_terms)
+        self._rebuild_matcher()
+
+    def _rebuild_matcher(self) -> None:
+        normalized_terms: list[tuple[str, int]] = []
+        replacements: dict[int, str] = {}
+        seen_terms: set[str] = set()
+        term_id = 0
+        for terms, is_base_term in (
+            (self._base_terms, True),
+            (self._custom_terms, False),
+        ):
+            for term in terms:
+                term_text, separator, replacement = (
+                    term.partition("|") if is_base_term else (term, "", "")
+                )
+                normalized, _ = _normalize_with_mapping(term_text.strip())
+                if not normalized or normalized in seen_terms:
+                    continue
+                seen_terms.add(normalized)
+                term_id += 1
                 normalized_terms.append((normalized, term_id))
-                self._replacements[term_id] = replacement if separator else "***"
+                replacements[term_id] = replacement if separator else "***"
+        self._replacements = replacements
         self._matcher = _AhoCorasick(normalized_terms)
 
     @staticmethod

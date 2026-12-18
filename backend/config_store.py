@@ -111,6 +111,11 @@ class ProductsStore(JsonCollectionStore[list[dict[str, Any]]]):
         super().__init__("products.json", [])
 
 
+class KnowledgeStore(JsonCollectionStore[list[dict[str, Any]]]):
+    def __init__(self) -> None:
+        super().__init__("knowledge.json", [])
+
+
 class StoriesStore(JsonCollectionStore[list[dict[str, Any]]]):
     def __init__(self) -> None:
         super().__init__("stories.json", [])
@@ -157,6 +162,23 @@ class ConfigStore(JsonCollectionStore[dict[str, Any]]):
         },
         "danmaku_rules": [],
         "danmaku_ai_budget": 0,
+        "live_moderator": {
+            "welcome_enabled": False,
+            "welcome_cooldown_sec": 20,
+            "welcome_templates": [
+                "欢迎{user}来到直播间，想看哪款直接扣在公屏上哦！",
+                "哈喽{user}，欢迎新来的朋友，点个关注不迷路！",
+            ],
+            "gift_thanks_enabled": True,
+            "gift_min_value": 0,
+            "gift_templates": [
+                "超级感谢{user}送出的{gift}，祝老板发大财！",
+                "谢谢{user}的{gift}支持，爱你哟！",
+            ],
+            "blocked_keywords": [],
+            "blocked_users": [],
+        },
+        "custom_banned_words": [],
     }
     SECRET_PATHS = (("llm", "api_key"), ("tts", "access_token"))
 

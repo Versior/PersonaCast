@@ -82,6 +82,19 @@ function readCustomPhrases(): QuickPhrase[] {
   }
 }
 
+function normalizeBannedWords(value: string): string[] {
+  const seen = new Set<string>();
+  return value.split(/[,，\n]/).reduce<string[]>((words, rawWord) => {
+    const word = rawWord.trim().normalize('NFKC');
+    const key = word.toLocaleLowerCase();
+    if (word && !seen.has(key)) {
+      seen.add(key);
+      words.push(word);
+    }
+    return words;
+  }, []);
+}
+
 export function OperatorPanel({
   takeover,
   sessionActive,
@@ -111,11 +124,17 @@ export function OperatorPanel({
   ]);
   const [intervalSec, setIntervalSec] = useState(45);
   const [autoEnabled, setAutoEnabled] = useState(false);
+  const [randomRotation, setRandomRotation] = useState(true);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [bannedWordsText, setBannedWordsText] = useState('');
+  const [bannedBusy, setBannedBusy] = useState(false);
+  const [bannedError, setBannedError] = useState('');
+  const [bannedFeedback, setBannedFeedback] = useState('');
   const recorder = useRef<MicCaptureSession | null>(null);
   const micStopInProgress = useRef(false);
   const countdownRef = useRef(0);
   const rotationIndexRef = useRef(0);
+  const lastPhraseIdRef = useRef<string | null>(null);
   const autoRequestInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const onChangedRef = useRef(onChanged);
@@ -129,6 +148,7 @@ export function OperatorPanel({
     takeoverIsMic: takeover.action === 'mic',
     intervalSec,
     selectedPhrases,
+    randomRotation,
   });
   autoBroadcastRef.current = {
     enabled: autoEnabled,
@@ -137,6 +157,7 @@ export function OperatorPanel({
     takeoverIsMic: takeover.action === 'mic',
     intervalSec,
     selectedPhrases,
+    randomRotation,
   };
 
   useEffect(() => {
@@ -151,6 +172,18 @@ export function OperatorPanel({
     const validIds = new Set([...QUICK_PHRASES, ...customPhrases].map((phrase) => phrase.id));
     setSelectedPhraseIds((current) => current.filter((id) => validIds.has(id)));
   }, [customPhrases]);
+
+  useEffect(() => {
+    let active = true;
+    void api.getConfig().then(({ config }) => {
+      if (active) setBannedWordsText(config.custom_banned_words.join(', '));
+    }).catch((cause: unknown) => {
+      if (active) setBannedError(cause instanceof Error ? cause.message : String(cause));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!autoEnabled) return;
@@ -185,8 +218,14 @@ export function OperatorPanel({
       if (autoRequestInFlightRef.current) return;
 
       const phraseIndex = rotationIndexRef.current % state.selectedPhrases.length;
-      const phrase = state.selectedPhrases[phraseIndex];
+      const rotationCandidates = state.randomRotation && state.selectedPhrases.length > 1
+        ? state.selectedPhrases.filter((phrase) => phrase.id !== lastPhraseIdRef.current)
+        : state.selectedPhrases;
+      const phrase = state.randomRotation && state.selectedPhrases.length > 1
+        ? rotationCandidates[Math.floor(Math.random() * rotationCandidates.length)]
+        : state.selectedPhrases[phraseIndex];
       if (!phrase) return;
+      lastPhraseIdRef.current = phrase.id;
       rotationIndexRef.current += 1;
       autoRequestInFlightRef.current = true;
       setError('');
@@ -205,7 +244,7 @@ export function OperatorPanel({
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [autoEnabled, intervalSec, mic, selectedPhrases.length, sessionActive, takeover.action]);
+  }, [autoEnabled, intervalSec, mic, randomRotation, selectedPhrases.length, sessionActive, takeover.action]);
 
   useEffect(() => {
     // Keep the local recorder alive while the server snapshot catches up after
@@ -291,6 +330,23 @@ export function OperatorPanel({
       setCustomPhrases(next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function saveBannedWords() {
+    const words = normalizeBannedWords(bannedWordsText);
+    setBannedBusy(true);
+    setBannedError('');
+    setBannedFeedback('');
+    try {
+      const { config } = await api.updateConfig({ custom_banned_words: words });
+      setBannedWordsText(config.custom_banned_words.join(', '));
+      setBannedFeedback('行业违禁词已保存。');
+      onChanged();
+    } catch (cause) {
+      setBannedError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBannedBusy(false);
     }
   }
 
@@ -461,7 +517,7 @@ export function OperatorPanel({
         <section className="pc-auto-broadcast" aria-label="定时暖场自动轮播">
           <div className="pc-heading">
             <h3>定时暖场自动轮播</h3>
-            {autoEnabled && countdown !== null && selectedPhrases.length > 0 && <span className="pc-countdown-badge">距下次播报 {countdown}s · 下一条：{selectedPhrases[rotationIndexRef.current % selectedPhrases.length]?.label}</span>}
+            {autoEnabled && countdown !== null && selectedPhrases.length > 0 && <span className="pc-countdown-badge">距下次播报 {countdown}s · {randomRotation ? '随机防复读' : `下一条：${selectedPhrases[rotationIndexRef.current % selectedPhrases.length]?.label}`}</span>}
           </div>
           <div className="pc-auto-phrase-grid">
             {allPhrases.map((phrase) => <label key={phrase.id}>
@@ -478,6 +534,7 @@ export function OperatorPanel({
                 {[15, 30, 45, 60, 120, 180, 300].map((seconds) => <option key={seconds} value={seconds}>{seconds} 秒</option>)}
               </select>
             </label>
+            <label className="pc-check"><input type="checkbox" checked={randomRotation} onChange={(event) => setRandomRotation(event.target.checked)} />随机防复读</label>
             <button type="button" className={autoEnabled ? 'pc-danger' : 'pc-primary'} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={!autoEnabled && (!sessionActive || mic || takeover.action === 'mic' || selectedPhrases.length === 0)} onClick={() => { setCountdown(null); setAutoEnabled((enabled) => !enabled); }}>
               {autoEnabled ? '停止暖场' : '开启定时暖场'}
             </button>
@@ -518,6 +575,15 @@ export function OperatorPanel({
         </div>
       </form>
       {error && <p className="pc-error" role="alert">{error}</p>}
+      <section className="pc-banned-card" aria-label="自定义行业违禁词">
+        <div className="pc-heading"><div><h3>自定义行业违禁词（防封号实时拦截）</h3><p className="pc-muted">保存前会自动去重，支持逗号、中文逗号和换行分隔。</p></div></div>
+        <textarea rows={3} disabled={bannedBusy} value={bannedWordsText} onChange={(event) => setBannedWordsText(event.target.value)} placeholder="第一, 最强, 根治, 加微信" />
+        <div className="pc-banned-footer">
+          {bannedError && <p className="pc-error" role="alert">{bannedError}</p>}
+          {bannedFeedback && <p className="pc-good" role="status">{bannedFeedback}</p>}
+          <button type="button" className="pc-primary" aria-busy={bannedBusy} disabled={bannedBusy} onClick={() => void saveBannedWords()}>{bannedBusy ? '保存中…' : '保存违禁词'}</button>
+        </div>
+      </section>
       <section className="pc-shortcut-strip" aria-label="快捷键速查">
         <h3>快捷键速查</h3>
         <span><kbd>⌘/Ctrl+Shift+X</kbd> 全局急停</span>

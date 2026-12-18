@@ -133,7 +133,7 @@ ULID 使用 26 位 Crockford Base32 大写字符，字符集为 `0123456789ABCDE
 │  ├─ directors/  四场景导演                                  │
 │  ├─ services/   云 API、硬件、渲染、弹幕、资产              │
 │  └─ 本地 config.json / avatar.json / products.json /         │
-│     stories.json / talents.json                             │
+│     stories.json / talents.json / knowledge.json            │
 └───────────────┬──────────────────────────────┬───────────────┘
                 │ TLS                          │ loopback
 ┌───────────────▼──────────────┐  ┌────────────▼───────────────┐
@@ -388,7 +388,7 @@ IDLE -> STARTING -> RUNNING -> STOPPING -> IDLE
 - Electron 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`，只通过 `desktop/electron/preload.ts` 暴露最小 API。
 - 上传文件只作为静态媒体读取，不执行、不解析为代码；文件名做 basename 化与路径穿越校验。
 - `config.json` 含密钥，文件权限为 `0600`；其余数据文件为 `0644`。
-- `avatar.json`、`products.json`、`stories.json` 与 `talents.json` 使用临时文件加原子替换写入；文件缺失时读取规范默认值，文件存在但无法解析时必须明确报错，不得用默认值覆盖用户数据。
+- `avatar.json`、`products.json`、`stories.json`、`talents.json` 与 `knowledge.json` 使用临时文件加原子替换写入；文件缺失时读取规范默认值，文件存在但无法解析时必须明确报错，不得用默认值覆盖用户数据。
 
 ---
 
@@ -695,7 +695,7 @@ LLM 每次回复的第一个非空白字符必须是完整自闭合标签：
 `backend/services/compliance_filter.py` 负责所有进入 TTS 与字幕的文本。规则固定：
 
 1. 默认开启，配置项为 `compliance_filter_enabled`。
-2. 词库位于 `backend/data/compliance_terms.txt`，UTF-8，一行一词，`#` 开头为注释。
+2. 内置词库位于 `backend/data/compliance_terms.txt`，UTF-8，一行一词，`#` 开头为注释；有效词库由内置词条与 `Config.custom_banned_words` 合并组成，`custom_banned_words` 每项 1 到 40 字符，默认 `[]`。
 3. 匹配前执行 NFKC 归一化、转小写、移除零宽字符 `\u200b-\u200d\ufeff`、移除汉字之间的空白。
 4. 使用 Aho-Corasick 在归一化文本上匹配，并把命中位置映射回原文。
 5. 每个命中词替换为 `***`，保留原句结构与标点。
@@ -1146,6 +1146,7 @@ subtitle_delta(seq=m, is_final=true)
     "language": "zh-CN"
   },
   "compliance_filter_enabled": true,
+  "custom_banned_words": [],
   "obs": {
     "stage_url": "http://127.0.0.1:8765/stage?transparent=1",
     "transparent": true,
@@ -1183,7 +1184,17 @@ subtitle_delta(seq=m, is_final=true)
       "enabled": true
     }
   ],
-  "danmaku_ai_budget": 0
+  "danmaku_ai_budget": 0,
+  "live_moderator": {
+    "welcome_enabled": false,
+    "welcome_cooldown_sec": 20,
+    "welcome_templates": [],
+    "gift_thanks_enabled": true,
+    "gift_min_value": 0,
+    "gift_templates": [],
+    "blocked_keywords": [],
+    "blocked_users": []
+  }
 }
 ```
 
@@ -1208,6 +1219,7 @@ subtitle_delta(seq=m, is_final=true)
 | `persona.welcome_text` | string | 0 到 500 字符 |
 | `persona.language` | string | 固定 `"zh-CN"` |
 | `compliance_filter_enabled` | boolean | 默认 `true` |
+| `custom_banned_words` | string[] | 自定义行业或房间违禁词，默认 `[]`；每项 1 到 40 字符；与内置合规词库共同参与过滤 |
 | `obs.stage_url` | string | 只读；由 `obs.transparent` 计算 |
 | `obs.transparent` | boolean | 默认 `true` |
 | `obs.width` | integer | `640` 到 `3840`，默认 `1920` |
@@ -1230,6 +1242,20 @@ subtitle_delta(seq=m, is_final=true)
 | `live_engine.push_audio` | boolean | 是否向活动外接会话推送合成 PCM 音频，默认 `true` |
 | `danmaku_rules` | `DanmakuQuickRule[]` | 本机弹幕快捷规则数组，默认 `[]`；每项字段见下表 |
 | `danmaku_ai_budget` | integer | AI 回复预算，`0` 到 `10000`，默认 `0`；`0` 表示不限 AI 回复数，`> 0` 表示 AI 回复总数上限 |
+| `live_moderator` | `LiveModeratorConfig` | 自动直播审核器配置，字段见下表 |
+
+`LiveModeratorConfig` 的字段集合固定如下：
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `welcome_enabled` | boolean | 是否启用自动欢迎，默认 `false` |
+| `welcome_cooldown_sec` | integer | 自动欢迎冷却秒数，`5` 到 `300`，默认 `20` |
+| `welcome_templates` | string[] | 自动欢迎模板 |
+| `gift_thanks_enabled` | boolean | 是否启用礼物感谢，默认 `true` |
+| `gift_min_value` | number | 礼物感谢阈值，`0` 到 `100000`，默认 `0` |
+| `gift_templates` | string[] | 礼物感谢模板 |
+| `blocked_keywords` | string[] | 命中的弹幕关键词；命中事件以 `"blocked"` 丢弃 |
+| `blocked_users` | string[] | 被屏蔽的用户；命中事件以 `"blocked"` 丢弃 |
 
 `DanmakuQuickRule` 的字段集合固定如下：
 
@@ -1241,7 +1267,7 @@ subtitle_delta(seq=m, is_final=true)
 | `talent_id` | string \| null | 绑定的 Talent ID，最多 64 字符；`null` 表示不绑定，默认 `null` |
 | `enabled` | boolean | 是否启用该规则，默认 `true` |
 
-V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget` 均严格使用 `snake_case`。`ConfigPatch.stage_decor` 与 `ConfigPatch.live_engine` 是各配置节的部分字段，`ConfigPatch.danmaku_rules` 接受 `DanmakuQuickRule[]`，`ConfigPatch.danmaku_ai_budget` 接受 `0` 到 `10000` 的整数或 `null`；补丁中的 `null` 字段不修改原值。
+V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget` 均严格使用 `snake_case`。`ConfigPatch.stage_decor` 与 `ConfigPatch.live_engine` 是各配置节的部分字段，`ConfigPatch.danmaku_rules` 接受 `DanmakuQuickRule[]`，`ConfigPatch.danmaku_ai_budget` 接受 `0` 到 `10000` 的整数或 `null`；补丁中的 `null` 字段不修改原值。V15.0 的 `ConfigPatch.live_moderator` 是 `LiveModeratorConfig` 的可选部分字段，`ConfigPatch.custom_banned_words` 接受可选的 `string[]`；数组字段按请求值整体替换。
 
 持久化位置：
 
@@ -1279,20 +1305,48 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
 | `id` | string | 服务端生成，`tal_` + ULID |
 | `name` | string | 1 到 80 字符 |
 | `category` | `TalentCategory` | 必填；决定舞台片段类别与默认循环行为 |
-| `video_url` | string | 必填；只允许本地 `/media`、`/demo` URL 或 `https://` URL |
+| `video_url` | string | 可省略，默认 `""`；只允许本地 `/media`、`/demo` URL 或 `https://` URL；当 `livetalking_audiotype` 非空时可为 `""`；与 `livetalking_audiotype` 至少提供一项 |
 | `bgm_url` | string | 可省略，默认空字符串；空字符串表示无独立 BGM；非空时 URL 规则同 `video_url` |
 | `duration_sec` | number \| null | 可省略，默认 `null`；非空时范围为 `1` 到 `180`，单位为秒 |
 | `trigger_keywords` | string[] | 可省略，默认 `[]`；每项 1 到 32 字符 |
 | `trigger_on_gift` | boolean | 可省略，默认 `false`；是否启用礼物/醒目留言阈值触发 |
 | `min_gift_value` | number | 可省略，默认 `0`，且 `>= 0`；礼物触发阈值 |
 | `enabled` | boolean | 可省略，默认 `true`；为 `false` 时不参与自动触发 |
-| `livetalking_audiotype` | `integer \| null` | 可省略，默认 `null`；非空时范围为 `0` 到 `99`（`0`/`1` 为 LiveTalking 内置默认状态，`2` 到 `99` 对应 `custom_video.json` 中的自定义全身动作编号）；当外接 LiveTalking 会话活动时，表演该才艺可同步触发对应动作 |
+| `livetalking_audiotype` | `integer \| null` | 可省略，默认 `null`；非空时范围为 `0` 到 `99`（`0`/`1` 为 LiveTalking 内置默认状态，`2` 到 `99` 对应 `custom_video.json` 中的自定义全身动作编号）；与 `video_url` 至少提供一项；当外接 LiveTalking 会话活动时，表演该才艺可同步触发对应动作 |
 | `created_at_ms` | integer | 服务端创建时间，Unix 毫秒 |
 | `updated_at_ms` | integer | 服务端最后更新时间，Unix 毫秒 |
 
-`TalentClip` 不保存循环、冷却或调度优先级字段。`loop` 与 `duration_sec` 在生成 `stage_clip` 时决定；冷却与优先级属于运行时调度策略，见 14.2。
+`TalentClip` 支持纯 GPU 才艺：`video_url=""` 且 `livetalking_audiotype` 为 `0` 到 `99` 的整数时有效；两者同时为空或 `null` 时校验失败。`TalentClip` 不保存循环、冷却或调度优先级字段。`loop` 与 `duration_sec` 在生成 `stage_clip` 时决定；冷却与优先级属于运行时调度策略，见 14.2。
 
-#### 4.2.9 本地集合持久化
+#### 4.2.9 `KnowledgeEntry`
+
+`KnowledgeEntry` 是本地知识库的唯一持久化对象，保存在 `<data_dir>/knowledge.json`，用于零依赖 RAG 提示词注入。
+
+```json
+{
+  "id": "kb_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "title": "春季外套尺码建议",
+  "category": "product",
+  "keywords": ["尺码", "身高", "体重"],
+  "content": "身高 160cm 到 170cm 可参考 M 码，具体以商品尺码表为准。",
+  "enabled": true,
+  "created_at_ms": 1765900000000,
+  "updated_at_ms": 1765900000000
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `id` | string | 服务端生成的条目 ID |
+| `title` | string | 条目标题 |
+| `category` | `"product" \| "shipping" \| "aftersale" \| "promo" \| "general"` | 条目分类 |
+| `keywords` | string[] | 检索关键词 |
+| `content` | string | 注入提示词的知识内容 |
+| `enabled` | boolean | 是否启用；启用条目参与 RAG 注入 |
+| `created_at_ms` | integer | 服务端创建时间，Unix 毫秒 |
+| `updated_at_ms` | integer | 服务端最后更新时间，Unix 毫秒 |
+
+#### 4.2.10 本地集合持久化
 
 | Store | 文件 | 顶层结构 | 缺失时默认值 | 写入方 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -1300,6 +1354,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
 | `ProductsStore` | `<data_dir>/products.json` | `Product[]` | `[]` | 商品 CRUD 与模板种子 |
 | `StoriesStore` | `<data_dir>/stories.json` | `Story[]` | `[]` | 故事 CRUD 与模板种子 |
 | `TalentsStore` | `<data_dir>/talents.json` | `TalentClip[]` | `[]` | 才艺 CRUD |
+| `KnowledgeStore` | `<data_dir>/knowledge.json` | `KnowledgeEntry[]` | `[]` | 知识库 CRUD 与种子 |
 
 所有集合由唯一的 `AppRuntime` 持有，读写必须串行化，并沿用 `JsonCollectionStore` 的临时文件加原子替换规则。`AvatarStore` 保存完整形象配置，不在启动时退回 `vrm`；`TalentsStore` 保持列表写入顺序，不把冷却或当前活动片段写回 JSON。冷却与当前活动片段属于运行时状态。
 
@@ -1409,6 +1464,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
         "language": "zh-CN"
       },
       "compliance_filter_enabled": true,
+      "custom_banned_words": [],
       "obs": {
         "stage_url": "http://127.0.0.1:8765/stage?transparent=1",
         "transparent": true,
@@ -1438,7 +1494,17 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
         "push_audio": true
       },
       "danmaku_rules": [],
-      "danmaku_ai_budget": 0
+      "danmaku_ai_budget": 0,
+      "live_moderator": {
+        "welcome_enabled": false,
+        "welcome_cooldown_sec": 20,
+        "welcome_templates": [],
+        "gift_thanks_enabled": true,
+        "gift_min_value": 0,
+        "gift_templates": [],
+        "blocked_keywords": [],
+        "blocked_users": []
+      }
     }
   }
 }
@@ -1459,6 +1525,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
 - 上述密钥字段传空字符串时清空该密钥。
 - `obs.stage_url` 为只读字段，出现时忽略。
 - `tts.sample_rate` 只允许 `24000`。
+- 数组字段按请求值整体替换；`custom_banned_words` 传 `[]` 时清空自定义违禁词。
 
 请求示例：
 
@@ -1489,6 +1556,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
     "language": "zh-CN"
   },
   "compliance_filter_enabled": true,
+  "custom_banned_words": [],
   "obs": {
     "transparent": true,
     "width": 1920,
@@ -1500,6 +1568,16 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
     "input_device": "default",
     "monitor_gain_db": 0,
     "bgm_gain_db": -12
+  },
+  "live_moderator": {
+    "welcome_enabled": false,
+    "welcome_cooldown_sec": 20,
+    "welcome_templates": [],
+    "gift_thanks_enabled": true,
+    "gift_min_value": 0,
+    "gift_templates": [],
+    "blocked_keywords": [],
+    "blocked_users": []
   }
 }
 ```
@@ -1508,7 +1586,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
 
 错误：`400 INVALID_ARGUMENT`、`500 INTERNAL_ERROR`。
 
-会话运行中允许修改配置。TTS 连接参数保存后立即参与连接指纹比较：指纹变化时关闭旧连接，下一次合成按新配置重建；新的 LLM 参数在 Sidecar 重启后生效。`compliance_filter_enabled`、`persona.system_prompt`、`persona.welcome_text` 立即生效。
+会话运行中允许修改配置。TTS 连接参数保存后立即参与连接指纹比较：指纹变化时关闭旧连接，下一次合成按新配置重建；新的 LLM 参数在 Sidecar 重启后生效。`compliance_filter_enabled`、`custom_banned_words`、`live_moderator`、`persona.system_prompt` 与 `persona.welcome_text` 立即生效。
 
 #### 4.3.3.1 `POST /api/config/models`
 
@@ -2178,6 +2256,7 @@ OpenAI-compatible 行为（V8.0 / V9.0）：
 
 队列规则：
 
+- 命中 `config.live_moderator.blocked_users` 或 `blocked_keywords` 的事件直接丢弃，返回 `queued=false`、`dropped=true`、`drop_reason="blocked"`，不进入优先级队列。
 - `P0`：立即打断当前播报；`interrupt.reason="danmaku_p0"`；清空音频队列。
 - `P1`：排入当前句末后的插队队列。
 - `P2`：按 `2000ms` 窗口聚合；窗口内第一条进入队列，后续事件返回 `queued=false, dropped=true, drop_reason="p2_aggregated"`；聚合缓冲最多 `50` 条，超出后返回 `drop_reason="p2_queue_full"`。
@@ -3187,13 +3266,13 @@ Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
 
 #### 4.6.2 `POST /api/talents`
 
-请求体为 `TalentCreateRequest`，字段与 4.2.8 相同但不含 `id`、`created_at_ms` 与 `updated_at_ms`。`name`、`category`、`video_url` 必填；其余字段可省略并使用 4.2.8 的默认值。`livetalking_audiotype` 可省略，省略时默认为 `null`；非空时必须是 `0` 到 `99` 的整数。
+请求体为 `TalentCreateRequest`，字段与 4.2.8 相同但不含 `id`、`created_at_ms` 与 `updated_at_ms`。`name` 与 `category` 必填；其余字段可省略并使用 4.2.8 的默认值。`video_url` 与 `livetalking_audiotype` 均可省略，默认分别为 `""` 与 `null`，但两者至少提供一项：`video_url` 去除首尾空白后为空且 `livetalking_audiotype=null` 时返回 `400 INVALID_ARGUMENT`。`livetalking_audiotype` 非空时必须是 `0` 到 `99` 的整数。
 
 响应 `201`：`{"ok": true, "data": {"talent": <TalentClip>}}`。服务端生成 `tal_` + ULID 与两个时间戳，保存后返回完整对象。
 
 #### 4.6.3 `PUT /api/talents/{talent_id}`
 
-请求体为 `TalentUpdateRequest`，与 `TalentCreateRequest` 字段相同但全部可省略。服务端只合并请求中实际提供的字段，省略字段保持原值；`duration_sec=null` 清除显式时长，`bgm_url=""` 清除独立 BGM，`livetalking_audiotype=null` 清除 LiveTalking 动作绑定。路径中的 `talent_id` 为准，不能出现在请求体中。
+请求体为 `TalentUpdateRequest`，与 `TalentCreateRequest` 字段相同但全部可省略。服务端只合并请求中实际提供的字段，省略字段保持原值；`duration_sec=null` 清除显式时长，`bgm_url=""` 清除独立 BGM，`livetalking_audiotype=null` 清除 LiveTalking 动作绑定。合并结果仍须满足 `video_url` 与 `livetalking_audiotype` 至少提供一项：`video_url=""` 仅在保留非空 `livetalking_audiotype` 时有效，`livetalking_audiotype=null` 仅在保留非空 `video_url` 时有效，否则返回 `400 INVALID_ARGUMENT`。路径中的 `talent_id` 为准，不能出现在请求体中。
 
 响应 `200`：`{"ok": true, "data": {"talent": <TalentClip>}}`。更新只影响后续表演；已经开始的片段继续使用启动时的快照，直到自然结束、被停止或被新片段替换。
 
@@ -3528,6 +3607,90 @@ Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
 1. 存在活动外接会话时，Sidecar 将请求转发到 LiveTalking `/set_audiotype`，并透传 `reinit`；成功后返回 `applied=true`、当前 `sessionid` 与中文说明。
 2. 没有活动外接会话时仍返回 `200`，响应 `applied=false`、`sessionid=null`，并在 `message` 中说明未应用原因。
 3. `audiotype` 不在 `0..99` 范围内或缺失时返回 `400 INVALID_ARGUMENT`。
+
+### 4.8 V15.0 知识库端点
+
+本节端点均返回统一响应信封。知识库对象保存在 `<data_dir>/knowledge.json`，所有写操作均原子持久化。
+
+#### 4.8.1 `GET /api/knowledge`
+
+请求：无。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "entries": [
+      {
+        "id": "kb_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+        "title": "春季外套尺码建议",
+        "category": "product",
+        "keywords": ["尺码", "身高", "体重"],
+        "content": "身高 160cm 到 170cm 可参考 M 码，具体以商品尺码表为准。",
+        "enabled": true,
+        "created_at_ms": 1765900000000,
+        "updated_at_ms": 1765900000000
+      }
+    ]
+  }
+}
+```
+
+`entries` 为 `KnowledgeEntry[]`，保持 `knowledge.json` 的写入顺序；未保存任何条目时返回 `[]`。
+
+#### 4.8.2 `POST /api/knowledge`
+
+请求体包含 `KnowledgeEntry` 的可编辑字段 `title`、`category`、`keywords`、`content` 与 `enabled`；`id`、`created_at_ms` 与 `updated_at_ms` 由服务端生成。
+
+响应 `201`：`{"ok": true, "data": {"entry": <KnowledgeEntry>}}`。
+
+#### 4.8.3 `PUT /api/knowledge/{entry_id}`
+
+请求体包含 `KnowledgeEntry` 的可编辑字段，路径中的 `entry_id` 为准。服务端保存更新并刷新 `updated_at_ms`。
+
+响应 `200`：`{"ok": true, "data": {"entry": <KnowledgeEntry>}}`。
+
+错误：`400 INVALID_ARGUMENT`、`404 NOT_FOUND`。
+
+#### 4.8.4 `DELETE /api/knowledge/{entry_id}`
+
+请求：无。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "deleted_id": "kb_01J8Z3K4M5N6P7Q8R9S0T1U2V3"
+  }
+}
+```
+
+错误：`404 NOT_FOUND`。
+
+#### 4.8.5 `POST /api/knowledge/seed`
+
+请求：无。端点写入内置知识条目并返回本次新增数量与当前完整条目列表。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "added": 0,
+    "entries": []
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `added` | integer | 本次新增条目数，`>= 0` |
+| `entries` | `KnowledgeEntry[]` | 种子操作完成后的全部知识条目 |
 
 ---
 
@@ -3878,7 +4041,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 | `drop_reason` | string \| null | 见下 |
 | `created_at_ms` | integer | 事件产生时间 |
 
-`drop_reason` 固定枚举：`"ttl_expired"`、`"p2_aggregated"`、`"p2_queue_full"`、`"duplicate"`，未丢弃时为 `null`。
+`drop_reason` 固定枚举：`"ttl_expired"`、`"p2_aggregated"`、`"p2_queue_full"`、`"duplicate"`、`"blocked"`，未丢弃时为 `null`。
 
 同一 `id` 可以在出队时再次广播，用于把 `dropped` 从 `false` 更新为 `true`。舞台与控制台按 `id` 去重，以最后一条为准。
 
@@ -4839,5 +5002,12 @@ V13.0 继续使用 Contract `v1.0.0`、唯一 `AppRuntime` 与 `127.0.0.1:8765` 
 
 - 新增 `GET /api/live-engine/status`（4.7.6），返回 `enabled`、`base_url`、`push_audio`、`active_sessionid`、`current_audiotype` 与 `speaking`，用于判断外接 LiveTalking 会话是否活动及当前动作。
 - 新增 `POST /api/live-engine/action`（4.7.7），通过统一 `AppRuntime` 把 `audiotype` 与 `reinit` 桥接到 LiveTalking `/set_audiotype`；没有活动外接会话时返回 `200` 与 `applied=false`，非法动作编号返回 `400 INVALID_ARGUMENT`。
-- `TalentClip` 增加可选 `livetalking_audiotype`（`integer | null`，默认 `null`，非空范围 `0..99`）；外接 LiveTalking 会话活动时，表演已绑定该字段的才艺会同步触发对应全身动作，`PUT /api/talents/{talent_id}` 传 `null` 可清除绑定。
+- `TalentClip` 增加可选 `livetalking_audiotype`（`integer | null`，默认 `null`，非空范围 `0..99`）；纯 GPU 才艺可令 `video_url=""`，但 `video_url` 与 `livetalking_audiotype` 至少提供一项；外接 LiveTalking 会话活动时，表演已绑定该字段的才艺会同步触发对应全身动作，`PUT /api/talents/{talent_id}` 传 `null` 可清除绑定，前提是保留非空 `video_url`。
 - `deploy/gpu-worker/` 的 V14.0 一键部署套件新增 `prepare-videos.sh`、`oneclick-autodl.sh` 与 `oneclick-windows.ps1`：统一完成主头像生成、编号动作视频抽帧、16kHz 音频或静音轨生成、`custom_video.json` 写入、显存选型、镜像源、权重检查/下载与 LiveTalking 启动；`README.md` 同步三步开播与连接地址说明。
+
+### 15.5 V15.0 知识库、自动直播审核与精简控制台
+
+- 知识库零依赖 RAG：`knowledge.json` 中的启用条目经本地检索后注入 LLM 提示词，为直播问答提供事实锚点，减少幻觉；知识条目通过 `GET/POST /api/knowledge`、`PUT/DELETE /api/knowledge/{entry_id}` 与 `POST /api/knowledge/seed` 管理。
+- 自动直播审核器：`live_moderator` 支持带冷却的自动欢迎、按礼物价值阈值与模板触发的感谢，以及按 `blocked_keywords`、`blocked_users` 过滤并返回 `"blocked"` 丢弃原因的反骚扰机制。
+- 动态自定义违禁词：`custom_banned_words` 与内置合规词库共同参与字幕和 TTS 前的过滤，适配行业与房间规则。
+- 精简 8 项控制台导航：移除冗余的 `HardwarePanel` 与 `GuidePanel`，保留核心直播工作流。

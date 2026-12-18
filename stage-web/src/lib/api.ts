@@ -34,6 +34,12 @@ import type {
   HardwareProfile,
   HardwareResponseData,
   HealthData,
+  KnowledgeCreateRequest,
+  KnowledgeDeleteData,
+  KnowledgeEntryData,
+  KnowledgeListData,
+  KnowledgeSeedData,
+  KnowledgeUpdateRequest,
   LiveEngineOfferData,
   LiveEngineOfferRequest,
   LiveEngineProbeData,
@@ -217,6 +223,14 @@ export interface PersonaCastApi {
   updateStory(storyId: string, request: StoryInput): Promise<StoryData>;
   deleteStory(storyId: string): Promise<DeletedStoryData>;
   voteStory(request: StoryVoteRequest): Promise<StoryVoteData>;
+  listKnowledge(): Promise<KnowledgeListData>;
+  createKnowledge(request: KnowledgeCreateRequest): Promise<KnowledgeEntryData>;
+  updateKnowledge(
+    entryId: string,
+    request: KnowledgeUpdateRequest,
+  ): Promise<KnowledgeEntryData>;
+  deleteKnowledge(entryId: string): Promise<KnowledgeDeleteData>;
+  seedKnowledge(): Promise<KnowledgeSeedData>;
   injectDanmaku(request: DanmakuInjectRequest): Promise<DanmakuInjectData>;
   sendDanmakuWebhook(
     platform: DanmakuPlatform,
@@ -580,6 +594,47 @@ export const api: PersonaCastApi = {
     return request<StoryVoteData>("/api/story/vote", {
       method: "POST",
       body: vote,
+    });
+  },
+
+  listKnowledge(): Promise<KnowledgeListData> {
+    return request<KnowledgeListData>("/api/knowledge");
+  },
+
+  createKnowledge(
+    knowledge: KnowledgeCreateRequest,
+  ): Promise<KnowledgeEntryData> {
+    return request<KnowledgeEntryData>("/api/knowledge", {
+      method: "POST",
+      body: knowledge,
+    });
+  },
+
+  updateKnowledge(
+    entryId: string,
+    knowledge: KnowledgeUpdateRequest,
+  ): Promise<KnowledgeEntryData> {
+    return request<KnowledgeEntryData>(
+      `/api/knowledge/${encodeURIComponent(entryId)}`,
+      {
+        method: "PUT",
+        body: knowledge,
+      },
+    );
+  },
+
+  deleteKnowledge(entryId: string): Promise<KnowledgeDeleteData> {
+    return request<KnowledgeDeleteData>(
+      `/api/knowledge/${encodeURIComponent(entryId)}`,
+      {
+        method: "DELETE",
+      },
+    );
+  },
+
+  seedKnowledge(): Promise<KnowledgeSeedData> {
+    return request<KnowledgeSeedData>("/api/knowledge/seed", {
+      method: "POST",
     });
   },
 

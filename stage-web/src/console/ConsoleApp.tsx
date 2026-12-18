@@ -3,12 +3,11 @@ import type { FormEvent, ReactNode } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
 import { startMicCapture, type MicCaptureSession } from '@/lib/micCapture';
 import { MODES } from '@/types/contract';
-import type { ComplianceAuditData, DanmakuEvent, HardwareTelemetry, HealthData, Mode, Product, ServerMessage, SessionHistoryData, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
+import type { ComplianceAuditData, DanmakuEvent, HealthData, Mode, Product, ServerMessage, SessionHistoryData, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
 import { useStageSocket, type StageSocketStatus } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
 import type { ConfigTab } from './ConfigPanel';
-import { HardwarePanel } from './HardwarePanel';
 import { AvatarPanel, avatarDisplayName } from './AvatarPanel';
 import { ProductPanel } from './ProductPanel';
 import { TalentPanel } from './TalentPanel';
@@ -16,27 +15,38 @@ import { StoryPanel } from './StoryPanel';
 import { DanmakuPanel } from './DanmakuPanel';
 import { OperatorPanel } from './OperatorPanel';
 import { ScreenCapturePanel } from './ScreenCapturePanel';
-import { GuidePanel } from './GuidePanel';
 import { BroadcastLauncher } from './BroadcastLauncher';
 
 const sections = [
-  ['overview', '总览'], ['avatar', '形象'], ['products', '商品'], ['talents', '才艺与跳舞'], ['story', '故事'],
-  ['gaming', '游戏采集'], ['danmaku', '平台与弹幕'], ['operator', '人工接管'], ['config', '设置'], ['guide', '图解教程'],
+  ['overview', '总览'], ['avatar', '形象与 GPU'], ['danmaku', '弹幕与场控'], ['operator', '话术与接管'],
+  ['products', '商品与知识库'], ['talents', '才艺与跳舞'], ['entertainment', '娱乐玩法'], ['config', '系统设置'],
 ] as const;
 type Section = (typeof sections)[number][0];
 
+const sectionDescriptions: Record<Section, string> = {
+  overview: '准备直播、预览舞台并查看实时对话。',
+  avatar: '选择数字人形象、驱动方式与舞台构图。',
+  danmaku: '接入直播平台、管理弹幕和自动场控。',
+  operator: '管理快捷话术、人工接管和定时暖场。',
+  products: '维护商品货盘与直播间权威知识库。',
+  talents: '管理才艺片段、动作和触发条件。',
+  entertainment: '使用游戏屏幕采集与深夜互动故事。',
+  config: '配置模型、语音、主播人设、音频与舞台。',
+};
+
+function sectionFromHash(hash: string): Section {
+  const value = hash.replace(/^#/, '');
+  return sections.some(([id]) => id === value) ? value as Section : 'overview';
+}
+
 const navigationGroups = [
   {
-    label: '演播室',
-    items: [['overview', '总览'], ['avatar', '形象'], ['danmaku', '平台与弹幕'], ['operator', '人工接管']] as const,
+    label: '直播演播室',
+    items: [['overview', '总览'], ['avatar', '形象与 GPU'], ['danmaku', '弹幕与场控'], ['operator', '话术与接管']] as const,
   },
   {
-    label: '内容玩法',
-    items: [['products', '商品'], ['talents', '才艺与跳舞'], ['story', '故事'], ['gaming', '游戏采集']] as const,
-  },
-  {
-    label: '系统与帮助',
-    items: [['config', '设置'], ['guide', '图解教程']] as const,
+    label: '内容与系统',
+    items: [['products', '商品与知识库'], ['talents', '才艺与跳舞'], ['entertainment', '娱乐玩法'], ['config', '系统设置']] as const,
   },
 ] as const;
 
@@ -45,16 +55,13 @@ const sectionIcons: Record<Section, ReactNode> = {
   avatar: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="5" r="2.5" /><path d="M3 14c.4-2.5 2.1-4 5-4s4.6 1.5 5 4" /></svg>,
   products: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h10l-.8 9H3.8L3 5Z" /><path d="M5.5 6V4a2.5 2.5 0 0 1 5 0v2" /></svg>,
   talents: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M8 2v4.5M8 6.5l3-2M8 6.5l-3-2M8 6.5v4M8 8.5l-3 2M8 8.5l3 2M5 14l3-3.5 3 3.5" /><circle cx="8" cy="2" r="1" /></svg>,
-  story: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 3.5c2.2-.8 4.2-.5 6 1v9c-1.8-1.5-3.8-1.8-6-1v-9Z" /><path d="M14 3.5c-2.2-.8-4.2-.5-6 1v9c1.8-1.5 3.8-1.8 6-1v-9Z" /></svg>,
-  gaming: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 5h6a3 3 0 0 1 2.8 2l1 3.1a1.8 1.8 0 0 1-2.8 2l-2-1.6H6l-2 1.6a1.8 1.8 0 0 1-2.8-2l1-3.1A3 3 0 0 1 5 5Z" /><path d="M5 7v3M3.5 8.5h3M11 8h.01M13 10h.01" /></svg>,
+  entertainment: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3.5h10v9H3z" /><path d="m6.25 6 4 2-4 2V6Z" /><path d="M5 1.75v1.5M11 1.75v1.5M5 12.75v1.5M11 12.75v1.5" /></svg>,
   danmaku: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 3.5h12v8H7l-3.5 2v-2H2v-8Z" /><path d="M5 6.5h6M5 9h4" /></svg>,
   operator: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8V7a5 5 0 0 1 10 0v1" /><path d="M3 8h2v4H4a1 1 0 0 1-1-1V8ZM13 8h-2v4h1a1 1 0 0 0 1-1V8ZM11 13c-.7.7-1.7 1-3 1" /></svg>,
   config: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 4h4M9 4h5M2 8h1M6 8h8M2 12h6M11 12h3" /><circle cx="7.5" cy="4" r="1.5" /><circle cx="4.5" cy="8" r="1.5" /><circle cx="9.5" cy="12" r="1.5" /></svg>,
-  guide: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M8 4C6 2.6 3.9 2.5 1.75 3.25v9.5C4 12 6.1 12.2 8 13.75c1.9-1.55 4-1.75 6.25-1V8M8 4v9.75M3.75 6.25h2.5M3.75 8.5h2.5" /><path d="M10.5 2h3.75v4.5l-1.875-1.25L10.5 6.5V2Z" /></svg>,
 };
 
 const modeNames: Record<Mode, string> = { ECOMMERCE: '电商带货', GAMING: '游戏陪玩', STORY: '深夜故事', VOICE_CHAT: '语音连麦' };
-const avatarNames = { vrm: 'VRM', live2d: 'Live2D', real_human: '真人' };
 const stablePreviewUrl = stageUrl({ transparent: true, preview: true });
 
 function formatElapsedTime(totalSeconds: number): string {
@@ -65,13 +72,12 @@ function formatElapsedTime(totalSeconds: number): string {
 }
 
 export function ConsoleApp() {
-  const [section, setSection] = useState<Section>('overview');
+  const [section, setSectionState] = useState<Section>(() => sectionFromHash(window.location.hash));
   const [configInitialTab, setConfigInitialTab] = useState<ConfigTab>('llm');
   const [health, setHealth] = useState<HealthData | null>(null);
   const [healthError, setHealthError] = useState('');
   const [audit, setAudit] = useState<ComplianceAuditData | null>(null);
   const [auditError, setAuditError] = useState('');
-  const [telemetry, setTelemetry] = useState<HardwareTelemetry | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [activeProductId, setActiveProductId] = useState<string | null>(null);
   const [stories, setStories] = useState<Story[]>([]);
@@ -94,9 +100,9 @@ export function ConsoleApp() {
   const [voiceMicMode, setVoiceMicMode] = useState<VoiceInputPcm['source'] | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [working, setWorking] = useState(false);
-  const [seedBusy, setSeedBusy] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(true);
   const [stageLayout, setStageLayout] = useState<StageLayout>('landscape');
+  const [entertainmentTab, setEntertainmentTab] = useState<'capture' | 'story'>('capture');
   const toastTimer = useRef<number | undefined>(undefined);
   const historyRequestRef = useRef(0);
   const finalUtteranceRef = useRef<string | null>(null);
@@ -108,12 +114,24 @@ export function ConsoleApp() {
   const activeRef = useRef(false);
   const socketStatusRef = useRef<StageSocketStatus>('connecting');
 
+  const setSection = useCallback((next: Section) => {
+    setSectionState(next);
+    const nextHash = `#${next}`;
+    if (window.location.hash !== nextHash) window.history.replaceState(null, '', nextHash);
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => setSectionState(sectionFromHash(window.location.hash));
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const handleSocketMessage = useCallback((message: ServerMessage) => {
     switch (message.type) {
       case 'state_snapshot':
         setActiveProductId(message.payload.active_product?.id ?? null);
         setVote(message.payload.story_state);
-        if (!message.payload.session_active) { setTelemetry(null); setSubtitle(null); }
+        if (!message.payload.session_active) setSubtitle(null);
         break;
       case 'product_update':
         setProducts(message.payload.products);
@@ -127,14 +145,13 @@ export function ConsoleApp() {
         });
         break;
       }
-      case 'hardware_telemetry': setTelemetry(message.payload); break;
       case 'story_vote_update': setVote(message.payload); break;
       case 'subtitle_delta': setSubtitle(message.payload); break;
       case 'interrupt': setSubtitle(null); break;
     }
   }, []);
   const { status, latency_ms: latencyMs, last_snapshot: snapshot, send } = useStageSocket({ role: 'console', onMessage: handleSocketMessage });
-  const { hardware, error: hardwareError, loading: hardwareLoading, refresh: refreshHardware } = useHardware({ snapshot, telemetry });
+  const { hardware } = useHardware({ snapshot });
   const refreshHealth = useCallback(async () => {
     try { setHealth(await api.getHealth()); setHealthError(''); }
     catch (cause) { setHealth(null); setHealthError(cause instanceof Error ? cause.message : String(cause)); }
@@ -192,7 +209,6 @@ export function ConsoleApp() {
   const llmReadiness = health ? health.llm_configured ? '就绪' : '未配置' : healthError ? '不可用' : '检测中';
   const ttsReadiness = health ? health.tts_connected ? '就绪' : '未连接' : healthError ? '不可用' : '检测中';
   const obsUrl = stageUrl({ transparent: true, layout: stageLayout, aiBadge: stageLayout === 'portrait' ? true : undefined });
-  const currentProduct = products.find((product) => product.id === activeProductId) ?? (snapshot?.active_product?.id === activeProductId ? snapshot?.active_product : null);
   const stopVoiceMic = useCallback(async (finish: boolean, notifyOperator: boolean) => {
     const session = voiceMicSessionRef.current;
     const source = voiceMicModeRef.current;
@@ -328,6 +344,18 @@ export function ConsoleApp() {
   }, [section, syncPreview]);
   useEffect(() => {
     window.scrollTo(0, 0);
+  }, [section]);
+
+  useEffect(() => {
+    const label = sections.find(([id]) => id === section)?.[1] ?? '总览';
+    document.title = `${label} · PersonaCast`;
+    let description = document.head.querySelector<HTMLMetaElement>('meta[name="description"]');
+    if (!description) {
+      description = document.createElement('meta');
+      description.name = 'description';
+      document.head.append(description);
+    }
+    description.content = `PersonaCast ${label}：${sectionDescriptions[section]}`;
   }, [section]);
 
   useEffect(() => {
@@ -477,30 +505,6 @@ export function ConsoleApp() {
     }
   }
 
-  async function openDesktopPet() {
-    try {
-      await window.personacast?.openDesktopPetWindow?.();
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }
-
-  async function seedExamples() {
-    setSeedBusy(true);
-    setActionError('');
-    try {
-      const result = await api.seedTemplates('all');
-      setProducts(result.products);
-      setStories(result.stories);
-      await Promise.all([refreshProducts(), refreshStories()]);
-      notify(`已载入 ${result.products_added} 件示例商品与 ${result.stories_added} 个互动剧本`);
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSeedBusy(false);
-    }
-  }
-
   async function copyStage(layout: StageLayout = stageLayout) {
     const url = stageUrl({ transparent: true, layout, aiBadge: layout === 'portrait' ? true : undefined });
     try { await navigator.clipboard.writeText(url); notify(`已复制 ${layout === 'portrait' ? '9:16 竖屏' : '16:9 横屏'} OBS 地址`); }
@@ -515,14 +519,6 @@ export function ConsoleApp() {
   function openConfigTab(tab: ConfigTab) {
     setConfigInitialTab(tab);
     setSection('config');
-  }
-
-  function handleGuideNavigate(target: 'overview' | 'config' | 'avatar' | 'danmaku' | 'operator', configTab?: ConfigTab) {
-    if (configTab !== undefined) {
-      openConfigTab(configTab);
-      return;
-    }
-    setSection(target);
   }
 
   return <div className="pc-console">
@@ -607,10 +603,7 @@ export function ConsoleApp() {
               <div><span>老粉记忆</span><strong>{audit?.metrics.viewer_count ?? '—'}</strong></div>
             </div>
             <div className="pc-readiness-actions">
-              <button type="button" className="pc-guide-cta pc-guide-cta--primary" onClick={() => setSection('guide')}>图解教程</button>
-              <button type="button" aria-busy={seedBusy} disabled={seedBusy} onClick={() => void seedExamples()}>{seedBusy ? '正在载入示例…' : '一键载入示例商品与互动剧本'}</button>
               {window.personacast?.openStageWindow && <button type="button" onClick={() => void openDesktopStage()}>弹出桌面舞台窗口</button>}
-              {window.personacast?.openDesktopPetWindow && <button type="button" onClick={() => void openDesktopPet()}>透明桌面挂件</button>}
             </div>
             <details className="pc-audit-drawer">
               <summary><span>近期合规过滤命中 · {audit?.total_records ?? 0}</span><span>{audit ? audit.enabled ? '已启用' : '已关闭' : auditError ? '读取失败' : '读取中'}</span></summary>
@@ -677,22 +670,6 @@ export function ConsoleApp() {
               </div>
               {subtitle && <p className="pc-subtitle-line">{subtitle.full_text}</p>}
             </article>
-            <article className="pc-panel pc-quick-panel">
-              <div className="pc-heading"><h2>直播状态</h2>{health && <span className="pc-muted">v{health.version}</span>}</div>
-              {snapshot && <div className="pc-avatar-summary">
-                <span className="pc-avatar-orb" aria-hidden="true">{snapshot.avatar.avatar_type === 'real_human' ? 'R' : snapshot.avatar.avatar_type === 'live2d' ? '2D' : '3D'}</span>
-                <div><strong>{avatarNames[snapshot.avatar.avatar_type]}</strong>{snapshot.avatar.real_driver && <small>{snapshot.avatar.real_driver}</small>}</div>
-                <button type="button" onClick={() => setSection('avatar')}>形象设置</button>
-              </div>}
-              <div className="pc-quick-stats">
-                <div><span>LLM</span><strong>{health ? health.llm_configured ? '已配置' : '待配置' : '—'}</strong></div>
-                <div><span>TTS</span><strong>{health ? health.tts_connected ? '已连接' : '待连接' : '—'}</strong></div>
-                <div><span>当前讲解</span><strong>{currentProduct?.name ?? '—'}</strong></div>
-                <div><span>弹幕</span><strong>{snapshot ? snapshot.danmaku_connected ? '已连接' : '未连接' : '—'}</strong></div>
-                <div><span>投票</span><strong>{vote?.voting_active ? '进行中' : '—'}</strong></div>
-              </div>
-            </article>
-          </div>
           <section className="pc-panel pc-chat-workbench" aria-label="实时对话与多轮记忆工作台">
             <div className="pc-heading">
               <h2>实时对话与多轮记忆工作台</h2>
@@ -755,24 +732,26 @@ export function ConsoleApp() {
             </p>}
             {chatError && <p className="pc-error" role="alert">{chatError}</p>}
           </section>
-          <HardwarePanel hardware={hardware} telemetry={telemetry} loading={hardwareLoading} error={hardwareError} refresh={refreshHardware} />
+          </div>
         </div>
         {section === 'config' && <ConfigPanel initialTab={configInitialTab} onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
-        {section === 'guide' && <GuidePanel
-          onNavigate={handleGuideNavigate}
-          onCopyObsUrl={(layout) => void copyStage(layout)}
-          onOpenDesktopPet={window.personacast?.openDesktopPetWindow ? () => void openDesktopPet() : undefined}
-          onOpenDesktopStage={window.personacast?.openStageWindow ? () => void openDesktopStage() : undefined}
-        />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
         {section === 'talents' && <TalentPanel />}
-        {section === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}
         <div hidden={section !== 'danmaku'}><DanmakuPanel events={events} sessionActive={active} onChanged={notify} /></div>
+        {section === 'entertainment' && <div className="pc-entertainment-page" aria-label="娱乐工具">
+          <div className="pc-subtabs" role="tablist" aria-label="娱乐工具分类">
+            <button type="button" role="tab" aria-selected={entertainmentTab === 'capture'} className={`pc-subtab${entertainmentTab === 'capture' ? ' is-active' : ''}`} onClick={() => setEntertainmentTab('capture')}>游戏屏幕采集</button>
+            <button type="button" role="tab" aria-selected={entertainmentTab === 'story'} className={`pc-subtab${entertainmentTab === 'story' ? ' is-active' : ''}`} onClick={() => setEntertainmentTab('story')}>深夜互动故事</button>
+          </div>
+          {entertainmentTab === 'capture' && (snapshot
+            ? <ScreenCapturePanel config={snapshot.screen_capture_config} connected={status === 'open'} send={send} onChanged={notify} />
+            : <p className="pc-muted">正在等待服务状态…</p>)}
+          {entertainmentTab === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}
+        </div>}
         {snapshot ? <>
-          <div hidden={section !== 'gaming'}><ScreenCapturePanel config={snapshot.screen_capture_config} connected={status === 'open'} send={send} onChanged={notify} /></div>
           <div hidden={section !== 'operator'}><OperatorPanel takeover={snapshot.operator_takeover} sessionActive={active} connected={status === 'open'} send={send} onChanged={notify} /></div>
-        </> : (section === 'gaming' || section === 'operator') && <p className="pc-muted">正在等待服务状态…</p>}
+        </> : section === 'operator' && <p className="pc-muted">正在等待服务状态…</p>}
         {toast && <div className="pc-toast" role="status">{toast}</div>}
       </div>
     </main>

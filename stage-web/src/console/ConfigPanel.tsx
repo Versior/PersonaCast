@@ -822,6 +822,16 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
     }
   }
 
+  async function openDesktopFolder(folder: 'models' | 'logs') {
+    if (!window.personacast) return;
+    try {
+      if (folder === 'models') await window.personacast.openModelsFolder();
+      else await window.personacast.openLogsFolder();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
   useEffect(() => { void refreshDevices(false); }, []);
 
   function restore() {
@@ -1499,6 +1509,10 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   >
                     {devicesLoading ? '正在刷新…' : '刷新音频设备'}
                   </button>
+                  {window.personacast && <>
+                    <button type="button" onClick={() => void openDesktopFolder('models')}>打开模型目录</button>
+                    <button type="button" onClick={() => void openDesktopFolder('logs')}>打开日志目录</button>
+                  </>}
                   {deviceMessage && <span role="status">{deviceMessage}</span>}
                 </div>
                 <p className="pc-settings-note">

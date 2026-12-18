@@ -42,6 +42,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V12.0 全自动真人演艺与商品实演导演**：新增跳舞/才艺库、商品展示与使用实演视频调度，支持弹幕关键词与礼物阈值自动触发、优先级和冷却仲裁、BGM 同步，以及持久化真人默认形象与竖屏无重叠浮层布局。
 - **V13.0 外接 GPU 全身引擎、演播室氛围包装与弹幕规则中控**：可选对接本机或云端 `LiveTalking`（MuseTalk 1.5 / Wav2Lip）/ `EchoMimicV3` WebRTC 全身真人流，新增演播室氛围包装（`stage_decor`）、本机弹幕规则中控与 AI 调用预算护栏及实时统计，并附带 `deploy/gpu-worker/` 一键部署套件。
 - **V14.0 LiveTalking 一键 GPU 部署与全身动作实时控制**：新增 `prepare-videos.sh`、`oneclick-autodl.sh` 与 `oneclick-windows.ps1`，自动转换主视频与编号动作素材并生成 `custom_video.json`；新增 `GET /api/live-engine/status` 状态查询与 `POST /api/live-engine/action` 实时切换 LiveTalking `/set_audiotype` 全身动作，才艺库可通过 `TalentClip.livetalking_audiotype` 绑定动作编号。
+- **V15.0 知识库与自动直播审核**：本地 FAQ 知识库零依赖注入 LLM 提示词，自动欢迎与礼物感谢按冷却和阈值触发，屏蔽词与用户以 `blocked` 丢弃，支持自定义行业违禁词、话术轮播防重复与精简 8 项控制台导航。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -252,7 +253,18 @@ V14.0 把 LiveTalking 的素材准备、权重获取与启动收敛为三条开�
 | Windows 一键部署 | `deploy/gpu-worker/oneclick-windows.ps1` 面向本机 Windows NVIDIA RTX，支持 `-Mode`（`auto` / `docker` / `conda`）、`-Model`、`-AvatarId`、`-Port` 与 `-SkipInstall`，自动对齐头像目录并输出本机与局域网 PersonaCast 地址。 |
 | 实时状态查询 | `GET /api/live-engine/status` 返回 `enabled`、`base_url`、`push_audio`、`active_sessionid`、`current_audiotype` 与 `speaking`，浏览器仍只访问本机 Sidecar。 |
 | 全身动作实时切换 | `POST /api/live-engine/action` 以 `audiotype`（`0..99`）与 `reinit`（默认 `true`）桥接 LiveTalking `/set_audiotype`；无活动外接会话时返回 `200` 与 `applied=false`，非法编号返回 `400 INVALID_ARGUMENT`。 |
-| 才艺库联动 | `TalentClip.livetalking_audiotype` 可绑定 `custom_video.json` 中的动作编号；外接 LiveTalking 会话活动时，表演才艺会同步切换全身动作，`PUT /api/talents/{talent_id}` 传 `null` 可清除绑定。 |
+| 才艺库联动 | `TalentClip.livetalking_audiotype` 可绑定 `custom_video.json` 中的动作编号；纯 GPU 才艺可令 `video_url=""`，但 `video_url` 与 `livetalking_audiotype` 至少提供一项。外接 LiveTalking 会话活动时，表演才艺会同步切换全身动作；`PUT /api/talents/{talent_id}` 传 `null` 可清除绑定，前提是保留非空 `video_url`。 |
+
+## V15.0 知识库与自动直播审核 · Knowledge Base & Live Moderator
+
+V15.0 把高频问答、自动欢迎与感谢、行业违禁词和直播审核收进本机 Sidecar，不引入外部向量数据库或第三项云服务。
+
+| 能力 | 说明 |
+| :--- | :--- |
+| 知识库 FAQ 防幻觉 RAG | `knowledge.json` 保存商品、物流、售后、活动与通用问答；启用条目经零依赖本地检索后注入 LLM 提示词，用本机事实约束回复，并提供知识库 CRUD 与一键种子接口。 |
+| 自动直播审核 | `live_moderator` 支持带冷却的自动欢迎、按礼物价值阈值与模板触发的感谢，以及按屏蔽关键词和用户过滤弹幕；命中事件以 `"blocked"` 丢弃，不进入互动队列。 |
+| 自定义行业违禁词与话术轮播 | `custom_banned_words` 与内置合规词库共同过滤字幕和 TTS 内容；话术轮播减少重复播报。 |
+| 8 项精简控制台 | 控制台收敛为 8 项直播工作流导航，移除冗余的 `HardwarePanel` 与 `GuidePanel`。 |
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

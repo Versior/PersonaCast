@@ -181,6 +181,19 @@ export type LiveEngineConfigPatch = {
   [K in keyof LiveEngineConfig]?: LiveEngineConfig[K] | null;
 };
 
+export interface LiveModeratorConfig {
+  welcome_enabled: boolean;
+  welcome_cooldown_sec: number;
+  welcome_templates: string[];
+  gift_thanks_enabled: boolean;
+  gift_min_value: number;
+  gift_templates: string[];
+  blocked_keywords: string[];
+  blocked_users: string[];
+}
+
+export type LiveModeratorConfigPatch = Partial<LiveModeratorConfig>;
+
 export interface DanmakuQuickRule {
   id: string;
   enabled: boolean;
@@ -303,12 +316,14 @@ export interface Config {
   tts: TTSConfig;
   persona: PersonaConfig;
   compliance_filter_enabled: boolean;
+  custom_banned_words: string[];
   obs: OBSConfig;
   audio: AudioConfig;
   stage_decor: StageDecorConfig;
   live_engine: LiveEngineConfig;
   danmaku_rules: DanmakuQuickRule[];
   danmaku_ai_budget: number;
+  live_moderator: LiveModeratorConfig;
 }
 
 export type LLMConfigPatch = Omit<Partial<LLMConfig>, "api_key"> & {
@@ -328,12 +343,14 @@ export interface ConfigPatch {
   tts?: TTSConfigPatch;
   persona?: PersonaConfigPatch;
   compliance_filter_enabled?: boolean;
+  custom_banned_words?: string[];
   obs?: OBSConfigPatch;
   audio?: AudioConfigPatch;
   stage_decor?: StageDecorConfigPatch | null;
   live_engine?: LiveEngineConfigPatch | null;
   danmaku_rules?: DanmakuQuickRule[] | null;
   danmaku_ai_budget?: number | null;
+  live_moderator?: LiveModeratorConfigPatch;
 }
 
 export interface Product {
@@ -399,6 +416,60 @@ export type TalentCreateRequest = Pick<
 export type TalentUpdateRequest = Partial<{
   [TKey in keyof TalentCreateRequest]: TalentCreateRequest[TKey] | null;
 }>;
+
+export const KNOWLEDGE_CATEGORIES = [
+  "product",
+  "shipping",
+  "aftersale",
+  "promo",
+  "general",
+] as const;
+
+export type KnowledgeCategory = (typeof KNOWLEDGE_CATEGORIES)[number];
+
+export interface KnowledgeEntry {
+  id: string;
+  title: string;
+  category: KnowledgeCategory;
+  keywords: string[];
+  content: string;
+  enabled: boolean;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface KnowledgeCreateRequest {
+  title: string;
+  category?: KnowledgeCategory;
+  keywords?: string[];
+  content: string;
+  enabled?: boolean;
+}
+
+export interface KnowledgeUpdateRequest {
+  title?: string;
+  category?: KnowledgeCategory;
+  keywords?: string[];
+  content?: string;
+  enabled?: boolean;
+}
+
+export interface KnowledgeListData {
+  entries: KnowledgeEntry[];
+}
+
+export interface KnowledgeEntryData {
+  entry: KnowledgeEntry;
+}
+
+export interface KnowledgeDeleteData {
+  deleted_id: string;
+}
+
+export interface KnowledgeSeedData {
+  added: number;
+  entries: KnowledgeEntry[];
+}
 
 export interface TalentPerformRequest {
   video_url?: string | null;
@@ -564,7 +635,8 @@ export type DanmakuDropReason =
   | "ttl_expired"
   | "p2_aggregated"
   | "p2_queue_full"
-  | "duplicate";
+  | "duplicate"
+  | "blocked";
 
 export interface DanmakuEvent {
   id: string;

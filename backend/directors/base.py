@@ -117,6 +117,9 @@ class BaseDirector(ABC):
         pipeline = self.runtime.audio_pipeline
         if pipeline is None:
             return ""
+        knowledge_context = self.runtime.retrieve_knowledge_prompt(user_text)
+        if knowledge_context:
+            system_prompt = f"{system_prompt}\n\n{knowledge_context}"
         spoken_text = await pipeline.speak_llm(
             system_prompt=system_prompt,
             user_text=user_text,

@@ -18,6 +18,7 @@ from backend.config_store import (
     MASKED_SECRET_PREFIX,
     AvatarStore,
     ConfigStore,
+    KnowledgeStore,
     ProductsStore,
     StoriesStore,
     TalentsStore,
@@ -52,6 +53,9 @@ from backend.schemas import (
     DanmakuWebhookData,
     DanmakuWebhookEvent,
     HardwareProfile,
+    KnowledgeCreateRequest,
+    KnowledgeEntry,
+    KnowledgeUpdateRequest,
     LiveEngineActionData,
     LiveEngineActionRequest,
     LiveEngineOfferData,
@@ -112,6 +116,11 @@ from backend.services.broadcast_apps import (
 from backend.services.compliance_filter import ComplianceFilter
 from backend.services.danmaku_hub import DanmakuHub
 from backend.services.hardware_detector import HardwareDetector
+from backend.services.knowledge_base import (
+    SEED_KNOWLEDGE_ENTRIES,
+    format_knowledge_prompt,
+    retrieve_knowledge,
+)
 from backend.services.llm_client import (
     LLMClient,
     is_local_llm_base_url,
@@ -399,6 +408,7 @@ class AppRuntime:
         *,
         config_store: ConfigStore | None = None,
         products_store: ProductsStore | None = None,
+        knowledge_store: KnowledgeStore | None = None,
         stories_store: StoriesStore | None = None,
         avatar_store: AvatarStore | None = None,
         talents_store: TalentsStore | None = None,
@@ -424,6 +434,7 @@ class AppRuntime:
         self.last_tts_ttfb_ms: int | None = None
         self.config_store: ConfigStore | None = config_store
         self.products_store: ProductsStore | None = products_store
+        self.knowledge_store: KnowledgeStore = knowledge_store or KnowledgeStore()
         self.stories_store: StoriesStore | None = stories_store
         self.avatar_store: AvatarStore = avatar_store or AvatarStore()
         self.talents_store: TalentsStore = talents_store or TalentsStore()
@@ -453,9 +464,11 @@ class AppRuntime:
         self._running: bool = False
         self._shutdown_event: asyncio.Event = asyncio.Event()
         self._products: list[dict[str, Any]] = []
+        self._knowledge: list[dict[str, Any]] = []
         self._stories: list[dict[str, Any]] = []
         self._talents: list[dict[str, Any]] = []
         self._runtime_config: dict[str, Any] = {}
+        self._last_welcome_monotonic: float = 0.0
         self._danmaku_stats: dict[str, int] = {
             "total_danmaku": 0,
             "total_joins": 0,
@@ -567,11 +580,16 @@ class AppRuntime:
             Product.model_validate(item).model_dump(mode="json")
             for item in await self.products_store.read()
         ]
+        self._knowledge = [
+            KnowledgeEntry.model_validate(item).model_dump(mode="json")
+            for item in await self.knowledge_store.read()
+        ]
         self._stories = await self.stories_store.read()
         self._talents = [
             TalentClip.model_validate(item).model_dump(mode="json")
             for item in await self.talents_store.read()
         ]
+        await self.refresh_config()
         self.directors = {
             "ECOMMERCE": EcommerceDirector(self),
             "GAMING": GamingDirector(self),
@@ -930,7 +948,19 @@ class AppRuntime:
             await self.llm_client.update_config(self._runtime_config)
         if self.tts_client is not None:
             await self.tts_client.update_config(self._runtime_config.get("tts", {}))
-        self.compliance_filter.enabled = bool(self._runtime_config.get("compliance_filter_enabled", True))
+        if self.compliance_filter is not None:
+            custom_banned_words = self._runtime_config.get(
+                "custom_banned_words",
+                [],
+            )
+            self.compliance_filter.set_custom_terms(
+                custom_banned_words
+                if isinstance(custom_banned_words, list)
+                else []
+            )
+            self.compliance_filter.enabled = bool(
+                self._runtime_config.get("compliance_filter_enabled", True)
+            )
         self.screen_config = ScreenCaptureConfig.model_validate(self._runtime_config.get("screen_capture", self.screen_config.model_dump()))
         return dict(self._runtime_config)
 
@@ -1608,6 +1638,112 @@ class AppRuntime:
         await self.broadcast_snapshot()
         return self.avatar
 
+    async def list_knowledge(self) -> list[dict[str, Any]]:
+        await self.initialize()
+        async with self._data_lock:
+            return copy.deepcopy(self._knowledge)
+
+    async def create_knowledge(
+        self,
+        payload: KnowledgeCreateRequest,
+    ) -> dict[str, Any]:
+        await self.initialize()
+        data = model_data(payload)
+        now = timestamp_ms()
+        data.update(
+            {
+                "id": new_ulid("knw_"),
+                "created_at_ms": now,
+                "updated_at_ms": now,
+            }
+        )
+        entry = KnowledgeEntry.model_validate(data).model_dump(mode="json")
+        async with self._data_lock:
+            updated = [*self._knowledge, entry]
+            await self.knowledge_store.write(updated)
+            self._knowledge = updated
+        return copy.deepcopy(entry)
+
+    async def update_knowledge(
+        self,
+        entry_id: str,
+        payload: KnowledgeUpdateRequest,
+    ) -> dict[str, Any]:
+        await self.initialize()
+        updates = payload.model_dump(
+            mode="json",
+            exclude_unset=True,
+            exclude_none=True,
+        )
+        async with self._data_lock:
+            for index, existing in enumerate(self._knowledge):
+                if existing["id"] != entry_id:
+                    continue
+                entry = KnowledgeEntry.model_validate(
+                    {
+                        **existing,
+                        **updates,
+                        "updated_at_ms": timestamp_ms(),
+                    }
+                ).model_dump(mode="json")
+                updated = list(self._knowledge)
+                updated[index] = entry
+                await self.knowledge_store.write(updated)
+                self._knowledge = updated
+                return copy.deepcopy(entry)
+        raise KeyError(entry_id)
+
+    async def delete_knowledge(self, entry_id: str) -> dict[str, Any]:
+        await self.initialize()
+        async with self._data_lock:
+            updated = [
+                entry for entry in self._knowledge if entry["id"] != entry_id
+            ]
+            if len(updated) == len(self._knowledge):
+                raise KeyError(entry_id)
+            await self.knowledge_store.write(updated)
+            self._knowledge = updated
+        return {"deleted": True, "id": entry_id}
+
+    async def seed_knowledge(self) -> dict[str, Any]:
+        await self.initialize()
+        async with self._seed_lock:
+            async with self._data_lock:
+                existing_titles = {
+                    entry["title"] for entry in self._knowledge
+                }
+                added_entries: list[dict[str, Any]] = []
+                now = timestamp_ms()
+                for seed in SEED_KNOWLEDGE_ENTRIES:
+                    if seed["title"] in existing_titles:
+                        continue
+                    data = model_data(KnowledgeCreateRequest.model_validate(seed))
+                    data.update(
+                        {
+                            "id": new_ulid("knw_"),
+                            "created_at_ms": now,
+                            "updated_at_ms": now,
+                        }
+                    )
+                    added_entries.append(
+                        KnowledgeEntry.model_validate(data).model_dump(mode="json")
+                    )
+                    existing_titles.add(seed["title"])
+                if added_entries:
+                    updated = [*self._knowledge, *added_entries]
+                    await self.knowledge_store.write(updated)
+                    self._knowledge = updated
+                entries = copy.deepcopy(self._knowledge)
+        return {
+            "added": len(added_entries),
+            "total": len(entries),
+            "entries": entries,
+        }
+
+    def retrieve_knowledge_prompt(self, query: str, *, limit: int = 3) -> str:
+        entries = retrieve_knowledge(self._knowledge, query, limit=limit)
+        return format_knowledge_prompt(entries)
+
     async def list_products(self) -> list[dict[str, Any]]:
         await self.initialize()
         return [dict(item) for item in sorted(self._products, key=lambda item: (item["slot_index"], item["id"]))]
@@ -2002,23 +2138,56 @@ class AppRuntime:
         await self.initialize()
         payload = dict(event)
         event_type = str(payload.get("event_type", "chat"))
+        user = str(payload.get("user") or "").strip()
+        text = str(payload.get("text") or "").strip()
+        moderator = self._runtime_config.get("live_moderator", {})
+        if not isinstance(moderator, Mapping):
+            moderator = {}
+
+        blocked_users = moderator.get("blocked_users", [])
+        blocked_user_names: set[str] = set()
+        if isinstance(blocked_users, list):
+            blocked_user_names = {
+                item.strip().casefold()
+                for item in blocked_users
+                if isinstance(item, str) and item.strip()
+            }
+        blocked_keywords = moderator.get("blocked_keywords", [])
+        blocked_text = text.casefold()
+        is_blocked = user.casefold() in blocked_user_names or (
+            isinstance(blocked_keywords, list)
+            and any(
+                isinstance(keyword, str)
+                and keyword.strip()
+                and keyword.strip().casefold() in blocked_text
+                for keyword in blocked_keywords
+            )
+        )
+
         if event_type == "join":
             self._danmaku_stats["total_joins"] += 1
         elif event_type in {"chat", "order", "gift", "superchat", "like"}:
             self._danmaku_stats["total_danmaku"] += 1
 
+        if is_blocked:
+            payload["dropped"] = True
+            payload["drop_reason"] = "blocked"
+            if self.danmaku_hub is not None:
+                await self.danmaku_hub._broadcast(payload)
+            return
+
         if not payload.get("dropped", False) and self.viewer_memory is not None:
             self.viewer_memory.record_interaction(
-                str(payload.get("user", "")),
+                user,
                 str(payload.get("platform", "")),
-                str(payload.get("text", "")),
+                text,
                 str(payload.get("event_type", "chat")),
                 payload.get("gift_name"),
                 payload.get("gift_value"),
             )
         if self.session_active:
-            if event_type == "chat":
-                text_lower = str(payload.get("text") or "").lower()
+            if event_type in {"chat", "gift"}:
+                text_lower = text.casefold()
                 rules = self._runtime_config.get("danmaku_rules", [])
                 matched_rule: Mapping[str, Any] | None = None
                 if isinstance(rules, list):
@@ -2056,21 +2225,82 @@ class AppRuntime:
                         )
                     return
 
-            matched_talent = await self.match_talent_for_danmaku(payload)
-            if matched_talent is not None:
-                await self.perform_talent(matched_talent["id"])
-
             if event_type == "join":
+                if not bool(moderator.get("welcome_enabled", False)):
+                    return
+                now = time.monotonic()
+                cooldown_sec = int(moderator.get("welcome_cooldown_sec", 20))
+                if now - self._last_welcome_monotonic < cooldown_sec:
+                    return
+                welcome_templates = moderator.get("welcome_templates", [])
+                templates: list[str] = []
+                if isinstance(welcome_templates, list):
+                    templates = [
+                        template.strip()
+                        for template in welcome_templates
+                        if isinstance(template, str) and template.strip()
+                    ]
+                if not templates:
+                    templates = [
+                        "欢迎{user}来到直播间，想看哪款直接扣在公屏上哦！"
+                    ]
+                display_user = user or "家人"
+                welcome_text = random.choice(templates).replace(
+                    "{user}",
+                    display_user,
+                )
+                self._last_welcome_monotonic = now
                 if self.audio_pipeline is not None:
-                    user = str(payload.get("user") or "家人").strip() or "家人"
                     await self.audio_pipeline.speak_direct(
-                        f"欢迎{user}来到直播间！",
+                        welcome_text,
                         emotion="happy",
                         motion="wave",
                         preempt=False,
                     )
                     self._danmaku_stats["welcomed_count"] += 1
                 return
+
+            matched_talent = await self.match_talent_for_danmaku(payload)
+            if matched_talent is not None:
+                await self.perform_talent(matched_talent["id"])
+
+            if event_type == "gift":
+                gift_value = float(payload.get("gift_value") or 0)
+                gift_min_value = float(moderator.get("gift_min_value") or 0)
+                if (
+                    moderator.get("gift_thanks_enabled", True)
+                    and gift_value >= gift_min_value
+                ):
+                    gift_templates = moderator.get("gift_templates", [])
+                    templates: list[str] = []
+                    if isinstance(gift_templates, list):
+                        templates = [
+                            template.strip()
+                            for template in gift_templates
+                            if isinstance(template, str) and template.strip()
+                        ]
+                    if not templates:
+                        templates = [
+                            "超级感谢{user}送出的{gift}，祝老板发大财！"
+                        ]
+                    display_user = user or "家人"
+                    gift_name = str(payload.get("gift_name") or "").strip()
+                    gift_text = random.choice(templates).replace(
+                        "{user}",
+                        display_user,
+                    ).replace(
+                        "{gift}",
+                        gift_name or "心意礼物",
+                    )
+                    self._danmaku_stats["replied_count"] += 1
+                    if self.audio_pipeline is not None:
+                        await self.audio_pipeline.speak_direct(
+                            gift_text,
+                            emotion="excited",
+                            motion="cheer",
+                            preempt=False,
+                        )
+                    return
 
         if event_type == "chat":
             ai_budget = int(self._runtime_config.get("danmaku_ai_budget", 0))

@@ -26,6 +26,7 @@ from backend.routers.compliance import router as compliance_router
 from backend.routers.config import router as config_router
 from backend.routers.danmaku import router as danmaku_router
 from backend.routers.health import router as health_router
+from backend.routers.knowledge import router as knowledge_router
 from backend.routers.mode import router as mode_router
 from backend.routers.operator import router as operator_router
 from backend.routers.products import router as products_router
@@ -137,6 +138,7 @@ def create_app() -> FastAPI:
     app.include_router(mode_router)
     app.include_router(avatar_router)
     app.include_router(products_router)
+    app.include_router(knowledge_router)
     app.include_router(talents_router)
     app.include_router(story_router)
     app.include_router(danmaku_router)

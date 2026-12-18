@@ -12,6 +12,7 @@ from pydantic import (
     AliasChoices,
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
@@ -27,6 +28,19 @@ class StrictSchema(BaseModel):
         populate_by_name=True,
         validate_assignment=True,
     )
+
+
+def _normalize_string_list(value: object) -> object:
+    if not isinstance(value, list):
+        return value
+    normalized: list[Any] = []
+    for item in value:
+        if isinstance(item, str):
+            item = item.strip()
+            if not item:
+                continue
+        normalized.append(item)
+    return normalized
 
 
 Mode = Literal["ECOMMERCE", "GAMING", "STORY", "VOICE_CHAT"]
@@ -78,6 +92,7 @@ UI = Literal[
 ]
 AvatarType = Literal["vrm", "live2d", "real_human"]
 TalentCategory = Literal["dance", "showcase", "usage", "gesture", "idle", "talk"]
+KnowledgeCategory = Literal["product", "shipping", "aftersale", "promo", "general"]
 VideoStateName = Literal[
     "idle",
     "talk",
@@ -126,6 +141,7 @@ DanmakuDropReason = Literal[
     "p2_aggregated",
     "p2_queue_full",
     "duplicate",
+    "blocked",
 ]
 PlatformCategory = Literal["ecommerce", "live", "debug"]
 PlatformLayout = Literal["portrait", "landscape"]
@@ -649,6 +665,42 @@ class ProductUpdateRequest(ProductFields):
     usage_video_url: AvatarMediaUrlOrEmpty | None = None
 
 
+class KnowledgeEntry(StrictSchema):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    title: Annotated[str, Field(min_length=1, max_length=80)]
+    category: KnowledgeCategory = "general"
+    keywords: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=32)]],
+        BeforeValidator(_normalize_string_list),
+    ] = Field(default_factory=list)
+    content: Annotated[str, Field(min_length=1, max_length=1500)]
+    enabled: bool = True
+    created_at_ms: TimestampMs
+    updated_at_ms: TimestampMs
+
+
+class KnowledgeCreateRequest(StrictSchema):
+    title: Annotated[str, Field(min_length=1, max_length=80)]
+    category: KnowledgeCategory = "general"
+    keywords: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=32)]],
+        BeforeValidator(_normalize_string_list),
+    ] = Field(default_factory=list)
+    content: Annotated[str, Field(min_length=1, max_length=1500)]
+    enabled: bool = True
+
+
+class KnowledgeUpdateRequest(StrictSchema):
+    title: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    category: KnowledgeCategory | None = None
+    keywords: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=32)]],
+        BeforeValidator(_normalize_string_list),
+    ] | None = None
+    content: Annotated[str, Field(min_length=1, max_length=1500)] | None = None
+    enabled: bool | None = None
+
+
 class TalentClip(StrictSchema):
     id: str
     name: Annotated[str, Field(min_length=1, max_length=80)]
@@ -999,6 +1051,62 @@ class DanmakuQuickRule(StrictSchema):
     enabled: bool = True
 
 
+class LiveModeratorConfig(StrictSchema):
+    welcome_enabled: bool = False
+    welcome_cooldown_sec: Annotated[int, Field(ge=5, le=300)] = 20
+    welcome_templates: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=120)]],
+        BeforeValidator(_normalize_string_list),
+    ] = Field(
+        default_factory=lambda: [
+            "欢迎{user}来到直播间，想看哪款直接扣在公屏上哦！",
+            "哈喽{user}，欢迎新来的朋友，点个关注不迷路！",
+        ]
+    )
+    gift_thanks_enabled: bool = True
+    gift_min_value: Annotated[float, Field(ge=0, le=100000)] = 0
+    gift_templates: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=120)]],
+        BeforeValidator(_normalize_string_list),
+    ] = Field(
+        default_factory=lambda: [
+            "超级感谢{user}送出的{gift}，祝老板发大财！",
+            "谢谢{user}的{gift}支持，爱你哟！",
+        ]
+    )
+    blocked_keywords: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=40)]],
+        BeforeValidator(_normalize_string_list),
+    ] = Field(default_factory=list)
+    blocked_users: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=64)]],
+        BeforeValidator(_normalize_string_list),
+    ] = Field(default_factory=list)
+
+
+class LiveModeratorConfigPatch(StrictSchema):
+    welcome_enabled: bool | None = None
+    welcome_cooldown_sec: Annotated[int, Field(ge=5, le=300)] | None = None
+    welcome_templates: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=120)]],
+        BeforeValidator(_normalize_string_list),
+    ] | None = None
+    gift_thanks_enabled: bool | None = None
+    gift_min_value: Annotated[float, Field(ge=0, le=100000)] | None = None
+    gift_templates: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=120)]],
+        BeforeValidator(_normalize_string_list),
+    ] | None = None
+    blocked_keywords: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=40)]],
+        BeforeValidator(_normalize_string_list),
+    ] | None = None
+    blocked_users: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=64)]],
+        BeforeValidator(_normalize_string_list),
+    ] | None = None
+
+
 class Config(StrictSchema):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     tts: TTSConfig = Field(default_factory=TTSConfig)
@@ -1010,6 +1118,11 @@ class Config(StrictSchema):
     live_engine: LiveEngineConfig = Field(default_factory=LiveEngineConfig)
     danmaku_rules: list[DanmakuQuickRule] = Field(default_factory=list)
     danmaku_ai_budget: Annotated[int, Field(ge=0, le=10000)] = 0
+    live_moderator: LiveModeratorConfig = Field(default_factory=LiveModeratorConfig)
+    custom_banned_words: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=40)]],
+        BeforeValidator(_normalize_string_list),
+    ] = Field(default_factory=list)
 
 
 class LLMConfigPatch(StrictSchema):
@@ -1078,6 +1191,11 @@ class ConfigPatch(StrictSchema):
     live_engine: LiveEngineConfigPatch | None = None
     danmaku_rules: list[DanmakuQuickRule] | None = None
     danmaku_ai_budget: Annotated[int, Field(ge=0, le=10000)] | None = None
+    live_moderator: LiveModeratorConfigPatch | None = None
+    custom_banned_words: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=40)]],
+        BeforeValidator(_normalize_string_list),
+    ] | None = None
 
 
 class HealthData(StrictSchema):

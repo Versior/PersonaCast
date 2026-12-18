@@ -12,6 +12,7 @@ import type {
   DanmakuPlatformsData,
   DanmakuPriority,
   DanmakuStatsData,
+  LiveModeratorConfig,
   TalentClip,
   DanmakuWebhookEventInput,
   PlatformComplianceLevel,
@@ -168,6 +169,27 @@ function formatTime(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString();
 }
 
+const DEFAULT_LIVE_MODERATOR: LiveModeratorConfig = {
+  welcome_enabled: false,
+  welcome_cooldown_sec: 20,
+  welcome_templates: [
+    '欢迎{user}来到直播间，想看哪款直接扣在公屏上哦！',
+    '哈喽{user}，欢迎新来的朋友，点个关注不迷路！',
+  ],
+  gift_thanks_enabled: true,
+  gift_min_value: 0,
+  gift_templates: [
+    '超级感谢{user}送出的{gift}，祝老板发大财！',
+    '谢谢{user}的{gift}支持，爱你哟！',
+  ],
+  blocked_keywords: [],
+  blocked_users: [],
+};
+
+function splitList(value: string): string[] {
+  return [...new Set(value.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean))];
+}
+
 export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelProps) {
   const [platformData, setPlatformData] = useState<DanmakuPlatformsData | null>(null);
   const [platformError, setPlatformError] = useState('');
@@ -199,6 +221,10 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
   const [ruleBusy, setRuleBusy] = useState(false);
   const [aiBudget, setAiBudget] = useState<number>(0);
   const [budgetBusy, setBudgetBusy] = useState(false);
+  const [moderator, setModerator] = useState<LiveModeratorConfig>(DEFAULT_LIVE_MODERATOR);
+  const [moderatorBusy, setModeratorBusy] = useState(false);
+  const [moderatorError, setModeratorError] = useState('');
+  const [moderatorFeedback, setModeratorFeedback] = useState('');
 
   const platforms = platformData?.platforms ?? FALLBACK_PLATFORMS;
   const activeConnections = platforms.filter((item) => item.connected);
@@ -250,6 +276,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       if (!active) return;
       setRules(config.danmaku_rules ?? []);
       setAiBudget(config.danmaku_ai_budget ?? 0);
+      setModerator(config.live_moderator);
     }).catch((cause: unknown) => {
       if (active) setStatsError(cause instanceof Error ? cause.message : String(cause));
     });
@@ -311,6 +338,21 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBudgetBusy(false);
+    }
+  }
+
+  async function saveModerator() {
+    setModeratorBusy(true);
+    setModeratorError('');
+    setModeratorFeedback('');
+    try {
+      const { config } = await api.updateConfig({ live_moderator: moderator });
+      setModerator(config.live_moderator);
+      setModeratorFeedback('场控设置已保存。');
+    } catch (cause) {
+      setModeratorError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setModeratorBusy(false);
     }
   }
 
@@ -578,7 +620,7 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
 
       <section className="pc-dm-stats-bar pc-danmaku-stats" aria-label="弹幕统计">
         <article><span>新增弹幕</span><strong>{stats?.total_danmaku ?? '—'}</strong></article>
-        <article><span>进场提示</span><strong>{stats?.total_joins ?? '—'}</strong></article>
+        <article><span>进场提示 · 已欢迎</span><strong>{stats?.welcomed_count ?? '—'} <small>/ {stats?.total_joins ?? '—'}</small></strong></article>
         <article><span>本机规则命中</span><strong>{stats?.local_rule_hits ?? '—'}</strong></article>
         <article>
           <label>
@@ -602,6 +644,33 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
         </article>
         <button type="button" className="pc-compact" disabled={!stats} onClick={() => void api.resetDanmakuStats().then(({ stats: nextStats }) => setStats(nextStats)).catch((cause: unknown) => setStatsError(cause instanceof Error ? cause.message : String(cause)))}>清零</button>
         {statsError && <small className="pc-danmaku-stats-error" role="status">统计/配置读取失败：{statsError}</small>}
+      </section>
+
+      <section className="pc-moderator-card" aria-label="智能场控">
+        <div className="pc-heading">
+          <div><h3>智能场控（进场欢迎 · 礼物答谢 · 黑名单防黑粉）</h3><p className="pc-muted">自动回复只使用你配置的话术和名单。</p></div>
+          {moderatorFeedback && <span className="pc-good" role="status">{moderatorFeedback}</span>}
+        </div>
+        <div className="pc-moderator-grid">
+          <div className="pc-moderator-column">
+            <label className="pc-check"><input type="checkbox" disabled={moderatorBusy} checked={moderator.welcome_enabled} onChange={(event) => setModerator((current) => ({ ...current, welcome_enabled: event.target.checked }))} />开启进场自动欢迎</label>
+            <label>防刷屏冷却（秒）<input type="number" min={5} max={300} step={1} disabled={moderatorBusy} value={moderator.welcome_cooldown_sec} onChange={(event) => setModerator((current) => ({ ...current, welcome_cooldown_sec: Number(event.target.value) }))} /></label>
+            <label>欢迎话术模板（每行一条，支持 {'{user}'}）<textarea rows={5} maxLength={1200} disabled={moderatorBusy} value={moderator.welcome_templates.join('\n')} onChange={(event) => setModerator((current) => ({ ...current, welcome_templates: event.target.value.split('\n').map((line) => line.trim()).filter(Boolean) }))} /></label>
+          </div>
+          <div className="pc-moderator-column">
+            <label className="pc-check"><input type="checkbox" disabled={moderatorBusy} checked={moderator.gift_thanks_enabled} onChange={(event) => setModerator((current) => ({ ...current, gift_thanks_enabled: event.target.checked }))} />开启礼物自动答谢</label>
+            <label>最低答谢价值<input type="number" min={0} max={100000} step={0.01} disabled={moderatorBusy} value={moderator.gift_min_value} onChange={(event) => setModerator((current) => ({ ...current, gift_min_value: Number(event.target.value) }))} /></label>
+            <label>答谢话术模板（每行一条，支持 {'{user}'} / {'{gift}'}）<textarea rows={5} maxLength={1200} disabled={moderatorBusy} value={moderator.gift_templates.join('\n')} onChange={(event) => setModerator((current) => ({ ...current, gift_templates: event.target.value.split('\n').map((line) => line.trim()).filter(Boolean) }))} /></label>
+          </div>
+        </div>
+        <div className="pc-moderator-blocklist">
+          <label>屏蔽违禁/广告弹幕词（逗号分隔）<input disabled={moderatorBusy} value={moderator.blocked_keywords.join(', ')} onChange={(event) => setModerator((current) => ({ ...current, blocked_keywords: splitList(event.target.value) }))} placeholder="加微信, 私聊, 返现" /></label>
+          <label>拉黑黑粉用户名（逗号分隔）<input disabled={moderatorBusy} value={moderator.blocked_users.join(', ')} onChange={(event) => setModerator((current) => ({ ...current, blocked_users: splitList(event.target.value) }))} placeholder="用户昵称" /></label>
+        </div>
+        <div className="pc-moderator-footer">
+          {moderatorError && <p className="pc-error" role="alert">{moderatorError}</p>}
+          <button type="button" className="pc-primary" aria-busy={moderatorBusy} disabled={moderatorBusy} onClick={() => void saveModerator()}>{moderatorBusy ? '保存中…' : '保存场控设置'}</button>
+        </div>
       </section>
 
       {platformError && (
