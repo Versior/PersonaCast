@@ -28,6 +28,10 @@ jobs:
   verify-and-prepare:
     name: Verify and prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ steps.prepare-release.outputs.release_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -90,18 +94,35 @@ jobs:
       - name: Build desktop TypeScript
         run: pnpm --dir desktop build
 
-      - name: Upload stage-web bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: stage-web-dist
-          path: stage-web/dist
-          if-no-files-found: error
-          retention-days: 7
+      - name: Prepare GitHub Release
+        id: prepare-release
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if ! gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release create "${TAG}" --title "${TAG}" --generate-notes
+            fi
+          else
+            TAG="latest-build"
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release edit "${TAG}" --target "${GITHUB_SHA}" --title "PersonaCast Latest Build" --notes "Latest build for commit ${GITHUB_SHA}" --prerelease --latest=false
+            else
+              gh release create "${TAG}" --target "${GITHUB_SHA}" --prerelease --latest=false --title "PersonaCast Latest Build" --notes "Latest build for commit ${GITHUB_SHA}"
+            fi
+          fi
+          echo "release_tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
   package-macos:
     name: Package macOS arm64
     needs: verify-and-prepare
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -130,11 +151,18 @@ jobs:
         with:
           version: 9
 
-      - name: Download stage-web bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: stage-web-dist
-          path: stage-web/dist
+      - name: Install stage-web dependencies
+        working-directory: stage-web
+        shell: bash
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install --no-frozen-lockfile
+          fi
+
+      - name: Build stage-web
+        run: pnpm --dir stage-web build
 
       - name: Prepare backend static assets
         run: node deploy/scripts/prepare-static.mjs
@@ -177,18 +205,36 @@ jobs:
           fi
           pnpm --dir desktop package:mac
 
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: PersonaCast-macOS-arm64
-          path: desktop/release/PersonaCast-macOS-arm64.*
-          if-no-files-found: error
-          retention-days: 14
+      - name: Upload macOS installers to GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify-and-prepare.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(desktop/release/PersonaCast-macOS-arm64.{dmg,zip})
+          if (( ${#files[@]} == 0 )); then
+            echo "No macOS installers found in desktop/release." >&2
+            exit 1
+          fi
+          for file in \
+            desktop/release/PersonaCast-macOS-arm64.dmg \
+            desktop/release/PersonaCast-macOS-arm64.zip; do
+            if [[ ! -f "${file}" ]]; then
+              echo "Missing required macOS installer: ${file}" >&2
+              exit 1
+            fi
+          done
+          gh release upload "${RELEASE_TAG}" "${files[@]}" --clobber
 
   package-windows:
     name: Package Windows x64
     needs: verify-and-prepare
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -218,11 +264,19 @@ jobs:
         with:
           version: 9
 
-      - name: Download stage-web bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: stage-web-dist
-          path: stage-web/dist
+      - name: Install stage-web dependencies
+        working-directory: stage-web
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path pnpm-lock.yaml) {
+            pnpm install --frozen-lockfile
+          } else {
+            pnpm install --no-frozen-lockfile
+          }
+
+      - name: Build stage-web
+        run: pnpm --dir stage-web build
 
       - name: Prepare backend static assets
         run: node deploy/scripts/prepare-static.mjs
@@ -262,42 +316,22 @@ jobs:
           }
           pnpm --dir desktop package:win
 
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: PersonaCast-Windows-x64
-          path: desktop/release/PersonaCast-Windows-x64-*.exe
-          if-no-files-found: error
-          retention-days: 14
-
-  release:
-    name: Publish GitHub Release
-    needs:
-      - package-macos
-      - package-windows
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download macOS artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: PersonaCast-macOS-arm64
-          path: release-assets
-
-      - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: PersonaCast-Windows-x64
-          path: release-assets
-
-      - name: Generate SHA256 checksums
-        working-directory: release-assets
-        run: sha256sum PersonaCast-* > SHA256SUMS.txt
-
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*
-          generate_release_notes: true
+      - name: Upload Windows installers to GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify-and-prepare.outputs.release_tag }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(
+            Get-ChildItem -Path "desktop/release" -Filter "PersonaCast-Windows-x64-*.exe" -File |
+              ForEach-Object { $_.FullName }
+          )
+          if ($files.Count -eq 0) {
+            throw "No Windows installer files found matching desktop/release/PersonaCast-Windows-x64-*.exe."
+          }
+          gh release upload $env:RELEASE_TAG @files --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release upload failed with exit code $LASTEXITCODE."
+          }
