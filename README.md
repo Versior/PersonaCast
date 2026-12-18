@@ -43,6 +43,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V13.0 外接 GPU 全身引擎、演播室氛围包装与弹幕规则中控**：可选对接本机或云端 `LiveTalking`（MuseTalk 1.5 / Wav2Lip）/ `EchoMimicV3` WebRTC 全身真人流，新增演播室氛围包装（`stage_decor`）、本机弹幕规则中控与 AI 调用预算护栏及实时统计，并附带 `deploy/gpu-worker/` 一键部署套件。
 - **V14.0 LiveTalking 一键 GPU 部署与全身动作实时控制**：新增 `prepare-videos.sh`、`oneclick-autodl.sh` 与 `oneclick-windows.ps1`，自动转换主视频与编号动作素材并生成 `custom_video.json`；新增 `GET /api/live-engine/status` 状态查询与 `POST /api/live-engine/action` 实时切换 LiveTalking `/set_audiotype` 全身动作，才艺库可通过 `TalentClip.livetalking_audiotype` 绑定动作编号。
 - **V15.0 知识库与自动直播审核**：本地 FAQ 知识库零依赖注入 LLM 提示词，自动欢迎与礼物感谢按冷却和阈值触发，屏蔽词与用户以 `blocked` 丢弃，支持自定义行业违禁词、话术轮播防重复与精简 8 项控制台导航。
+- **V16.0 Broadcast Studio Pro 演播室、实时监控与复盘报告**：重构专业深色演播室 UI，以实时遥测与分级告警时间线监控直播链路；将复杂提问与售后问题归集至人工交接队列，并一键生成可导出 Markdown 的场次复盘报告。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -265,6 +266,17 @@ V15.0 把高频问答、自动欢迎与感谢、行业违禁词和直播审核�
 | 自动直播审核 | `live_moderator` 支持带冷却的自动欢迎、按礼物价值阈值与模板触发的感谢，以及按屏蔽关键词和用户过滤弹幕；命中事件以 `"blocked"` 丢弃，不进入互动队列。 |
 | 自定义行业违禁词与话术轮播 | `custom_banned_words` 与内置合规词库共同过滤字幕和 TTS 内容；话术轮播减少重复播报。 |
 | 8 项精简控制台 | 控制台收敛为 8 项直播工作流导航，移除冗余的 `HardwarePanel` 与 `GuidePanel`。 |
+
+## V16.0 Broadcast Studio Pro 演播室、实时监控与复盘报告 · Broadcast Studio Pro, Monitor & Session Review
+
+V16.0 把专业演播室视觉、实时健康观测、人工交接与场次复盘整合进现有本机控制台，直播画面与数据仍只经过 `127.0.0.1:8765`。
+
+| 能力 | 说明 |
+| :--- | :--- |
+| Broadcast Studio Pro 全新专业深色演播室 UI | 统一深色控制台层级、高对比度演播状态与专业导播信息密度，让直播状态、关键操作和异常提示更易扫读。 |
+| 实时监控遥测与告警时间线 | `Monitor.watch()` 通过 `GET /api/monitor/status` 展示运行时健康、连接与延迟遥测、待处理交接数和 `info` / `warning` / `critical` 告警；`POST /api/monitor/alerts/clear` 可清空告警时间线。 |
+| 人工交接队列 | `ManualHandoff` 归集高意向、复杂售后与待接管弹幕；通过 `GET /api/handoffs` 查看，并用 `DELETE /api/handoffs/{handoff_id}` 核销处理。 |
+| 一键 Markdown 场次复盘报告 | `Review.report()` 自动汇总互动、弹幕、AI、合规、交接与告警数据，保存至 `reviews.json`；支持 `GET /api/reviews`、`POST /api/reviews/generate`、`GET /api/reviews/{report_id}/markdown` 与 `DELETE /api/reviews/{report_id}`。 |
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

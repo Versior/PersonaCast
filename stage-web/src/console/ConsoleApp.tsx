@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
 import { startMicCapture, type MicCaptureSession } from '@/lib/micCapture';
 import { MODES } from '@/types/contract';
-import type { ComplianceAuditData, DanmakuEvent, HealthData, Mode, Product, ServerMessage, SessionHistoryData, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
+import type { ComplianceAuditData, DanmakuEvent, HealthData, Mode, MonitorStatusData, Product, ServerMessage, SessionHistoryData, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
 import { useStageSocket, type StageSocketStatus } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
@@ -16,46 +16,80 @@ import { DanmakuPanel } from './DanmakuPanel';
 import { OperatorPanel } from './OperatorPanel';
 import { ScreenCapturePanel } from './ScreenCapturePanel';
 import { BroadcastLauncher } from './BroadcastLauncher';
+import { ReviewMonitorPanel } from './ReviewMonitorPanel';
 
-const sections = [
-  ['overview', '总览'], ['avatar', '形象与 GPU'], ['danmaku', '弹幕与场控'], ['operator', '话术与接管'],
-  ['products', '商品与知识库'], ['talents', '才艺与跳舞'], ['entertainment', '娱乐玩法'], ['config', '系统设置'],
-] as const;
-type Section = (typeof sections)[number][0];
+type NavSection =
+  | 'overview'
+  | 'avatar'
+  | 'danmaku'
+  | 'operator'
+  | 'products'
+  | 'talents'
+  | 'review'
+  | 'config';
 
-const sectionDescriptions: Record<Section, string> = {
+type TalentAssetTab = 'talents' | 'story' | 'screen';
+
+const talentAssetTabs: readonly (readonly [TalentAssetTab, string])[] = [
+  ['talents', '才艺动作库'],
+  ['story', '互动剧本'],
+  ['screen', '游戏采集'],
+];
+
+interface NavigationGroup {
+  label: string;
+  items: readonly { id: NavSection; label: string }[];
+}
+
+const navigationGroups: readonly NavigationGroup[] = [
+  {
+    label: '直播播控',
+    items: [
+      { id: 'overview', label: '总览' },
+      { id: 'avatar', label: '形象与图层' },
+      { id: 'danmaku', label: '弹幕与答疑' },
+      { id: 'operator', label: '话术与接管' },
+    ],
+  },
+  {
+    label: '资产与复盘',
+    items: [
+      { id: 'products', label: '商品与知识库' },
+      { id: 'talents', label: '才艺与素材' },
+      { id: 'review', label: '监控与复盘' },
+      { id: 'config', label: '系统设置' },
+    ],
+  },
+];
+
+const sections = navigationGroups.flatMap((group) => group.items);
+
+const sectionDescriptions: Record<NavSection, string> = {
   overview: '准备直播、预览舞台并查看实时对话。',
   avatar: '选择数字人形象、驱动方式与舞台构图。',
-  danmaku: '接入直播平台、管理弹幕和自动场控。',
+  danmaku: '接入直播平台、管理弹幕、人工交接与自动答疑。',
   operator: '管理快捷话术、人工接管和定时暖场。',
   products: '维护商品货盘与直播间权威知识库。',
-  talents: '管理才艺片段、动作和触发条件。',
-  entertainment: '使用游戏屏幕采集与深夜互动故事。',
+  talents: '管理才艺动作、互动剧本与游戏画面采集。',
+  review: '查看实时监控告警、复盘报告与运行数据。',
   config: '配置模型、语音、主播人设、音频与舞台。',
 };
 
-function sectionFromHash(hash: string): Section {
-  const value = hash.replace(/^#/, '');
-  return sections.some(([id]) => id === value) ? value as Section : 'overview';
+function isNavSection(value: string): value is NavSection {
+  return sections.some((item) => item.id === value);
 }
 
-const navigationGroups = [
-  {
-    label: '直播演播室',
-    items: [['overview', '总览'], ['avatar', '形象与 GPU'], ['danmaku', '弹幕与场控'], ['operator', '话术与接管']] as const,
-  },
-  {
-    label: '内容与系统',
-    items: [['products', '商品与知识库'], ['talents', '才艺与跳舞'], ['entertainment', '娱乐玩法'], ['config', '系统设置']] as const,
-  },
-] as const;
+function sectionFromHash(hash: string): NavSection {
+  const value = hash.replace(/^#/, '');
+  return isNavSection(value) ? value : 'overview';
+}
 
-const sectionIcons: Record<Section, ReactNode> = {
+const sectionIcons: Record<NavSection, ReactNode> = {
   overview: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>,
   avatar: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="5" r="2.5" /><path d="M3 14c.4-2.5 2.1-4 5-4s4.6 1.5 5 4" /></svg>,
   products: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 5h10l-.8 9H3.8L3 5Z" /><path d="M5.5 6V4a2.5 2.5 0 0 1 5 0v2" /></svg>,
   talents: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M8 2v4.5M8 6.5l3-2M8 6.5l-3-2M8 6.5v4M8 8.5l-3 2M8 8.5l3 2M5 14l3-3.5 3 3.5" /><circle cx="8" cy="2" r="1" /></svg>,
-  entertainment: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3.5h10v9H3z" /><path d="m6.25 6 4 2-4 2V6Z" /><path d="M5 1.75v1.5M11 1.75v1.5M5 12.75v1.5M11 12.75v1.5" /></svg>,
+  review: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5" /><path d="M4 6.75h2l1-1.75 1.75 3.5 1-1.75H12M5.5 13.5h5" /></svg>,
   danmaku: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 3.5h12v8H7l-3.5 2v-2H2v-8Z" /><path d="M5 6.5h6M5 9h4" /></svg>,
   operator: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8V7a5 5 0 0 1 10 0v1" /><path d="M3 8h2v4H4a1 1 0 0 1-1-1V8ZM13 8h-2v4h1a1 1 0 0 0 1-1V8ZM11 13c-.7.7-1.7 1-3 1" /></svg>,
   config: <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 4h4M9 4h5M2 8h1M6 8h8M2 12h6M11 12h3" /><circle cx="7.5" cy="4" r="1.5" /><circle cx="4.5" cy="8" r="1.5" /><circle cx="9.5" cy="12" r="1.5" /></svg>,
@@ -72,8 +106,10 @@ function formatElapsedTime(totalSeconds: number): string {
 }
 
 export function ConsoleApp() {
-  const [section, setSectionState] = useState<Section>(() => sectionFromHash(window.location.hash));
+  const [section, setSectionState] = useState<NavSection>(() => sectionFromHash(window.location.hash));
   const [configInitialTab, setConfigInitialTab] = useState<ConfigTab>('llm');
+  const [talentTab, setTalentTab] = useState<TalentAssetTab>('talents');
+  const [monitorBadgeCount, setMonitorBadgeCount] = useState(0);
   const [health, setHealth] = useState<HealthData | null>(null);
   const [healthError, setHealthError] = useState('');
   const [audit, setAudit] = useState<ComplianceAuditData | null>(null);
@@ -102,9 +138,10 @@ export function ConsoleApp() {
   const [working, setWorking] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(true);
   const [stageLayout, setStageLayout] = useState<StageLayout>('landscape');
-  const [entertainmentTab, setEntertainmentTab] = useState<'capture' | 'story'>('capture');
   const toastTimer = useRef<number | undefined>(undefined);
   const historyRequestRef = useRef(0);
+  const monitorMountedRef = useRef(true);
+  const monitorRequestRef = useRef(0);
   const finalUtteranceRef = useRef<string | null>(null);
   const chatFeedRef = useRef<HTMLDivElement>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
@@ -114,7 +151,7 @@ export function ConsoleApp() {
   const activeRef = useRef(false);
   const socketStatusRef = useRef<StageSocketStatus>('connecting');
 
-  const setSection = useCallback((next: Section) => {
+  const setSection = useCallback((next: NavSection) => {
     setSectionState(next);
     const nextHash = `#${next}`;
     if (window.location.hash !== nextHash) window.history.replaceState(null, '', nextHash);
@@ -182,6 +219,36 @@ export function ConsoleApp() {
       if (requestId === historyRequestRef.current) setHistoryBusy(false);
     }
   }, []);
+  const handleMonitorStatusUpdate = useCallback((status: MonitorStatusData) => {
+    if (!monitorMountedRef.current) return;
+    monitorRequestRef.current += 1;
+    setMonitorBadgeCount(status.pending_handoffs + status.alerts.length);
+  }, []);
+  const refreshMonitorBadge = useCallback(async () => {
+    const requestId = monitorRequestRef.current + 1;
+    monitorRequestRef.current = requestId;
+    try {
+      const status = await api.getMonitorStatus();
+      if (monitorMountedRef.current && requestId === monitorRequestRef.current) {
+        setMonitorBadgeCount(status.pending_handoffs + status.alerts.length);
+      }
+    } catch {
+      // 导航徽标轮询保持静默，监控面板负责显式错误反馈。
+    }
+  }, []);
+  useEffect(() => {
+    monitorMountedRef.current = true;
+    return () => {
+      monitorMountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    void refreshMonitorBadge();
+  }, [refreshMonitorBadge, section]);
+  useEffect(() => {
+    const timer = window.setInterval(() => void refreshMonitorBadge(), 15000);
+    return () => window.clearInterval(timer);
+  }, [refreshMonitorBadge]);
   useEffect(() => {
     void refreshHealth();
     void refreshAudit();
@@ -347,7 +414,7 @@ export function ConsoleApp() {
   }, [section]);
 
   useEffect(() => {
-    const label = sections.find(([id]) => id === section)?.[1] ?? '总览';
+    const label = sections.find((item) => item.id === section)?.label ?? '总览';
     document.title = `${label} · PersonaCast`;
     let description = document.head.querySelector<HTMLMetaElement>('meta[name="description"]');
     if (!description) {
@@ -521,6 +588,11 @@ export function ConsoleApp() {
     setSection('config');
   }
 
+  function openTalentAsset(tab: TalentAssetTab) {
+    setTalentTab(tab);
+    setSection('talents');
+  }
+
   return <div className="pc-console">
     <aside className="pc-sidebar">
       <button type="button" className="pc-brand" onClick={() => setSection('overview')} aria-label="PersonaCast 总览"><span className="pc-brand-mark">P</span><span>PersonaCast</span></button>
@@ -528,11 +600,11 @@ export function ConsoleApp() {
         {navigationGroups.map((group) => <div className="pc-nav-group" key={group.label}>
           <span className="pc-nav-group-label">{group.label}</span>
           <div className="pc-nav-group-items">
-            {group.items.map(([id, label]) => <button
+            {group.items.map(({ id, label }) => <button
               type="button"
               className={section === id ? 'is-active' : ''}
               aria-current={section === id ? 'page' : undefined}
-              aria-label={label}
+              aria-label={id === 'review' && monitorBadgeCount > 0 ? `${label}，${monitorBadgeCount} 项动态` : label}
               title={label}
               key={id}
               onClick={() => setSection(id)}
@@ -542,6 +614,7 @@ export function ConsoleApp() {
               {id === 'config' && !health?.llm_configured && <span className="pc-nav-dot pc-nav-dot-amber" title="LLM 未配置" />}
               {id === 'danmaku' && events.length > 0 && <span className="pc-nav-pill">{events.length > 99 ? '99+' : events.length}</span>}
               {id === 'operator' && snapshot?.operator_takeover.active && <span className="pc-nav-pill pc-nav-pill-danger">接管</span>}
+              {id === 'review' && monitorBadgeCount > 0 && <span className="pc-nav-badge" aria-label={`${monitorBadgeCount} 项动态`} title={`${monitorBadgeCount} 项监控动态`}>{monitorBadgeCount > 99 ? '99+' : monitorBadgeCount}</span>}
             </button>)}
           </div>
         </div>)}
@@ -554,7 +627,7 @@ export function ConsoleApp() {
     </aside>
     <main className="pc-main">
       <header className="pc-topbar">
-        <h1>{sections.find(([id]) => id === section)?.[1]}</h1>
+        <h1>{sections.find((item) => item.id === section)?.label ?? '总览'}</h1>
         <div className="pc-session-controls">
           <div className="pc-mode-segmented" role="group" aria-label="直播模式">
             {MODES.map((mode) => <button type="button" className={snapshot?.mode === mode ? 'is-active' : ''} aria-pressed={snapshot?.mode === mode} aria-busy={working} disabled={!snapshot || status !== 'open' || working} key={mode} onClick={() => void updateMode(mode)}>{modeNames[mode]}</button>)}
@@ -737,18 +810,27 @@ export function ConsoleApp() {
         {section === 'config' && <ConfigPanel initialTab={configInitialTab} onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}
-        {section === 'talents' && <TalentPanel />}
-        <div hidden={section !== 'danmaku'}><DanmakuPanel events={events} sessionActive={active} onChanged={notify} /></div>
-        {section === 'entertainment' && <div className="pc-entertainment-page" aria-label="娱乐工具">
-          <div className="pc-subtabs" role="tablist" aria-label="娱乐工具分类">
-            <button type="button" role="tab" aria-selected={entertainmentTab === 'capture'} className={`pc-subtab${entertainmentTab === 'capture' ? ' is-active' : ''}`} onClick={() => setEntertainmentTab('capture')}>游戏屏幕采集</button>
-            <button type="button" role="tab" aria-selected={entertainmentTab === 'story'} className={`pc-subtab${entertainmentTab === 'story' ? ' is-active' : ''}`} onClick={() => setEntertainmentTab('story')}>深夜互动故事</button>
+        {section === 'talents' && <div className="pc-entertainment-page" aria-label="才艺与素材">
+          <div className="pc-subtabs" role="tablist" aria-label="才艺与素材分类">
+            {talentAssetTabs.map(([tab, label]) => <button
+              type="button"
+              role="tab"
+              aria-selected={talentTab === tab}
+              className={`pc-subtab${talentTab === tab ? ' is-active' : ''}`}
+              key={tab}
+              onClick={() => openTalentAsset(tab)}
+            >
+              {label}
+            </button>)}
           </div>
-          {entertainmentTab === 'capture' && (snapshot
+          {talentTab === 'talents' && <TalentPanel />}
+          {talentTab === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}
+          {talentTab === 'screen' && (snapshot
             ? <ScreenCapturePanel config={snapshot.screen_capture_config} connected={status === 'open'} send={send} onChanged={notify} />
             : <p className="pc-muted">正在等待服务状态…</p>)}
-          {entertainmentTab === 'story' && <StoryPanel stories={stories} activeVote={vote} onChanged={() => { void refreshStories(); notify(); }} />}
         </div>}
+        <div hidden={section !== 'danmaku'}><DanmakuPanel events={events} sessionActive={active} onChanged={notify} /></div>
+        {section === 'review' && <ReviewMonitorPanel onStatusUpdate={handleMonitorStatusUpdate} />}
         {snapshot ? <>
           <div hidden={section !== 'operator'}><OperatorPanel takeover={snapshot.operator_takeover} sessionActive={active} connected={status === 'open'} send={send} onChanged={notify} /></div>
         </> : section === 'operator' && <p className="pc-muted">正在等待服务状态…</p>}

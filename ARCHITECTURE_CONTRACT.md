@@ -69,6 +69,9 @@ PersonaCast 是独立跨平台桌面软件，由三层组成：
 | `talent_id` | `tal_` + ULID | `tal_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
 | `story_id` | `story_` + ULID | `story_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
 | `danmaku_id` | `dm_` + ULID | `dm_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `alert_id` | `alert_` + ULID | `alert_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `handoff_id` | `handoff_` + ULID | `handoff_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
+| `review_id` | `review_` + ULID | `review_01J8Z3K4M5N6P7Q8R9S0T1U2V3` |
 | `chapter_id` | `ch_` + 8 位小写十六进制 | `ch_7f3a2c91` |
 | `beat_id` | `beat_` + 8 位小写十六进制 | `beat_4d8e1a02` |
 | `option_id` | `opt_` + 8 位小写十六进制 | `opt_a91c4f20` |
@@ -133,7 +136,8 @@ ULID 使用 26 位 Crockford Base32 大写字符，字符集为 `0123456789ABCDE
 │  ├─ directors/  四场景导演                                  │
 │  ├─ services/   云 API、硬件、渲染、弹幕、资产              │
 │  └─ 本地 config.json / avatar.json / products.json /         │
-│     stories.json / talents.json / knowledge.json            │
+│     stories.json / talents.json / knowledge.json /          │
+│     reviews.json                                            │
 └───────────────┬──────────────────────────────┬───────────────┘
                 │ TLS                          │ loopback
 ┌───────────────▼──────────────┐  ┌────────────▼───────────────┐
@@ -388,7 +392,7 @@ IDLE -> STARTING -> RUNNING -> STOPPING -> IDLE
 - Electron 启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`，只通过 `desktop/electron/preload.ts` 暴露最小 API。
 - 上传文件只作为静态媒体读取，不执行、不解析为代码；文件名做 basename 化与路径穿越校验。
 - `config.json` 含密钥，文件权限为 `0600`；其余数据文件为 `0644`。
-- `avatar.json`、`products.json`、`stories.json`、`talents.json` 与 `knowledge.json` 使用临时文件加原子替换写入；文件缺失时读取规范默认值，文件存在但无法解析时必须明确报错，不得用默认值覆盖用户数据。
+- `avatar.json`、`products.json`、`stories.json`、`talents.json`、`knowledge.json` 与 `reviews.json` 使用临时文件加原子替换写入；文件缺失时读取规范默认值，文件存在但无法解析时必须明确报错，不得用默认值覆盖用户数据。
 
 ---
 
@@ -1355,8 +1359,172 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
 | `StoriesStore` | `<data_dir>/stories.json` | `Story[]` | `[]` | 故事 CRUD 与模板种子 |
 | `TalentsStore` | `<data_dir>/talents.json` | `TalentClip[]` | `[]` | 才艺 CRUD |
 | `KnowledgeStore` | `<data_dir>/knowledge.json` | `KnowledgeEntry[]` | `[]` | 知识库 CRUD 与种子 |
+| `ReviewsStore` | `<data_dir>/reviews.json` | `ReviewReport[]` | `[]` | 复盘报告生成与删除 |
 
 所有集合由唯一的 `AppRuntime` 持有，读写必须串行化，并沿用 `JsonCollectionStore` 的临时文件加原子替换规则。`AvatarStore` 保存完整形象配置，不在启动时退回 `vrm`；`TalentsStore` 保持列表写入顺序，不把冷却或当前活动片段写回 JSON。冷却与当前活动片段属于运行时状态。
+
+#### 4.2.11 `AlertItem`
+
+`AlertItem` 是 `Monitor.watch()` 获取的告警时间线条目。告警只保存在当前 Sidecar 进程内，不写入本地集合文件。
+
+```json
+{
+  "id": "alert_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "level": "warning",
+  "source": "tts",
+  "message": "火山 TTS 首包等待超过 2 秒，请检查网络与凭据。",
+  "ts_ms": 1766025600000
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `id` | string | 服务端生成的告警唯一 ID，长度 1..64 |
+| `level` | `"info" \| "warning" \| "critical"` | 告警级别（`AlertLevel`） |
+| `source` | string | 告警来源模块或子系统标识（如 `tts`、`llm`、`danmaku`、`live_engine`、`runtime`），长度 1..40 |
+| `message` | string | 面向运营者的中文脱敏告警说明，长度 1..300 |
+| `ts_ms` | integer | 告警产生时间戳，Unix 毫秒，`>= 0` |
+
+#### 4.2.12 `ManualHandoffItem`
+
+`ManualHandoffItem` 是运行期人工交接队列条目。符合人工跟进条件的观众消息自动入队，不写入本地集合文件。
+
+```json
+{
+  "id": "handoff_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "user": "夜航星",
+  "platform": "douyin",
+  "text": "定制的尺寸不合适，已经拆封还可以退换吗？",
+  "reason": "复杂售后问题超出知识库覆盖范围，需要运营人工确认。",
+  "created_at_ms": 1766025600000
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `id` | string | 服务端生成的交接条目 ID，长度 1..64 |
+| `user` | string | 触发人工交接的观众昵称，长度 1..128 |
+| `platform` | string | 来源直播平台，长度 1..32 |
+| `text` | string | 观众原始弹幕或提问文本，长度 1..500 |
+| `reason` | string | 触发人工交接的原因说明（如超出知识库覆盖、敏感/售后纠纷或高意向人工介入），长度 1..160 |
+| `created_at_ms` | integer | 入队时间戳，Unix 毫秒，`>= 0` |
+
+#### 4.2.13 `MonitorStatusData`
+
+`MonitorStatusData` 是 `GET /api/monitor/status` 的实时健康与遥测载荷，也是 `Monitor.watch()` 的响应模型。服务端按请求时点返回当前状态快照，不持久化该对象。
+
+```json
+{
+  "session_active": true,
+  "mode": "ECOMMERCE",
+  "uptime_sec": 4200,
+  "stage_clients": 1,
+  "console_clients": 1,
+  "danmaku_connected": true,
+  "live_engine_enabled": true,
+  "live_engine_connected": false,
+  "llm_ttft_ms": 540,
+  "tts_ttfb_ms": 280,
+  "pending_handoffs": 2,
+  "compliance_hits": 1,
+  "alerts": [
+    {
+      "id": "alert_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "level": "warning",
+      "source": "danmaku",
+      "message": "抖音弹幕连接已断开，当前会话继续运行并等待重连。",
+      "ts_ms": 1766025590000
+    },
+    {
+      "id": "alert_01J8Z3K4M5N6P7Q8R9S0T1U2V4",
+      "level": "info",
+      "source": "runtime",
+      "message": "已切换至电商带货模式。",
+      "ts_ms": 1766022000000
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `session_active` | boolean | 是否存在活动会话 |
+| `mode` | `Mode` | 当前直播模式 |
+| `uptime_sec` | integer | Sidecar 已运行秒数，`>= 0` |
+| `stage_clients` | integer | 当前连接本机 WebSocket 的舞台客户端数量，`>= 0` |
+| `console_clients` | integer | 当前连接本机 WebSocket 的控制台客户端数量，`>= 0` |
+| `danmaku_connected` | boolean | 任一平台存在活动弹幕连接时为 `true` |
+| `live_engine_enabled` | boolean | 配置中是否启用外接 LiveTalking |
+| `live_engine_connected` | boolean | 外接 LiveTalking 存在活动会话时为 `true`；未启用或未连接时为 `false` |
+| `llm_ttft_ms` | integer \| null | 最近一次成功 LLM 请求从发出到收到首个非空白 token 的耗时，单位毫秒，`>= 0`；尚无样本时为 `null` |
+| `tts_ttfb_ms` | integer \| null | 最近一次成功 TTS 请求从提交首段文本到收到首个音频块的耗时，单位毫秒，`>= 0`；尚无样本时为 `null` |
+| `pending_handoffs` | integer | 当前人工交接队列中的待处理条目数，`>= 0` |
+| `compliance_hits` | integer | 当前场次开始后合规过滤累计命中次数，`>= 0`；无活动场次或尚未命中时为 `0` |
+| `alerts` | `AlertItem[]` | 当前进程的告警时间线，按 `ts_ms` 降序排列；无告警时为 `[]` |
+
+`POST /api/monitor/alerts/clear` 只清空 `alerts`，不改变 `pending_handoffs`、`compliance_hits` 或场次累计统计。
+
+#### 4.2.14 `ReviewReport`
+
+`ReviewReport` 是一次本机复盘快照，由服务端根据生成时的会话状态、互动统计、合规命中、人工交接与告警统计生成，并通过 `ReviewsStore` 持久化至 `<data_dir>/reviews.json`。场次结束时服务端自动生成报告；也可通过 `POST /api/reviews/generate` 在任意时刻生成当前快照。
+
+```json
+{
+  "id": "review_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "session_id": "sess_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+  "mode": "ECOMMERCE",
+  "started_at_ms": 1766018400000,
+  "ended_at_ms": 1766022000000,
+  "duration_sec": 3600,
+  "total_danmaku": 1430,
+  "total_joins": 86,
+  "welcomed_count": 84,
+  "replied_count": 330,
+  "local_rule_hits": 18,
+  "ai_reply_count": 312,
+  "handoff_count": 9,
+  "compliance_hits": 14,
+  "top_products": [
+    "冷萃咖啡液",
+    "春季轻薄外套"
+  ],
+  "alerts_summary": [
+    {
+      "id": "alert_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "level": "warning",
+      "source": "tts",
+      "message": "火山 TTS 首包等待超过 2 秒，请检查网络与凭据。",
+      "ts_ms": 1766025590000
+    }
+  ],
+  "next_actions": [
+    "将频繁未答问题整理为知识库 FAQ（知识库）或快捷规则（零成本规则）。",
+    "复核违禁词，并收紧系统提示词与合规边界。"
+  ]
+}
+```
+
+| 字段 | 类型 | 约束 |
+| :--- | :--- | :--- |
+| `id` | string | 服务端生成的复盘报告 ID，长度 1..64 |
+| `session_id` | string \| null | 被复盘会话的 ID；生成时无活动会话为 `null` |
+| `mode` | `Mode` | 直播模式 |
+| `started_at_ms` | integer | 报告统计窗口开始时间戳，Unix 毫秒；有活动会话时为会话开始时间，否则等于 `ended_at_ms` |
+| `ended_at_ms` | integer | 报告统计窗口结束时间戳，Unix 毫秒 |
+| `duration_sec` | integer | 统计窗口时长，单位为秒，按 `(ended_at_ms - started_at_ms) / 1000` 向下取整，`>= 0` |
+| `total_danmaku` | integer | 已统计的弹幕事件总数（不含进场事件），`>= 0` |
+| `total_joins` | integer | 进场事件数，`>= 0` |
+| `welcomed_count` | integer | 已发送进场欢迎语音的次数，`>= 0` |
+| `replied_count` | integer | 已回复总数（含本机快捷规则回复与 AI 回复），`>= 0` |
+| `local_rule_hits` | integer | 本机快捷规则命中数，`>= 0` |
+| `ai_reply_count` | integer | AI 回复数，`>= 0` |
+| `handoff_count` | integer | 场次内加入人工交接队列的累计条目数，不因后续删除而减少，`>= 0` |
+| `compliance_hits` | integer | 场次开始后合规过滤累计命中次数，`>= 0` |
+| `top_products` | string[] | 生成时涉及的启用商品名称列表，当前讲解商品优先并去重；无商品时为 `[]` |
+| `alerts_summary` | `AlertItem[]` | 时间戳落在 `[started_at_ms, ended_at_ms]` 内的告警快照，按 `ts_ms` 降序；无告警时为 `[]` |
+| `next_actions` | string[] | 面向下一场直播的中文改进建议；无可用建议时为 `[]` |
+
+生成后各字段保持快照语义，后续删除交接条目、清空实时告警或调整商品不会改写既有报告。`next_actions` 由服务端根据人工交接、合规命中、规则命中、弹幕量与告警统计生成，不得写入密钥、令牌或完整原始弹幕。
 
 ### 4.3 端点定义
 
@@ -3692,6 +3860,296 @@ Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
 | `added` | integer | 本次新增条目数，`>= 0` |
 | `entries` | `KnowledgeEntry[]` | 种子操作完成后的全部知识条目 |
 
+### 4.9 V16.0 实时监控告警、人工交接队列与复盘报告端点
+
+本节 8 个端点均使用统一响应信封。`MonitorStatusData`、`AlertItem` 与 `ManualHandoffItem` 是运行期对象；`ReviewReport` 由 `ReviewsStore` 持久化至 `<data_dir>/reviews.json`，所有写入均按 4.2.10 的原子替换规则执行。
+
+#### 4.9.1 `GET /api/monitor/status`
+
+请求：无请求体。`Monitor.watch()` 以本端点获取活动会话、连接与客户端数量、延迟、待处理人工交接数、合规命中数与告警时间线。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "session_active": true,
+    "mode": "ECOMMERCE",
+    "uptime_sec": 4200,
+    "stage_clients": 1,
+    "console_clients": 1,
+    "danmaku_connected": true,
+    "live_engine_enabled": true,
+    "live_engine_connected": false,
+    "llm_ttft_ms": 540,
+    "tts_ttfb_ms": 280,
+    "pending_handoffs": 2,
+    "compliance_hits": 1,
+    "alerts": [
+      {
+        "id": "alert_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+        "level": "warning",
+        "source": "danmaku",
+        "message": "抖音弹幕连接已断开，当前会话继续运行并等待重连。",
+        "ts_ms": 1766025590000
+      },
+      {
+        "id": "alert_01J8Z3K4M5N6P7Q8R9S0T1U2V4",
+        "level": "info",
+        "source": "runtime",
+        "message": "已切换至电商带货模式。",
+        "ts_ms": 1766022000000
+      }
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `session_active` | boolean | 是否存在活动会话 |
+| `mode` | `Mode` | 当前直播模式 |
+| `uptime_sec` | integer | Sidecar 运行秒数，`>= 0` |
+| `stage_clients` | integer | 当前舞台客户端数量，`>= 0` |
+| `console_clients` | integer | 当前控制台客户端数量，`>= 0` |
+| `danmaku_connected` | boolean | 是否存在活动弹幕连接 |
+| `live_engine_enabled` | boolean | 是否启用外接 LiveTalking |
+| `live_engine_connected` | boolean | 是否存在活动 LiveTalking 会话 |
+| `llm_ttft_ms` | integer \| null | 最近一次 LLM 首 token 延迟，单位毫秒 |
+| `tts_ttfb_ms` | integer \| null | 最近一次 TTS 首音频块延迟，单位毫秒 |
+| `pending_handoffs` | integer | 当前待处理人工交接条目数 |
+| `compliance_hits` | integer | 当前场次合规过滤累计命中次数 |
+| `alerts` | `AlertItem[]` | 按时间倒序排列的告警时间线 |
+
+完整字段约束见 4.2.13。错误：无。
+
+#### 4.9.2 `POST /api/monitor/alerts/clear`
+
+请求：无请求体。清空当前进程的告警时间线；队列与场次累计统计保持不变。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "cleared": 2
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `cleared` | integer | 本次清空的告警条数，`>= 0` |
+
+重复调用是幂等操作；时间线已为空时返回 `cleared=0`。错误：无。
+
+#### 4.9.3 `GET /api/handoffs`
+
+请求：无请求体。返回当前运行期人工交接队列，顺序与 `ManualHandoff` 入队顺序一致。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "items": [
+      {
+        "id": "handoff_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+        "user": "夜航星",
+        "platform": "douyin",
+        "text": "定制的尺寸不合适，已经拆封还可以退换吗？",
+        "reason": "复杂售后问题超出知识库覆盖范围，需要运营人工确认。",
+        "created_at_ms": 1766025600000
+      }
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `items` | `ManualHandoffItem[]` | 当前人工交接队列；空队列返回 `[]` |
+
+条目字段见 4.2.12。错误：无。
+
+#### 4.9.4 `DELETE /api/handoffs/{handoff_id}`
+
+请求：无请求体。路径参数 `handoff_id` 为目标条目 ID。服务端从队列删除该条目，并同步减少当前待处理数量。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "deleted_id": "handoff_01J8Z3K4M5N6P7Q8R9S0T1U2V3"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `deleted_id` | string | 已删除的交接条目 ID |
+
+错误：`404 NOT_FOUND`，`handoff_id` 不在当前队列中。
+
+#### 4.9.5 `GET /api/reviews`
+
+请求：无请求体。返回 `reviews.json` 中保存的全部复盘报告，保持集合写入顺序；文件缺失时返回空列表。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "reports": [
+      {
+        "id": "review_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+        "session_id": "sess_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+        "mode": "ECOMMERCE",
+        "started_at_ms": 1766018400000,
+        "ended_at_ms": 1766022000000,
+        "duration_sec": 3600,
+        "total_danmaku": 1430,
+        "total_joins": 86,
+        "welcomed_count": 84,
+        "replied_count": 330,
+        "local_rule_hits": 18,
+        "ai_reply_count": 312,
+        "handoff_count": 9,
+        "compliance_hits": 14,
+        "top_products": [
+          "冷萃咖啡液",
+          "春季轻薄外套"
+        ],
+        "alerts_summary": [
+          {
+            "id": "alert_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+            "level": "warning",
+            "source": "tts",
+            "message": "火山 TTS 首包等待超过 2 秒，请检查网络与凭据。",
+            "ts_ms": 1766025590000
+          }
+        ],
+        "next_actions": [
+          "将频繁未答问题整理为知识库 FAQ（知识库）或快捷规则（零成本规则）。",
+          "复核违禁词，并收紧系统提示词与合规边界。"
+        ]
+      }
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `reports` | `ReviewReport[]` | 已持久化的复盘报告；无报告时返回 `[]` |
+
+报告字段见 4.2.14。错误：无。
+
+#### 4.9.6 `POST /api/reviews/generate`
+
+请求：无请求体。服务端按调用时刻的运行时状态生成一份复盘快照并写入 `ReviewsStore`，不要求场次已结束，空闲时也可调用。`ended_at_ms` 取生成时刻；若存在活动会话，`started_at_ms` 取该会话开始时间且 `session_id` 为当前会话 ID，否则 `started_at_ms` 等于 `ended_at_ms` 且 `session_id` 为 `null`。指标取生成时的当前累计统计，`alerts_summary` 只收集时间戳落在 `[started_at_ms, ended_at_ms]` 内的当前告警。服务端分配报告 `id`，保存后返回完整报告；报告不含创建时间字段。
+
+响应 `201`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "report": {
+      "id": "review_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "session_id": "sess_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "mode": "ECOMMERCE",
+      "started_at_ms": 1766018400000,
+      "ended_at_ms": 1766022000000,
+      "duration_sec": 3600,
+      "total_danmaku": 1430,
+      "total_joins": 86,
+      "welcomed_count": 84,
+      "replied_count": 330,
+      "local_rule_hits": 18,
+      "ai_reply_count": 312,
+      "handoff_count": 9,
+      "compliance_hits": 14,
+      "top_products": [
+        "冷萃咖啡液",
+        "春季轻薄外套"
+      ],
+      "alerts_summary": [
+        {
+          "id": "alert_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+          "level": "warning",
+          "source": "tts",
+          "message": "火山 TTS 首包等待超过 2 秒，请检查网络与凭据。",
+          "ts_ms": 1766025590000
+        }
+      ],
+      "next_actions": [
+        "将频繁未答问题整理为知识库 FAQ（知识库）或快捷规则（零成本规则）。",
+        "复核违禁词，并收紧系统提示词与合规边界。"
+      ]
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `report` | `ReviewReport` | 已生成并持久化的完整复盘报告 |
+
+错误：无。
+
+#### 4.9.7 `GET /api/reviews/{report_id}/markdown`
+
+请求：无请求体。路径参数 `report_id` 为目标报告 ID。端点返回 Markdown 文本数据，不直接返回 `text/markdown` 文件响应。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "report_id": "review_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "filename": "review_01J8Z3K4M5N6P7Q8R9S0T1U2V3.md",
+    "markdown": "# 场次复盘报告\n\n- 会话：sess_01J8Z3K4M5N6P7Q8R9S0T1U2V3\n- 模式：ECOMMERCE\n- 时长：3600 秒\n\n## 数据摘要\n\n- 有效互动：418 次\n- AI 回复：312 次\n- 人工交接：9 条（待处理 2 条）\n- 告警：6 条（info 3 / warning 2 / critical 1）\n\n## 亮点\n\n- 冷萃咖啡液讲解段互动率达到整场峰值。\n\n## 改进建议\n\n- 补充春季外套尺码对照表，减少同类人工交接。"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `report_id` | string | 导出的复盘报告 ID |
+| `filename` | string | 服务端生成的安全 Markdown 文件名，固定为 `<report_id>.md`，不包含路径分隔符 |
+| `markdown` | string | 完整 UTF-8 Markdown 文档，包含场次信息、数据摘要、亮点与改进建议 |
+
+错误：`404 NOT_FOUND`，`report_id` 不存在。
+
+#### 4.9.8 `DELETE /api/reviews/{report_id}`
+
+请求：无请求体。路径参数 `report_id` 为目标报告 ID。服务端删除报告并原子持久化剩余集合。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "deleted_id": "review_01J8Z3K4M5N6P7Q8R9S0T1U2V3"
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `deleted_id` | string | 已删除的复盘报告 ID |
+
+错误：`404 NOT_FOUND`，`report_id` 不存在。
+
 ---
 
 ## 5. WebSocket 精确协议
@@ -5011,3 +5469,10 @@ V13.0 继续使用 Contract `v1.0.0`、唯一 `AppRuntime` 与 `127.0.0.1:8765` 
 - 自动直播审核器：`live_moderator` 支持带冷却的自动欢迎、按礼物价值阈值与模板触发的感谢，以及按 `blocked_keywords`、`blocked_users` 过滤并返回 `"blocked"` 丢弃原因的反骚扰机制。
 - 动态自定义违禁词：`custom_banned_words` 与内置合规词库共同参与字幕和 TTS 前的过滤，适配行业与房间规则。
 - 精简 8 项控制台导航：移除冗余的 `HardwarePanel` 与 `GuidePanel`，保留核心直播工作流。
+
+### 15.6 V16.0 Broadcast Studio Pro 演播室视觉重构、实时监控告警、人工交接队列与自动复盘报告
+
+- **Broadcast Studio Pro 深色专业演播室设计系统重构**：统一深色控制台视觉层级、高对比度演播状态指示、专业导播信息密度与视觉规范，不改变本地回环拓扑与单一 `AppRuntime`。
+- **实时监控与告警时间线（`Monitor.watch()`）**：通过 `GET /api/monitor/status` 提供实时链路健康、延迟遥测与分级告警时间线（`info` / `warning` / `critical`），并支持 `POST /api/monitor/alerts/clear` 清空告警。
+- **人工交接队列（`ManualHandoff`）**：将需要运营人工跟进的高意向、复杂售后或待接管弹幕归集至交接队列，通过 `GET /api/handoffs` 查看并用 `DELETE /api/handoffs/{handoff_id}` 核销处理。
+- **自动场次复盘报告与 Markdown 导出（`Review.report()`）**：基于会话运行与互动统计自动生成复盘报告并持久化至 `<data_dir>/reviews.json`（`ReviewsStore`），支持列表查询、生成、删除以及 `GET /api/reviews/{report_id}/markdown` 一键导出 Markdown 复盘文档。

@@ -6,6 +6,7 @@ import copy
 import logging
 import random
 import time
+from collections import deque
 from collections.abc import Coroutine, Mapping
 from contextvars import ContextVar
 from typing import Any, Literal
@@ -20,11 +21,14 @@ from backend.config_store import (
     ConfigStore,
     KnowledgeStore,
     ProductsStore,
+    ReviewsStore,
     StoriesStore,
     TalentsStore,
 )
 from backend.schemas import (
     AssetCategory,
+    AlertItem,
+    AlertLevel,
     AvatarState,
     BroadcastAppInfo,
     BroadcastAppsData,
@@ -64,6 +68,8 @@ from backend.schemas import (
     LiveEngineProbeRequest,
     LiveEngineStatusData,
     Mode,
+    ManualHandoffItem,
+    MonitorStatusData,
     OBSConfigPatch,
     OperatorTakeover,
     OperatorTakeoverRequest,
@@ -72,6 +78,7 @@ from backend.schemas import (
     Product,
     ProductCreateRequest,
     ProductUpdateRequest,
+    ReviewReport,
     ScreenCaptureConfig,
     ScreenCaptureConfigUpdate,
     SessionChatData,
@@ -133,6 +140,7 @@ from backend.services.platform_catalog import (
     generate_bridge_script,
 )
 from backend.services.real_avatar_engine import RealAvatarEngine
+from backend.services.review_reporter import build_next_actions, render_review_markdown
 from backend.services.screen_capture import ScreenCaptureService
 from backend.services.stage_hub import StageHub
 from backend.services.viewer_memory import ViewerMemory
@@ -408,6 +416,7 @@ class AppRuntime:
         *,
         config_store: ConfigStore | None = None,
         products_store: ProductsStore | None = None,
+        reviews_store: ReviewsStore | None = None,
         knowledge_store: KnowledgeStore | None = None,
         stories_store: StoriesStore | None = None,
         avatar_store: AvatarStore | None = None,
@@ -434,6 +443,7 @@ class AppRuntime:
         self.last_tts_ttfb_ms: int | None = None
         self.config_store: ConfigStore | None = config_store
         self.products_store: ProductsStore | None = products_store
+        self.reviews_store: ReviewsStore = reviews_store or ReviewsStore()
         self.knowledge_store: KnowledgeStore = knowledge_store or KnowledgeStore()
         self.stories_store: StoriesStore | None = stories_store
         self.avatar_store: AvatarStore = avatar_store or AvatarStore()
@@ -464,6 +474,10 @@ class AppRuntime:
         self._running: bool = False
         self._shutdown_event: asyncio.Event = asyncio.Event()
         self._products: list[dict[str, Any]] = []
+        self._reviews: list[dict[str, Any]] = []
+        self._alerts: deque[dict[str, Any]] = deque(maxlen=100)
+        self._handoffs: deque[dict[str, Any]] = deque(maxlen=100)
+        self._handoff_total = 0
         self._knowledge: list[dict[str, Any]] = []
         self._stories: list[dict[str, Any]] = []
         self._talents: list[dict[str, Any]] = []
@@ -588,6 +602,10 @@ class AppRuntime:
         self._talents = [
             TalentClip.model_validate(item).model_dump(mode="json")
             for item in await self.talents_store.read()
+        ]
+        self._reviews = [
+            ReviewReport.model_validate(item).model_dump(mode="json")
+            for item in await self.reviews_store.load()
         ]
         await self.refresh_config()
         self.directors = {
@@ -1457,6 +1475,192 @@ class AppRuntime:
             ),
         )
 
+    def _session_compliance_hits(self) -> int:
+        if self.compliance_filter is None:
+            return 0
+        if self.started_at_ms is None:
+            return sum(
+                int(entry.get("matched_count", 0))
+                for entry in self.compliance_filter.audit
+            )
+        return sum(
+            int(entry.get("matched_count", 0))
+            for entry in self.compliance_filter.audit
+            if int(entry.get("ts_ms", 0)) >= self.started_at_ms
+        )
+
+    def record_alert(
+        self, level: AlertLevel, source: str, message: str
+    ) -> dict[str, Any]:
+        alert = AlertItem.model_validate(
+            {
+                "id": new_ulid("alt_"),
+                "level": level,
+                "source": source,
+                "message": message,
+                "ts_ms": timestamp_ms(),
+            }
+        ).model_dump(mode="json")
+        self._alerts.append(alert)
+        return alert
+
+    def enqueue_handoff(
+        self,
+        *,
+        user: str,
+        platform: str,
+        text: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        handoff = ManualHandoffItem.model_validate(
+            {
+                "id": new_ulid("hnd_"),
+                "user": user,
+                "platform": platform,
+                "text": text,
+                "reason": reason,
+                "created_at_ms": timestamp_ms(),
+            }
+        ).model_dump(mode="json")
+        self._handoffs.append(handoff)
+        self._handoff_total += 1
+        return handoff
+
+    def _monitor_alerts(self) -> list[dict[str, Any]]:
+        return [
+            AlertItem.model_validate(alert).model_dump(mode="json")
+            for alert in reversed(self._alerts)
+        ]
+
+    def get_monitor_status(self) -> dict[str, Any]:
+        clients = getattr(self.stage_hub, "_clients", ()) if self.stage_hub is not None else ()
+        config = self._runtime_config
+        live_engine = config.get("live_engine", {})
+        if not isinstance(live_engine, Mapping):
+            live_engine = {}
+        uptime_sec = max(0, int(time.monotonic() - self.started_at))
+        status = MonitorStatusData.model_validate(
+            {
+                "session_active": self.session_active,
+                "mode": self.mode,
+                "uptime_sec": uptime_sec,
+                "stage_clients": sum(getattr(client, "role", None) == "stage" for client in clients),
+                "console_clients": sum(getattr(client, "role", None) == "console" for client in clients),
+                "danmaku_connected": bool(self.danmaku_hub and self.danmaku_hub.connected),
+                "live_engine_enabled": bool(live_engine.get("enabled", False)),
+                "live_engine_connected": bool(self.livetalking_client is not None and self.livetalking_client.active_sessionid is not None),
+                "llm_ttft_ms": self.last_llm_ttft_ms,
+                "tts_ttfb_ms": self.last_tts_ttfb_ms,
+                "pending_handoffs": len(self._handoffs),
+                "compliance_hits": self._session_compliance_hits(),
+                "alerts": self._monitor_alerts(),
+            }
+        )
+        return status.model_dump(mode="json")
+
+    def clear_monitor_alerts(self) -> dict[str, int]:
+        cleared_count = len(self._alerts)
+        self._alerts.clear()
+        return {"cleared": cleared_count}
+
+    def list_handoffs(self) -> list[dict[str, Any]]:
+        return [
+            ManualHandoffItem.model_validate(item).model_dump(mode="json")
+            for item in reversed(self._handoffs)
+        ]
+
+    def dismiss_handoff(self, handoff_id: str) -> dict[str, str]:
+        for handoff in self._handoffs:
+            if handoff["id"] == handoff_id:
+                self._handoffs.remove(handoff)
+                return {"deleted_id": handoff_id}
+        raise KeyError(handoff_id)
+
+    async def list_reviews(self) -> list[dict[str, Any]]:
+        await self.initialize()
+        return copy.deepcopy(self._reviews)
+
+    async def generate_review_report(self) -> dict[str, Any]:
+        await self.initialize()
+        ended = timestamp_ms()
+        started = self.started_at_ms or ended
+        duration_sec = max(0, (ended - started) // 1000)
+        if self.started_at_ms is None:
+            alerts = self._monitor_alerts()[:50]
+        else:
+            alerts = [
+                item
+                for item in self._monitor_alerts()
+                if started <= item["ts_ms"] <= ended
+            ][:50]
+        ecommerce = self.directors.get("ECOMMERCE")
+        active_product = (
+            getattr(ecommerce, "active_product", None)
+            if self.mode == "ECOMMERCE"
+            else None
+        )
+        top_products: list[str] = []
+        candidates = ([active_product] if active_product else []) + [
+            product for product in self._products if product.get("is_active")
+        ]
+        for product in candidates:
+            name = str(product["name"])
+            if name not in top_products:
+                top_products.append(name)
+        compliance_hits = self._session_compliance_hits()
+        data = {
+            "id": new_ulid("rev_"),
+            "session_id": self.session_id,
+            "mode": self.mode,
+            "started_at_ms": started,
+            "ended_at_ms": ended,
+            "duration_sec": duration_sec,
+            "total_danmaku": self._danmaku_stats["total_danmaku"],
+            "total_joins": self._danmaku_stats["total_joins"],
+            "welcomed_count": self._danmaku_stats["welcomed_count"],
+            "replied_count": int(self._danmaku_stats.get("replied_count", 0)),
+            "local_rule_hits": self._danmaku_stats["local_rule_hits"],
+            "ai_reply_count": self._danmaku_stats["ai_reply_count"],
+            "handoff_count": self._handoff_total,
+            "compliance_hits": compliance_hits,
+            "top_products": top_products,
+            "alerts_summary": alerts,
+            "next_actions": build_next_actions(
+                handoff_count=self._handoff_total,
+                compliance_hits=compliance_hits,
+                local_rule_hits=self._danmaku_stats["local_rule_hits"],
+                total_danmaku=self._danmaku_stats["total_danmaku"],
+                alert_count=len(alerts),
+            ),
+        }
+        report = ReviewReport.model_validate(data).model_dump(mode="json")
+        async with self._data_lock:
+            self._reviews.insert(0, report)
+            self._reviews = self._reviews[:50]
+            await self.reviews_store.save(self._reviews)
+        return report
+
+    async def export_review_markdown(self, report_id: str) -> dict[str, str]:
+        await self.initialize()
+        report = next((item for item in self._reviews if item["id"] == report_id), None)
+        if report is None:
+            raise KeyError(report_id)
+        return {
+            "report_id": report_id,
+            "filename": f"personacast-review-{report_id}.md",
+            "markdown": render_review_markdown(report),
+        }
+
+    async def delete_review(self, report_id: str) -> dict[str, Any]:
+        await self.initialize()
+        async with self._data_lock:
+            reviews = [item for item in self._reviews if item["id"] != report_id]
+            if len(reviews) == len(self._reviews):
+                raise KeyError(report_id)
+            self._reviews = reviews
+            await self.reviews_store.save(self._reviews)
+        return {"deleted_id": report_id}
+
     async def list_viewers(self, limit: int) -> ViewersData:
         await self.initialize()
         if self.viewer_memory is None:
@@ -1533,7 +1737,11 @@ class AppRuntime:
             self.mode = requested_mode
             self.session_id = new_ulid("sess_")
             self.started_at_ms = timestamp_ms()
+            for counter in self._danmaku_stats:
+                self._danmaku_stats[counter] = 0
+            self._handoff_total = 0
             await self.current_director.on_enter()
+            self.record_alert("info", "session", "直播场次已开启")
             await self.broadcast_snapshot()
             welcome_text = str(self._runtime_config.get("persona", {}).get("welcome_text", ""))
             if welcome_text.strip() and self.audio_pipeline is not None:
@@ -1561,6 +1769,8 @@ class AppRuntime:
             await self._cancel_welcome_task()
             if self.current_director is not None:
                 await self.current_director.on_exit()
+            await self.generate_review_report()
+            self.record_alert("info", "session", "直播场次已结束并自动生成复盘报告")
             self._tts_connected = False
             self.session_id = None
             self.started_at_ms = None
@@ -2311,6 +2521,17 @@ class AppRuntime:
                 LOGGER.info(
                     "Skipping danmaku LLM reply because the configured AI budget is exhausted"
                 )
+                self.enqueue_handoff(
+                    user=user or "未知观众",
+                    platform=str(payload.get("platform") or "unknown"),
+                    text=text or "弹幕未提供文本",
+                    reason="AI 回复预算已达上限，请人工接管或转存知识库",
+                )
+                self.record_alert(
+                    "warning",
+                    "danmaku",
+                    "AI 回复预算已达上限，弹幕已转入人工接管队列",
+                )
                 return
 
         if self.current_director is not None:
@@ -2625,6 +2846,7 @@ class AppRuntime:
     def record_upstream_error(self, error: Exception) -> None:
         self.last_upstream_error_at = time.monotonic()
         self.last_upstream_error = type(error).__name__
+        self.record_alert("critical", "upstream", "上游服务请求失败，请检查连接与服务状态")
         LOGGER.warning("Upstream operation failed: %s", type(error).__name__, exc_info=error)
 
     async def _wait_for_shutdown(self, timeout: float) -> bool:

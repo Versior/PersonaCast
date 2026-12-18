@@ -1077,6 +1077,87 @@ export interface ComplianceAuditData {
   };
 }
 
+export type AlertLevel = "info" | "warning" | "critical";
+
+export interface AlertItem {
+  id: string;
+  level: AlertLevel;
+  source: string;
+  message: string;
+  ts_ms: number;
+}
+
+export interface ManualHandoffItem {
+  id: string;
+  user: string;
+  platform: string;
+  text: string;
+  reason: string;
+  created_at_ms: number;
+}
+
+export interface MonitorStatusData {
+  session_active: boolean;
+  mode: Mode;
+  uptime_sec: number;
+  stage_clients: number;
+  console_clients: number;
+  danmaku_connected: boolean;
+  live_engine_enabled: boolean;
+  live_engine_connected: boolean;
+  llm_ttft_ms: number | null;
+  tts_ttfb_ms: number | null;
+  pending_handoffs: number;
+  compliance_hits: number;
+  alerts: AlertItem[];
+}
+
+export interface ReviewReport {
+  id: string;
+  session_id: string | null;
+  mode: Mode;
+  started_at_ms: number;
+  ended_at_ms: number;
+  duration_sec: number;
+  total_danmaku: number;
+  total_joins: number;
+  welcomed_count: number;
+  replied_count: number;
+  local_rule_hits: number;
+  ai_reply_count: number;
+  handoff_count: number;
+  compliance_hits: number;
+  top_products: string[];
+  alerts_summary: AlertItem[];
+  next_actions: string[];
+}
+
+export interface ReviewListData {
+  reports: ReviewReport[];
+}
+
+export interface ReviewReportData {
+  report: ReviewReport;
+}
+
+export interface ReviewMarkdownData {
+  report_id: string;
+  filename: string;
+  markdown: string;
+}
+
+export interface HandoffListData {
+  items: ManualHandoffItem[];
+}
+
+export interface DeletedItemData {
+  deleted_id: string;
+}
+
+export interface AlertsClearedData {
+  cleared: number;
+}
+
 export type GetConfigResponse = ApiResponse<ConfigResponseData>;
 export type UpdateConfigResponse = ApiResponse<ConfigResponseData>;
 export type ConfigModelsResponse = ApiResponse<ConfigModelsData>;

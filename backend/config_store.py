@@ -121,6 +121,21 @@ class StoriesStore(JsonCollectionStore[list[dict[str, Any]]]):
         super().__init__("stories.json", [])
 
 
+class ReviewsStore(JsonCollectionStore[list[dict[str, Any]]]):
+    def __init__(self) -> None:
+        super().__init__("reviews.json", [])
+
+    @staticmethod
+    def _newest_first(reviews: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(reviews, key=lambda review: review["ended_at_ms"], reverse=True)[:50]
+
+    async def load(self) -> list[dict[str, Any]]:
+        return self._newest_first(await self.read())
+
+    async def save(self, reviews: list[dict[str, Any]]) -> None:
+        await self.write(self._newest_first(reviews))
+
+
 class AvatarStore(JsonCollectionStore[dict[str, Any]]):
     def __init__(self) -> None:
         super().__init__("avatar.json", DEFAULT_AVATAR_STATE)

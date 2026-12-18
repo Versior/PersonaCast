@@ -1,5 +1,6 @@
 import type {
   ApiErrorCode,
+  AlertsClearedData,
   AssetUploadData,
   AssetUploadRequest,
   BroadcastAppsData,
@@ -29,10 +30,12 @@ import type {
   DanmakuPlatform,
   DanmakuPlatformsData,
   DeletedProductData,
+  DeletedItemData,
   DeletedStoryData,
   DeletedTalentData,
   HardwareProfile,
   HardwareResponseData,
+  HandoffListData,
   HealthData,
   KnowledgeCreateRequest,
   KnowledgeDeleteData,
@@ -45,11 +48,15 @@ import type {
   LiveEngineProbeData,
   LiveEngineProbeRequest,
   Mode,
+  MonitorStatusData,
   OperatorInterruptData,
   OperatorInterruptRequest,
   OperatorTakeoverData,
   OperatorTakeoverRequest,
   ProductData,
+  ReviewListData,
+  ReviewMarkdownData,
+  ReviewReportData,
   PlatformLayout,
   ProductsData,
   StageClipData,
@@ -194,6 +201,14 @@ export interface PersonaCastApi {
   ): Promise<ConfigTTSProbeData>;
   fetchConfigModels(payload?: ConfigModelsRequest): Promise<ConfigModelsData>;
   getComplianceAudit(): Promise<ComplianceAuditData>;
+  getMonitorStatus(): Promise<MonitorStatusData>;
+  clearMonitorAlerts(): Promise<AlertsClearedData>;
+  listHandoffs(): Promise<HandoffListData>;
+  dismissHandoff(id: string): Promise<DeletedItemData>;
+  listReviews(): Promise<ReviewListData>;
+  generateReviewReport(): Promise<ReviewReportData>;
+  exportReviewMarkdown(id: string): Promise<ReviewMarkdownData>;
+  deleteReview(id: string): Promise<DeletedItemData>;
   seedTemplates(kind: "ecommerce" | "story" | "all"): Promise<TemplateSeedData>;
   getViewers(): Promise<ViewersData>;
   deleteViewer(user: string): Promise<ViewerDeleteData>;
@@ -404,6 +419,48 @@ export const api: PersonaCastApi = {
 
   getComplianceAudit(): Promise<ComplianceAuditData> {
     return request<ComplianceAuditData>("/api/compliance/audit");
+  },
+
+  getMonitorStatus(): Promise<MonitorStatusData> {
+    return request<MonitorStatusData>("/api/monitor/status");
+  },
+
+  clearMonitorAlerts(): Promise<AlertsClearedData> {
+    return request<AlertsClearedData>("/api/monitor/alerts/clear", {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  listHandoffs(): Promise<HandoffListData> {
+    return request<HandoffListData>("/api/handoffs");
+  },
+
+  dismissHandoff(id: string): Promise<DeletedItemData> {
+    return request<DeletedItemData>(`/api/handoffs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listReviews(): Promise<ReviewListData> {
+    return request<ReviewListData>("/api/reviews");
+  },
+
+  generateReviewReport(): Promise<ReviewReportData> {
+    return request<ReviewReportData>("/api/reviews/generate", {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  exportReviewMarkdown(id: string): Promise<ReviewMarkdownData> {
+    return request<ReviewMarkdownData>(`/api/reviews/${encodeURIComponent(id)}/markdown`);
+  },
+
+  deleteReview(id: string): Promise<DeletedItemData> {
+    return request<DeletedItemData>(`/api/reviews/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   },
 
   seedTemplates(kind: "ecommerce" | "story" | "all"): Promise<TemplateSeedData> {

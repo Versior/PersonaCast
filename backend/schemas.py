@@ -1422,6 +1422,62 @@ class ComplianceAuditData(StrictSchema):
     metrics: ComplianceAuditMetrics
 
 
+AlertLevel = Literal["info", "warning", "critical"]
+
+
+class AlertItem(StrictSchema):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    level: AlertLevel
+    source: Annotated[str, Field(min_length=1, max_length=40)]
+    message: Annotated[str, Field(min_length=1, max_length=300)]
+    ts_ms: TimestampMs
+
+
+class ManualHandoffItem(StrictSchema):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    user: Annotated[str, Field(min_length=1, max_length=128)]
+    platform: Annotated[str, Field(min_length=1, max_length=32)]
+    text: Annotated[str, Field(min_length=1, max_length=500)]
+    reason: Annotated[str, Field(min_length=1, max_length=160)]
+    created_at_ms: TimestampMs
+
+
+class MonitorStatusData(StrictSchema):
+    session_active: bool
+    mode: Mode
+    uptime_sec: Annotated[int, Field(ge=0)]
+    stage_clients: Annotated[int, Field(ge=0)]
+    console_clients: Annotated[int, Field(ge=0)]
+    danmaku_connected: bool
+    live_engine_enabled: bool
+    live_engine_connected: bool
+    llm_ttft_ms: Annotated[int, Field(ge=0)] | None = None
+    tts_ttfb_ms: Annotated[int, Field(ge=0)] | None = None
+    pending_handoffs: Annotated[int, Field(ge=0)]
+    compliance_hits: Annotated[int, Field(ge=0)]
+    alerts: list[AlertItem] = Field(default_factory=list)
+
+
+class ReviewReport(StrictSchema):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    session_id: str | None = None
+    mode: Mode
+    started_at_ms: TimestampMs
+    ended_at_ms: TimestampMs
+    duration_sec: Annotated[int, Field(ge=0)]
+    total_danmaku: Annotated[int, Field(ge=0)]
+    total_joins: Annotated[int, Field(ge=0)]
+    welcomed_count: Annotated[int, Field(ge=0)]
+    replied_count: Annotated[int, Field(ge=0)] = 0
+    local_rule_hits: Annotated[int, Field(ge=0)]
+    ai_reply_count: Annotated[int, Field(ge=0)]
+    handoff_count: Annotated[int, Field(ge=0)]
+    compliance_hits: Annotated[int, Field(ge=0)]
+    top_products: list[str] = Field(default_factory=list)
+    alerts_summary: list[AlertItem] = Field(default_factory=list)
+    next_actions: list[str] = Field(default_factory=list)
+
+
 ComplianceAuditResponse: TypeAlias = ApiResponse[ComplianceAuditData]
 
 

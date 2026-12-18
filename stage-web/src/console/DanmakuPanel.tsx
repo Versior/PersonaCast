@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, stageUrl } from '@/lib/api';
 import { DANMAKU_PLATFORMS } from '@/types/contract';
@@ -13,6 +13,7 @@ import type {
   DanmakuPriority,
   DanmakuStatsData,
   LiveModeratorConfig,
+  ManualHandoffItem,
   TalentClip,
   DanmakuWebhookEventInput,
   PlatformComplianceLevel,
@@ -109,6 +110,9 @@ const PLATFORM_NAMES: Record<DanmakuPlatform, string> = {
   taobao: '淘宝', douyin: '抖音', kuaishou: '快手', wechat_channels: '视频号',
   jd: '京东', xiaohongshu: '小红书', pinduoduo: '拼多多', bilibili: 'B站', mock: 'Mock',
 };
+const PLATFORM_LABELS = new Map<string, string>(
+  DANMAKU_PLATFORMS.map((platform): [string, string] => [platform, PLATFORM_NAMES[platform]]),
+);
 
 const EVENT_NAMES: Record<DanmakuEventType, string> = {
   chat: '弹幕', gift: '礼物', superchat: 'SC', join: '进房', order: '下单', like: '点赞',
@@ -169,6 +173,13 @@ function formatTime(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString();
 }
 
+function formatHandoffTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  return [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map((value) => String(value).padStart(2, '0'))
+    .join(':');
+}
+
 const DEFAULT_LIVE_MODERATOR: LiveModeratorConfig = {
   welcome_enabled: false,
   welcome_cooldown_sec: 20,
@@ -188,6 +199,13 @@ const DEFAULT_LIVE_MODERATOR: LiveModeratorConfig = {
 
 function splitList(value: string): string[] {
   return [...new Set(value.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean))];
+}
+
+function parseHandoffKeywords(value: string): string[] {
+  return [...new Set(value
+    .split(/[\s,，]+/)
+    .map((keyword) => keyword.trim())
+    .filter(Boolean))];
 }
 
 export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelProps) {
@@ -213,6 +231,15 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
   const [replyingId, setReplyingId] = useState<string | null>(null);
   const [stats, setStats] = useState<DanmakuStatsData | null>(null);
   const [statsError, setStatsError] = useState('');
+  const [handoffs, setHandoffs] = useState<ManualHandoffItem[]>([]);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [handoffAction, setHandoffAction] = useState<{ id: string; kind: 'faq' | 'dismiss' } | null>(null);
+  const [handoffError, setHandoffError] = useState('');
+  const [handoffNotice, setHandoffNotice] = useState('');
+  const [faqHandoffId, setFaqHandoffId] = useState<string | null>(null);
+  const [faqTitle, setFaqTitle] = useState('');
+  const [faqKeywords, setFaqKeywords] = useState('');
+  const [faqContent, setFaqContent] = useState('');
   const [rules, setRules] = useState<DanmakuQuickRule[]>([]);
   const [talents, setTalents] = useState<TalentClip[]>([]);
   const [ruleKeywords, setRuleKeywords] = useState('');
@@ -225,6 +252,10 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
   const [moderatorBusy, setModeratorBusy] = useState(false);
   const [moderatorError, setModeratorError] = useState('');
   const [moderatorFeedback, setModeratorFeedback] = useState('');
+  const handoffMountedRef = useRef(true);
+  const handoffBusyRef = useRef(false);
+  const handoffMutatingRef = useRef(false);
+  const handoffRequestRef = useRef(0);
 
   const platforms = platformData?.platforms ?? FALLBACK_PLATFORMS;
   const activeConnections = platforms.filter((item) => item.connected);
@@ -291,8 +322,15 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
   }, [refreshPlatforms, refreshViewers]);
 
   useEffect(() => {
+    handoffMountedRef.current = true;
+    return () => {
+      handoffMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
-    const refreshStats = async () => {
+    const refreshStats = async (quiet = false) => {
       try {
         const { stats: data } = await api.getDanmakuStats();
         if (active) {
@@ -300,16 +338,150 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
           setStatsError('');
         }
       } catch (cause) {
-        if (active) setStatsError(cause instanceof Error ? cause.message : String(cause));
+        if (active && !quiet) setStatsError(cause instanceof Error ? cause.message : String(cause));
+      }
+    };
+    const refreshHandoffsQuietly = async () => {
+      if (handoffBusyRef.current || handoffMutatingRef.current) return;
+      const requestId = handoffRequestRef.current + 1;
+      handoffRequestRef.current = requestId;
+      try {
+        const { items } = await api.listHandoffs();
+        if (active && handoffMountedRef.current && requestId === handoffRequestRef.current) {
+          setHandoffs(items);
+        }
+      } catch {
+        // 后台轮询失败保持静默，避免打断正在进行的直播弹幕监控。
       }
     };
     void refreshStats();
-    const interval = window.setInterval(() => void refreshStats(), 3000);
+    void refreshHandoffsQuietly();
+    const interval = window.setInterval(() => {
+      void refreshStats(true);
+      void refreshHandoffsQuietly();
+    }, 3000);
     return () => {
       active = false;
       window.clearInterval(interval);
     };
   }, []);
+
+  async function refreshHandoffQueue() {
+    if (handoffBusyRef.current || handoffMutatingRef.current) return;
+    setHandoffBusy(true);
+    handoffBusyRef.current = true;
+    setHandoffError('');
+    setHandoffNotice('');
+    const requestId = handoffRequestRef.current + 1;
+    handoffRequestRef.current = requestId;
+    try {
+      const { items } = await api.listHandoffs();
+      if (!handoffMountedRef.current || requestId !== handoffRequestRef.current) return;
+      setHandoffs(items);
+    } catch (cause) {
+      if (handoffMountedRef.current && requestId === handoffRequestRef.current) {
+        setHandoffError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      handoffBusyRef.current = false;
+      if (handoffMountedRef.current) setHandoffBusy(false);
+    }
+  }
+
+  function closeFaqForm() {
+    setFaqHandoffId(null);
+    setFaqTitle('');
+    setFaqKeywords('');
+    setFaqContent('');
+  }
+
+  function toggleFaqForm(item: ManualHandoffItem) {
+    setHandoffError('');
+    setHandoffNotice('');
+    if (faqHandoffId === item.id) {
+      closeFaqForm();
+      return;
+    }
+    const question = item.text.trim();
+    setFaqHandoffId(item.id);
+    setFaqTitle(question.slice(0, 48));
+    setFaqKeywords(question.slice(0, 32));
+    setFaqContent('');
+  }
+
+  async function saveHandoffAsFaq(item: ManualHandoffItem) {
+    if (handoffMutatingRef.current || handoffBusyRef.current) return;
+    const title = faqTitle.trim();
+    const content = faqContent.trim();
+    if (!title) {
+      setHandoffNotice('');
+      setHandoffError('请填写 FAQ 标题。');
+      return;
+    }
+    if (!content) {
+      setHandoffNotice('');
+      setHandoffError('请填写 FAQ 回答内容后再保存。');
+      return;
+    }
+
+    setHandoffError('');
+    setHandoffNotice('');
+    setHandoffAction({ id: item.id, kind: 'faq' });
+    handoffMutatingRef.current = true;
+    handoffRequestRef.current += 1;
+    try {
+      const { entry } = await api.createKnowledge({
+        title,
+        category: 'general',
+        keywords: parseHandoffKeywords(faqKeywords),
+        content,
+        enabled: true,
+      });
+      try {
+        await api.dismissHandoff(item.id);
+      } catch (cause) {
+        if (handoffMountedRef.current) {
+          closeFaqForm();
+          setHandoffError(`FAQ「${entry.title}」已保存，但标记已处理失败：${cause instanceof Error ? cause.message : String(cause)}。请点击「已处理」重试。`);
+        }
+        return;
+      }
+      if (!handoffMountedRef.current) return;
+      setHandoffs((current) => current.filter((handoff) => handoff.id !== item.id));
+      closeFaqForm();
+      setHandoffNotice(`已将「${item.user}」的提问保存为知识库 FAQ 并标记已处理。`);
+    } catch (cause) {
+      if (handoffMountedRef.current) {
+        setHandoffError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      handoffMutatingRef.current = false;
+      if (handoffMountedRef.current) setHandoffAction(null);
+    }
+  }
+
+  async function markHandoffHandled(item: ManualHandoffItem) {
+    if (handoffMutatingRef.current || handoffBusyRef.current) return;
+    setHandoffError('');
+    setHandoffNotice('');
+    setHandoffAction({ id: item.id, kind: 'dismiss' });
+    handoffMutatingRef.current = true;
+    handoffRequestRef.current += 1;
+    try {
+      await api.dismissHandoff(item.id);
+      if (!handoffMountedRef.current) return;
+      setHandoffs((current) => current.filter((handoff) => handoff.id !== item.id));
+      if (faqHandoffId === item.id) closeFaqForm();
+      setHandoffNotice(`已将「${item.user}」的提问标记为已处理。`);
+    } catch (cause) {
+      if (handoffMountedRef.current) {
+        setHandoffError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      handoffMutatingRef.current = false;
+      if (handoffMountedRef.current) setHandoffAction(null);
+    }
+  }
 
   async function saveRules(nextRules: DanmakuQuickRule[]): Promise<boolean> {
     setRuleBusy(true);
@@ -799,6 +971,134 @@ export function DanmakuPanel({ events, sessionActive, onChanged }: DanmakuPanelP
           <label>才艺（可选）<select value={ruleTalentId} onChange={(event) => setRuleTalentId(event.target.value)}><option value="">不触发才艺</option>{talents.map((talent) => <option key={talent.id} value={talent.id}>{talent.name}</option>)}</select></label>
           <button type="submit" className="pc-primary" disabled={ruleBusy}>{ruleBusy ? '保存中…' : '添加并保存规则'}</button>
         </form>
+      </section>
+
+      <section className="pc-handoff-queue" aria-label="未命中 / 超预算转人工队列">
+        {handoffs.length === 0 ? (
+          <div className="pc-handoff-empty-bar">
+            <span>待人工接管队列 · 0 条积压，全自动答疑运行正常</span>
+            <button
+              type="button"
+              className="pc-compact"
+              aria-busy={handoffBusy}
+              disabled={handoffBusy || handoffAction !== null}
+              onClick={() => void refreshHandoffQueue()}
+            >
+              {handoffBusy ? '刷新中…' : '刷新'}
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="pc-handoff-header">
+              <h3>未命中 / 超预算转人工队列</h3>
+              <span className="pc-handoff-count">{handoffs.length} 条待处理</span>
+              <button
+                type="button"
+                className="pc-compact"
+                aria-busy={handoffBusy}
+                disabled={handoffBusy || handoffAction !== null}
+                onClick={() => void refreshHandoffQueue()}
+              >
+                {handoffBusy ? '刷新中…' : '刷新队列'}
+              </button>
+            </div>
+            <div className="pc-handoff-list">
+              {handoffs.map((item) => {
+                const isEditingFaq = faqHandoffId === item.id;
+                const itemAction = handoffAction !== null && handoffAction.id === item.id ? handoffAction.kind : null;
+                return (
+                  <article className="pc-handoff-item" key={item.id}>
+                    <div className="pc-handoff-meta">
+                      <strong>{item.user}</strong>
+                      <span className="pc-event-platform">{PLATFORM_LABELS.get(item.platform) ?? item.platform}</span>
+                      <time className="pc-mono" dateTime={new Date(item.created_at_ms).toISOString()}>{formatHandoffTime(item.created_at_ms)}</time>
+                      <span className="pc-handoff-reason">{item.reason}</span>
+                    </div>
+                    <p className="pc-handoff-text">{item.text}</p>
+                    <div className="pc-handoff-actions">
+                      <button
+                        type="button"
+                        className="pc-compact"
+                        aria-expanded={isEditingFaq}
+                        disabled={handoffBusy || handoffAction !== null}
+                        onClick={() => toggleFaqForm(item)}
+                      >
+                        转存为知识库 FAQ
+                      </button>
+                      <button
+                        type="button"
+                        className="pc-compact"
+                        aria-busy={itemAction === 'dismiss'}
+                        disabled={handoffBusy || handoffAction !== null}
+                        onClick={() => void markHandoffHandled(item)}
+                      >
+                        {itemAction === 'dismiss' ? '处理中…' : '已处理'}
+                      </button>
+                    </div>
+                    {isEditingFaq && (
+                      <form
+                        className="pc-handoff-faq-form"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void saveHandoffAsFaq(item);
+                        }}
+                      >
+                        <label>
+                          FAQ 标题
+                          <input
+                            value={faqTitle}
+                            maxLength={48}
+                            required
+                            disabled={handoffAction !== null}
+                            onChange={(event) => setFaqTitle(event.target.value)}
+                          />
+                        </label>
+                        <label>
+                          关键词（逗号或空格分隔）
+                          <input
+                            value={faqKeywords}
+                            disabled={handoffAction !== null}
+                            onChange={(event) => setFaqKeywords(event.target.value)}
+                          />
+                        </label>
+                        <label>
+                          FAQ 回答（必填）
+                          <textarea
+                            value={faqContent}
+                            rows={3}
+                            required
+                            disabled={handoffAction !== null}
+                            onChange={(event) => setFaqContent(event.target.value)}
+                          />
+                        </label>
+                        <div className="pc-handoff-actions">
+                          <button
+                            type="submit"
+                            className="pc-primary pc-compact"
+                            aria-busy={itemAction === 'faq'}
+                            disabled={handoffBusy || handoffAction !== null}
+                          >
+                            {itemAction === 'faq' ? '保存中…' : '保存 FAQ 并标记已处理'}
+                          </button>
+                          <button
+                            type="button"
+                            className="pc-compact"
+                            disabled={handoffAction !== null}
+                            onClick={closeFaqForm}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          </>
+        )}
+        {handoffNotice && <p className="pc-good" role="status">{handoffNotice}</p>}
+        {handoffError && <p className="pc-error" role="alert">{handoffError}</p>}
       </section>
 
       <div className="pc-danmaku-toolbar">
