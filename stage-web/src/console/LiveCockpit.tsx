@@ -16,7 +16,7 @@ export interface LiveCockpitProps {
   currentSlotIndex: number;
   events: DanmakuEvent[];
   avatar: AvatarState | null;
-  previewIframeRef: React.RefObject<HTMLIFrameElement | null>;
+  previewIframeRef: React.RefObject<HTMLIFrameElement>;
   previewSrc: string;
   stageLayout: StageLayout;
   previewMuted: boolean;
