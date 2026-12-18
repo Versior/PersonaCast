@@ -222,10 +222,21 @@ export function LiveStage() {
         setActiveStageClip(message.payload.active ? message.payload : null);
         break;
       case 'product_update': {
-        clearOverlayTimer('highlight_price');
-        clearOverlayTimer('show_coupon');
         const update = message.payload;
         const active = update.products.find((item) => item.id === update.active_product_id) ?? null;
+        if (
+          active !== null &&
+          productRef.current?.id === active.id &&
+          !update.highlight_price &&
+          !update.show_coupon
+        ) {
+          productRef.current = active;
+          setProduct(active);
+          setCouponText(active.coupon_text);
+          break;
+        }
+        clearOverlayTimer('highlight_price');
+        clearOverlayTimer('show_coupon');
         updateProduct(active, update.highlight_price, update.show_coupon);
         setHighlightPrice(null);
         setCouponText(active?.coupon_text ?? '');

@@ -1278,9 +1278,17 @@ export interface ProductData {
   product: Product;
 }
 
+export interface ProductSelectData {
+  product: Product;
+  active_product_id: string | null;
+  current_slot_index: number;
+}
+
 export type CreateProductResponse = ApiResponse<ProductData>;
 
 export type UpdateProductResponse = ApiResponse<ProductData>;
+
+export type ProductSelectResponse = ApiResponse<ProductSelectData>;
 
 export interface DeletedProductData {
   deleted_id: string;

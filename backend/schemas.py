@@ -1621,6 +1621,12 @@ class ProductData(StrictSchema):
     product: Product
 
 
+class ProductSelectData(StrictSchema):
+    product: Product
+    active_product_id: ProductId
+    current_slot_index: Annotated[int, Field(ge=0)]
+
+
 class ProductDeleteData(StrictSchema):
     deleted_id: ProductId
 
@@ -1636,6 +1642,7 @@ AvatarUpdateResponse: TypeAlias = ApiResponse[AvatarData]
 ProductListResponse: TypeAlias = ApiResponse[ProductListData]
 ProductCreateResponse: TypeAlias = ApiResponse[ProductData]
 ProductUpdateResponse: TypeAlias = ApiResponse[ProductData]
+ProductSelectResponse: TypeAlias = ApiResponse[ProductSelectData]
 ProductDeleteResponse: TypeAlias = ApiResponse[ProductDeleteData]
 
 

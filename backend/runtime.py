@@ -77,6 +77,7 @@ from backend.schemas import (
     DEFAULT_AVATAR_STATE,
     Product,
     ProductCreateRequest,
+    ProductSelectData,
     ProductUpdateRequest,
     ReviewReport,
     ScreenCaptureConfig,
@@ -1958,6 +1959,28 @@ class AppRuntime:
         await self.initialize()
         return [dict(item) for item in sorted(self._products, key=lambda item: (item["slot_index"], item["id"]))]
 
+    async def select_product(self, product_id: str) -> ProductSelectData:
+        await self.initialize()
+        async with self._data_lock:
+            selected_product = next(
+                (dict(item) for item in self._products if item["id"] == product_id),
+                None,
+            )
+        if selected_product is None:
+            raise KeyError(product_id)
+
+        from backend.directors.ecommerce import EcommerceDirector
+
+        director = self.directors.get("ECOMMERCE")
+        if not isinstance(director, EcommerceDirector):
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        selected_product = await director.select_product(product_id)
+        return ProductSelectData(
+            product=Product.model_validate(selected_product),
+            active_product_id=product_id,
+            current_slot_index=0,
+        )
+
     async def create_product(self, payload: ProductCreateRequest) -> dict[str, Any]:
         await self.initialize()
         data = model_data(payload)
@@ -1994,6 +2017,19 @@ class AppRuntime:
                 if item["id"] == product_id:
                     self._products[index] = data
                     break
+            from backend.directors.ecommerce import EcommerceDirector
+
+            director = self.directors.get("ECOMMERCE")
+            if (
+                isinstance(director, EcommerceDirector)
+                and director.active_product is not None
+                and director.active_product.get("id") == product_id
+            ):
+                director.active_product = data
+                director.slot_index = min(
+                    director.slot_index,
+                    max(len(data["selling_points"]) - 1, 0),
+                )
             await self.products_store.write(self._products)
         await self.broadcast_products()
         return data
@@ -2797,10 +2833,17 @@ class AppRuntime:
 
     async def broadcast_products(self) -> None:
         products = [Product.model_validate(item).model_dump(mode="json") for item in await self.list_products()]
+        from backend.directors.ecommerce import EcommerceDirector
+
         director = self.directors.get("ECOMMERCE")
-        active = director.active_product if director is not None else None
+        ecommerce = director if isinstance(director, EcommerceDirector) else None
+        active = (
+            ecommerce.active_product
+            if self.mode == "ECOMMERCE" and ecommerce is not None
+            else None
+        )
         active_id = active.get("id") if active else None
-        slot = int(active.get("slot_index", 0)) if active else 0
+        slot = int(ecommerce.slot_index) if active is not None else 0
         payload = {
             "products": products,
             "active_product_id": active_id,

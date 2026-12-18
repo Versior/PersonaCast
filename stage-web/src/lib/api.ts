@@ -54,6 +54,7 @@ import type {
   OperatorTakeoverData,
   OperatorTakeoverRequest,
   ProductData,
+  ProductSelectData,
   ReviewListData,
   ReviewMarkdownData,
   ReviewReportData,
@@ -120,6 +121,7 @@ interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
   formData?: FormData;
+  signal?: AbortSignal;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -149,6 +151,7 @@ async function request<T>(
       headers,
       body,
       credentials: "same-origin",
+      signal: options.signal,
     });
   } catch (cause) {
     const detail = cause instanceof Error ? cause.message : "网络请求失败";
@@ -193,7 +196,7 @@ export interface PersonaCastApi {
     payload: BroadcastPrepareRequest,
   ): Promise<BroadcastPrepareData>;
   getHardware(refresh?: boolean): Promise<HardwareProfile>;
-  getConfig(): Promise<ConfigResponseData>;
+  getConfig(signal?: AbortSignal): Promise<ConfigResponseData>;
   updateConfig(patch: ConfigPatch): Promise<ConfigResponseData>;
   testConfig(payload: ConfigTestRequest): Promise<ConfigTestData>;
   probeTtsConfig(
@@ -203,7 +206,7 @@ export interface PersonaCastApi {
   getComplianceAudit(): Promise<ComplianceAuditData>;
   getMonitorStatus(): Promise<MonitorStatusData>;
   clearMonitorAlerts(): Promise<AlertsClearedData>;
-  listHandoffs(): Promise<HandoffListData>;
+  listHandoffs(signal?: AbortSignal): Promise<HandoffListData>;
   dismissHandoff(id: string): Promise<DeletedItemData>;
   listReviews(): Promise<ReviewListData>;
   generateReviewReport(): Promise<ReviewReportData>;
@@ -219,14 +222,15 @@ export interface PersonaCastApi {
   getSessionHistory(mode?: Mode): Promise<SessionHistoryData>;
   clearSessionHistory(options?: { mode?: Mode; all?: boolean }): Promise<SessionHistoryClearData>;
   updateAvatar(request: UpdateAvatarRequest): Promise<UpdateAvatarData>;
-  getProducts(): Promise<ProductsData>;
+  getProducts(signal?: AbortSignal): Promise<ProductsData>;
+  selectProduct(productId: string): Promise<ProductSelectData>;
   createProduct(request: CreateProductRequest): Promise<ProductData>;
   updateProduct(
     productId: string,
     request: UpdateProductRequest,
   ): Promise<ProductData>;
   deleteProduct(productId: string): Promise<DeletedProductData>;
-  listTalents(): Promise<TalentsData>;
+  listTalents(signal?: AbortSignal): Promise<TalentsData>;
   createTalent(payload: TalentCreateRequest): Promise<TalentData>;
   updateTalent(id: string, payload: TalentUpdateRequest): Promise<TalentData>;
   deleteTalent(id: string): Promise<DeletedTalentData>;
@@ -269,10 +273,10 @@ export interface PersonaCastApi {
   ): Promise<DanmakuDisconnectData>;
   probeLiveEngine(payload?: LiveEngineProbeRequest): Promise<LiveEngineProbeData>;
   offerLiveEngine(payload: LiveEngineOfferRequest): Promise<LiveEngineOfferData>;
-  getLiveEngineStatus(): Promise<LiveEngineStatusData>;
+  getLiveEngineStatus(signal?: AbortSignal): Promise<LiveEngineStatusData>;
   triggerLiveEngineAction(payload: LiveEngineActionRequest): Promise<LiveEngineActionData>;
   interruptLiveEngine(): Promise<Record<string, unknown>>;
-  getDanmakuStats(): Promise<DanmakuStatsResponseData>;
+  getDanmakuStats(signal?: AbortSignal): Promise<DanmakuStatsResponseData>;
   resetDanmakuStats(): Promise<DanmakuStatsResponseData>;
   updateScreenCaptureConfig(
     request: ScreenCaptureConfigUpdateRequest,
@@ -381,8 +385,8 @@ export const api: PersonaCastApi = {
     ).then(({ hardware }) => hardware);
   },
 
-  getConfig(): Promise<ConfigResponseData> {
-    return request<ConfigResponseData>("/api/config");
+  getConfig(signal?: AbortSignal): Promise<ConfigResponseData> {
+    return request<ConfigResponseData>("/api/config", { signal });
   },
 
   updateConfig(patch: ConfigPatch): Promise<ConfigResponseData> {
@@ -432,8 +436,8 @@ export const api: PersonaCastApi = {
     });
   },
 
-  listHandoffs(): Promise<HandoffListData> {
-    return request<HandoffListData>("/api/handoffs");
+  listHandoffs(signal?: AbortSignal): Promise<HandoffListData> {
+    return request<HandoffListData>("/api/handoffs", { signal });
   },
 
   dismissHandoff(id: string): Promise<DeletedItemData> {
@@ -541,8 +545,15 @@ export const api: PersonaCastApi = {
     });
   },
 
-  getProducts(): Promise<ProductsData> {
-    return request<ProductsData>("/api/products");
+  getProducts(signal?: AbortSignal): Promise<ProductsData> {
+    return request<ProductsData>("/api/products", { signal });
+  },
+
+  selectProduct(productId: string): Promise<ProductSelectData> {
+    return request<ProductSelectData>(
+      `/api/products/${encodeURIComponent(productId)}/select`,
+      { method: "POST" },
+    );
   },
 
   createProduct(product: CreateProductRequest): Promise<ProductData> {
@@ -574,8 +585,8 @@ export const api: PersonaCastApi = {
     );
   },
 
-  listTalents(): Promise<TalentsData> {
-    return request<TalentsData>("/api/talents");
+  listTalents(signal?: AbortSignal): Promise<TalentsData> {
+    return request<TalentsData>("/api/talents", { signal });
   },
 
   createTalent(payload: TalentCreateRequest): Promise<TalentData> {
@@ -782,8 +793,8 @@ export const api: PersonaCastApi = {
     });
   },
 
-  getLiveEngineStatus(): Promise<LiveEngineStatusData> {
-    return request<LiveEngineStatusData>("/api/live-engine/status");
+  getLiveEngineStatus(signal?: AbortSignal): Promise<LiveEngineStatusData> {
+    return request<LiveEngineStatusData>("/api/live-engine/status", { signal });
   },
 
   triggerLiveEngineAction(payload: LiveEngineActionRequest): Promise<LiveEngineActionData> {
@@ -800,8 +811,8 @@ export const api: PersonaCastApi = {
     });
   },
 
-  getDanmakuStats(): Promise<DanmakuStatsResponseData> {
-    return request<DanmakuStatsResponseData>("/api/danmaku/stats");
+  getDanmakuStats(signal?: AbortSignal): Promise<DanmakuStatsResponseData> {
+    return request<DanmakuStatsResponseData>("/api/danmaku/stats", { signal });
   },
 
   resetDanmakuStats(): Promise<DanmakuStatsResponseData> {

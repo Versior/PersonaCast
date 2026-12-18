@@ -21,6 +21,12 @@ async def create_product(request: Request, body: ProductCreateRequest):
     return ok_response({"product": product}, 201)
 
 
+@router.post("/api/products/{product_id}/select")
+async def select_product(request: Request, product_id: ProductId):
+    runtime = get_runtime(request)
+    return ok_response(await runtime.select_product(product_id))
+
+
 @router.put("/api/products/{product_id}")
 async def update_product(request: Request, product_id: ProductId, body: ProductUpdateRequest):
     runtime = get_runtime(request)

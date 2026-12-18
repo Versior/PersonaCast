@@ -30,7 +30,6 @@ class EcommerceDirector(BaseDirector):
         self._danmaku_generation = 0
         self._speech_lock = asyncio.Lock()
         self._recent_points: list[str] = []
-        self._last_spotlight_id: str | None = None
 
     async def on_enter(self) -> None:
         await super().on_enter()
@@ -38,27 +37,56 @@ class EcommerceDirector(BaseDirector):
         self._resume_bridge_pending = False
         self._danmaku_generation = 0
         products = await self.runtime.list_products()
-        if products:
-            self._select_product(products, self.product_id)
+        if products and self._select_product(products, self.product_id):
+            await self.runtime.broadcast_products()
 
     async def on_exit(self) -> None:
         self._interrupted = True
         self._idle_speaking = False
         await super().on_exit()
 
-    def _select_product(self, products: list[dict[str, Any]], preferred_id: str | None = None) -> None:
+    def _select_product(self, products: list[dict[str, Any]], preferred_id: str | None = None) -> bool:
+        previous_product_id = self.product_id
+        previous_slot_index = self.slot_index
         product = next((item for item in products if item["id"] == preferred_id), None)
         if product is None:
             product = next((item for item in products if item.get("is_active")), products[0])
-            self.slot_index = 0
         if self.product_id != product["id"]:
-            self.slot_index = min(self.slot_index, max(len(product["selling_points"]) - 1, 0))
+            self.slot_index = 0
             self._recent_points.clear()
+        else:
+            self.slot_index = min(self.slot_index, max(len(product["selling_points"]) - 1, 0))
         self.product_id = product["id"]
         self.active_product = product
-        if self._last_spotlight_id != product["id"]:
-            self._last_spotlight_id = product["id"]
-            asyncio.create_task(self.runtime.broadcast_products())
+        return self.product_id != previous_product_id or self.slot_index != previous_slot_index
+
+    async def select_product(self, product_id: str) -> dict[str, Any]:
+        products = await self.runtime.list_products()
+        product = next((item for item in products if item["id"] == product_id), None)
+        if product is None:
+            raise KeyError(product_id)
+
+        self._danmaku_generation += 1
+        audio_pipeline = self.runtime.audio_pipeline
+        if (
+            self.runtime.session_active
+            and self.runtime.mode == "ECOMMERCE"
+            and self.runtime.current_director is self
+            and audio_pipeline is not None
+            and audio_pipeline.active_utterance_id is not None
+        ):
+            await audio_pipeline.interrupt(reason="operator_manual")
+
+        async with self._speech_lock:
+            self.product_id = product_id
+            self.active_product = product
+            self.slot_index = 0
+            self._recent_points.clear()
+            self._resume_bridge_pending = False
+            self._interrupted = False
+
+        await self.runtime.broadcast_products()
+        return product
 
     async def on_danmaku(self, event: Mapping[str, Any]) -> None:
         payload = dict(event)
@@ -245,25 +273,25 @@ class EcommerceDirector(BaseDirector):
 
     async def tick_idle(self) -> None:
         async with self._speech_lock:
-            await self._tick_idle_locked()
+            changed = await self._tick_idle_locked()
+        if changed:
+            await self.runtime.broadcast_products()
 
-    async def _tick_idle_locked(self) -> None:
+    async def _tick_idle_locked(self) -> bool:
         if not self.active or self._idle_speaking or (self._interrupted and not self._resume_bridge_pending):
-            return
+            return False
         products = await self.runtime.list_products()
         if not products:
-            return
-        self._select_product(products, self.product_id)
+            return False
+        selected_changed = self._select_product(products, self.product_id)
         product = self.active_product
         if product is None:
-            return
+            return selected_changed
         points = product.get("selling_points", [])
         if not points:
-            self._advance_product(products)
-            return
+            return self._advance_product(products) or selected_changed
         if self.slot_index >= len(points):
-            self._advance_product(products)
-            return
+            return self._advance_product(products) or selected_changed
         self._idle_speaking = True
         point = str(points[self.slot_index])
         phase = self.PHASES[self.slot_index % len(self.PHASES)]
@@ -318,6 +346,10 @@ class EcommerceDirector(BaseDirector):
                 self.slot_index += 1
                 self._resume_bridge_pending = False
                 self._interrupted = False
+                if self.slot_index < len(points):
+                    return True
+                return self._advance_product(products)
+            return selected_changed
         finally:
             self._idle_speaking = False
 
@@ -331,17 +363,24 @@ class EcommerceDirector(BaseDirector):
         recovery = "我接着刚才的话题继续介绍。" if bridge else ""
         return f"{recovery}{random.choice(templates[phase])}{product.get('name', '这款商品')}的{point}。"
 
-    def _advance_product(self, products: list[dict[str, Any]]) -> None:
-        current_position = next((index for index, item in enumerate(products) if item["id"] == self.product_id), -1)
-        next_product = products[(current_position + 1) % len(products)]
+    def _advance_product(self, products: list[dict[str, Any]]) -> bool:
+        active_products = [item for item in products if item.get("is_active")]
+        if not active_products:
+            return False
+        previous_product_id = self.product_id
+        previous_slot_index = self.slot_index
+        current_position = next(
+            (index for index, item in enumerate(active_products) if item["id"] == self.product_id),
+            -1,
+        )
+        next_product = active_products[(current_position + 1) % len(active_products)]
         self.product_id = next_product["id"]
         self.slot_index = 0
         self.active_product = next_product
         self._recent_points.clear()
-        self._last_spotlight_id = None
         self._resume_bridge_pending = False
         self._interrupted = False
-        self._danmaku_generation = 0
+        return self.product_id != previous_product_id or self.slot_index != previous_slot_index
 
     async def on_product_deleted(self, product_id: str) -> None:
         if self.product_id != product_id:
@@ -349,6 +388,8 @@ class EcommerceDirector(BaseDirector):
         self.product_id = None
         self.active_product = None
         self.slot_index = 0
+        self._resume_bridge_pending = False
+        self._interrupted = False
         products = await self.runtime.list_products()
         if products:
             self._select_product(products)
@@ -358,7 +399,6 @@ class EcommerceDirector(BaseDirector):
         self.active_product = None
         self.slot_index = 0
         self._recent_points.clear()
-        self._last_spotlight_id = None
         self._resume_bridge_pending = False
         self._interrupted = False
         self._danmaku_generation = 0

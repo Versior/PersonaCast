@@ -2262,13 +2262,53 @@ OpenAI-compatible 行为（V8.0 / V9.0）：
 
 错误：`404 NOT_FOUND`。
 
+##### `POST /api/products/{product_id}/select`
+
+请求体固定为 `{}`：
+
+```json
+{}
+```
+
+路径可选择任意已存在的 `Product`，不要求 `is_active=true`；未知 `product_id` 返回 `404 NOT_FOUND`。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "product": {
+      "id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+      "name": "冷萃咖啡液",
+      "price": 59.90,
+      "original_price": 79.90,
+      "coupon_text": "满 59 减 10",
+      "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
+      "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
+      "showcase_video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/showcase.mp4",
+      "usage_video_url": "",
+      "is_active": true,
+      "slot_index": 0,
+      "stock": 320
+    },
+    "active_product_id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
+    "current_slot_index": 0
+  }
+}
+```
+
+`data` 固定包含 `product`、`active_product_id` 与整数 `current_slot_index`。成功选择会切换当前讲解 SKU，并将卖点游标重置为 `0`，因此响应中的 `current_slot_index` 为 `0`。
+
+选择只改变运行时状态：若存在当前 `ECOMMERCE` 播报，仅通过既有 `operator_manual` 原因打断该播报；随后广播 `product_update` 并更新商品卡与 `state_snapshot`。选择不会修改持久化的商品顺序或 `is_active`。仅执行选择不会调用 TTS 或 LLM，正常 `ECOMMERCE` 空闲循环会在选择后恢复。
+
 ##### 商品状态与广播
 
-- `is_active=true` 的商品参与带货讲解；可有多个。
-- `slot_index` 在所有商品中全局唯一。
-- 活动商品由导演维护：把活动商品按 `slot_index` 升序排列，`current_slot_index` 是当前讲解游标。
-- `active_product_id` 等于排序后第 `current_slot_index` 项的 ID；游标越界时归零。
-- 任一 CRUD 成功后广播 `product_update`，载荷见 5.3.7。
+- `is_active=true` 的商品参与自动带货轮播；可有多个。
+- `slot_index` 在所有商品中全局唯一，决定自动轮播的商品顺序。
+- 自动轮播由导演按 `slot_index` 升序选择活动商品并推进卖点；`current_slot_index` 表示当前商品的卖点游标。
+- `active_product_id` 表示当前运行时讲解商品。自动轮播通常从活动商品中选择；人工选品可将其指向任意已保存商品，包括 `is_active=false` 的商品，且不改变持久化的 `slot_index` 或 `is_active`。
+- `POST /api/products/{product_id}/select`、商品 CRUD 成功，以及导演自动切换 SKU 或卖点游标变化后，广播 `product_update`（5.3.7）并更新 `state_snapshot`（5.3.1）。
 
 #### 4.3.9 故事 CRUD 与投票
 
@@ -4280,7 +4320,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 | `session_active` | boolean | 是否有活动会话 |
 | `mode` | `Mode` | `"ECOMMERCE" \| "GAMING" \| "STORY" \| "VOICE_CHAT"` |
 | `avatar` | `AvatarState` | 4.2.2 |
-| `active_product` | `Product` \| null | 当前活动商品 |
+| `active_product` | `Product` \| null | 当前运行时讲解商品；人工选品可指向 `is_active=false` 的商品 |
 | `story_state` | object \| null | 见下 |
 | `danmaku_connected` | boolean | 任一平台已连接时为 `true` |
 | `screen_capture_config` | `ScreenCaptureConfig` | 4.2.5 |
@@ -4316,7 +4356,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 - `winner_option_id` 在投票关闭前为 `null`。
 - `options[].id` 等于 REST `VoteOption.option_id`。
 
-状态变更时向所有连接广播新的 `state_snapshot`。以下事件必须触发广播：会话启停、模式切换、形象切换、商品 CRUD、活动商品变化、故事 CRUD、投票开启/关闭、弹幕连接/断开、屏幕采集配置变更、运营接管状态变化、驱动回退。
+状态变更时向所有连接广播新的 `state_snapshot`。以下事件必须触发广播：会话启停、模式切换、形象切换、商品 CRUD、人工选品、自动轮播切换 SKU 或卖点游标变化、故事 CRUD、投票开启/关闭、弹幕连接/断开、屏幕采集配置变更、运营接管状态变化、驱动回退。
 
 #### 5.3.2 `ctrl_event`
 
@@ -4538,12 +4578,12 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `products` | `Product[]` | 全量商品，按 `slot_index ASC, id ASC` 排序 |
-| `active_product_id` | string \| null | 当前活动商品 |
-| `current_slot_index` | integer | 当前讲解游标 |
+| `active_product_id` | string \| null | 当前运行时讲解商品 ID；人工选品可指向 `is_active=false` 的商品 |
+| `current_slot_index` | integer | 当前商品的卖点游标；人工选品后为 `0` |
 | `highlight_price` | boolean | 是否高亮价格 |
 | `show_coupon` | boolean | 是否展示优惠券 |
 
-商品 CRUD、导演切换 SKU、`highlight_price`/`show_coupon` 状态变化时广播。
+商品 CRUD、人工选品、导演自动切换 SKU、卖点游标或 `highlight_price`/`show_coupon` 状态变化时广播。
 
 #### 5.3.8 `story_vote_update`
 
@@ -5476,3 +5516,9 @@ V13.0 继续使用 Contract `v1.0.0`、唯一 `AppRuntime` 与 `127.0.0.1:8765` 
 - **实时监控与告警时间线（`Monitor.watch()`）**：通过 `GET /api/monitor/status` 提供实时链路健康、延迟遥测与分级告警时间线（`info` / `warning` / `critical`），并支持 `POST /api/monitor/alerts/clear` 清空告警。
 - **人工交接队列（`ManualHandoff`）**：将需要运营人工跟进的高意向、复杂售后或待接管弹幕归集至交接队列，通过 `GET /api/handoffs` 查看并用 `DELETE /api/handoffs/{handoff_id}` 核销处理。
 - **自动场次复盘报告与 Markdown 导出（`Review.report()`）**：基于会话运行与互动统计自动生成复盘报告并持久化至 `<data_dir>/reviews.json`（`ReviewsStore`），支持列表查询、生成、删除以及 `GET /api/reviews/{report_id}/markdown` 一键导出 Markdown 复盘文档。
+
+### 15.7 V17.0 Live Cockpit 商品选择与本地现场台
+
+- **Live Cockpit**：集中提供素材库、真实舞台预览、SKU 轮播清单、最近弹幕与本机计数器。
+- **运行时商品选择**：`POST /api/products/{product_id}/select` 固定接收 `{}`，可选择任意已保存的 `Product`（包括 `is_active=false` 的商品），切换当前讲解 SKU 并将卖点游标重置为 `0`；响应 `data` 固定为 `{ product, active_product_id, current_slot_index }`，其中 `current_slot_index` 为整数 `0`。
+- **非破坏性切换**：人工选品只更新运行时选择、商品卡与状态快照，不修改持久化的 `slot_index` 顺序或 `is_active`；仅以既有 `operator_manual` 原因打断当前 `ECOMMERCE` 播报，不单独调用 TTS 或 LLM，随后恢复正常 `ECOMMERCE` 空闲循环。

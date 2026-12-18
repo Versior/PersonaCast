@@ -44,6 +44,7 @@ PersonaCast 不租云 GPU，不购买按分钟计费的第三方数字人 SaaS�
 - **V14.0 LiveTalking 一键 GPU 部署与全身动作实时控制**：新增 `prepare-videos.sh`、`oneclick-autodl.sh` 与 `oneclick-windows.ps1`，自动转换主视频与编号动作素材并生成 `custom_video.json`；新增 `GET /api/live-engine/status` 状态查询与 `POST /api/live-engine/action` 实时切换 LiveTalking `/set_audiotype` 全身动作，才艺库可通过 `TalentClip.livetalking_audiotype` 绑定动作编号。
 - **V15.0 知识库与自动直播审核**：本地 FAQ 知识库零依赖注入 LLM 提示词，自动欢迎与礼物感谢按冷却和阈值触发，屏蔽词与用户以 `blocked` 丢弃，支持自定义行业违禁词、话术轮播防重复与精简 8 项控制台导航。
 - **V16.0 Broadcast Studio Pro 演播室、实时监控与复盘报告**：重构专业深色演播室 UI，以实时遥测与分级告警时间线监控直播链路；将复杂提问与售后问题归集至人工交接队列，并一键生成可导出 Markdown 的场次复盘报告。
+- **V17.0 Live Cockpit 现场台**：集中提供素材库、真实舞台预览、SKU 轮播清单、最近弹幕与本机计数器，并支持在现场台内手动选择讲解商品。
 - **OBS 透明舞台**：浏览器源直接加载 `http://127.0.0.1:8765/stage?transparent=1`，`1920×1080`、`60fps`、Alpha 透明。
 - **本地全双工**：`ws://127.0.0.1:8765/ws/stage` 承载字幕、24kHz PCM、打断、弹幕、商品、投票与遥测。
 
@@ -277,6 +278,18 @@ V16.0 把专业演播室视觉、实时健康观测、人工交接与场次复�
 | 实时监控遥测与告警时间线 | `Monitor.watch()` 通过 `GET /api/monitor/status` 展示运行时健康、连接与延迟遥测、待处理交接数和 `info` / `warning` / `critical` 告警；`POST /api/monitor/alerts/clear` 可清空告警时间线。 |
 | 人工交接队列 | `ManualHandoff` 归集高意向、复杂售后与待接管弹幕；通过 `GET /api/handoffs` 查看，并用 `DELETE /api/handoffs/{handoff_id}` 核销处理。 |
 | 一键 Markdown 场次复盘报告 | `Review.report()` 自动汇总互动、弹幕、AI、合规、交接与告警数据，保存至 `reviews.json`；支持 `GET /api/reviews`、`POST /api/reviews/generate`、`GET /api/reviews/{report_id}/markdown` 与 `DELETE /api/reviews/{report_id}`。 |
+
+## V17.0 Live Cockpit 现场台 · Live Cockpit
+
+V17.0 将直播现场所需的素材、画面、商品进度、互动与计数集中到 Live Cockpit。
+
+| 能力 | 说明 |
+| :--- | :--- |
+| Live Cockpit 素材库 | 集中查看直播可用素材。 |
+| 真实舞台预览 | 在现场台内查看实际舞台画面。 |
+| SKU 轮播清单 | 展示商品轮播顺序与当前卖点进度，并可通过 `POST /api/products/{product_id}/select` 手动选择任意已保存商品。 |
+| 最近弹幕 | 集中查看最近进入直播的弹幕。 |
+| 本机计数器 | 在本机显示现场计数。 |
 
 ## 抖音弹幕外部转发 · Douyin Webhook
 

@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import { api, CONTRACT_MAJOR, stageUrl } from '@/lib/api';
 import { startMicCapture, type MicCaptureSession } from '@/lib/micCapture';
 import { MODES } from '@/types/contract';
-import type { ComplianceAuditData, DanmakuEvent, HealthData, Mode, MonitorStatusData, Product, ServerMessage, SessionHistoryData, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
+import type { ComplianceAuditData, DanmakuEvent, HealthData, Mode, MonitorStatusData, Product, ProductSelectData, ServerMessage, SessionHistoryData, StageLayout, Story, StoryState, SubtitleDelta, VoiceInputPcm } from '@/types/contract';
 import { useStageSocket, type StageSocketStatus } from '@/hooks/useStageSocket';
 import { useHardware } from '@/hooks/useHardware';
 import { ConfigPanel } from './ConfigPanel';
@@ -16,6 +16,7 @@ import { DanmakuPanel } from './DanmakuPanel';
 import { OperatorPanel } from './OperatorPanel';
 import { ScreenCapturePanel } from './ScreenCapturePanel';
 import { BroadcastLauncher } from './BroadcastLauncher';
+import { LiveCockpit } from './LiveCockpit';
 import { ReviewMonitorPanel } from './ReviewMonitorPanel';
 
 type NavSection =
@@ -116,6 +117,7 @@ export function ConsoleApp() {
   const [auditError, setAuditError] = useState('');
   const [products, setProducts] = useState<Product[]>([]);
   const [activeProductId, setActiveProductId] = useState<string | null>(null);
+  const [currentSlotIndex, setCurrentSlotIndex] = useState(0);
   const [stories, setStories] = useState<Story[]>([]);
   const [events, setEvents] = useState<DanmakuEvent[]>([]);
   const [vote, setVote] = useState<StoryState | null>(null);
@@ -173,6 +175,7 @@ export function ConsoleApp() {
       case 'product_update':
         setProducts(message.payload.products);
         setActiveProductId(message.payload.active_product_id);
+        setCurrentSlotIndex(message.payload.current_slot_index);
         break;
       case 'danmaku_event': {
         const event = message.payload;
@@ -200,6 +203,13 @@ export function ConsoleApp() {
   const refreshProducts = useCallback(async () => {
     try { setProducts((await api.getProducts()).products); }
     catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
+  }, []);
+  const handleProductSelected = useCallback((data: ProductSelectData) => {
+    setProducts((current) =>
+      current.map((item) => (item.id === data.product.id ? data.product : item)),
+    );
+    setActiveProductId(data.active_product_id);
+    setCurrentSlotIndex(data.current_slot_index);
   }, []);
   const refreshStories = useCallback(async () => {
     try { setStories((await api.getStories()).stories); }
@@ -275,6 +285,14 @@ export function ConsoleApp() {
   const compatible = health?.contract_version.split('.')[0] === String(CONTRACT_MAJOR);
   const llmReadiness = health ? health.llm_configured ? '就绪' : '未配置' : healthError ? '不可用' : '检测中';
   const ttsReadiness = health ? health.tts_connected ? '就绪' : '未连接' : healthError ? '不可用' : '检测中';
+  const statusLabel =
+    status === 'open'
+      ? health
+        ? `本地服务已连接 · ${health.status === 'ok' ? '服务正常' : '服务降级'}`
+        : '本地服务已连接'
+      : status === 'connecting'
+        ? '正在连接本地服务'
+        : '等待服务连接';
   const obsUrl = stageUrl({ transparent: true, layout: stageLayout, aiBadge: stageLayout === 'portrait' ? true : undefined });
   const stopVoiceMic = useCallback(async (finish: boolean, notifyOperator: boolean) => {
     const session = voiceMicSessionRef.current;
@@ -552,7 +570,11 @@ export function ConsoleApp() {
     try {
       if (window.personacast) await window.personacast.openExternal(obsUrl);
       else window.open(obsUrl, '_blank', 'noopener,noreferrer');
-    } catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setActionError(message);
+      throw cause instanceof Error ? cause : new Error(message);
+    }
   }
 
   async function openDesktopStage(layout?: StageLayout) {
@@ -575,7 +597,11 @@ export function ConsoleApp() {
   async function copyStage(layout: StageLayout = stageLayout) {
     const url = stageUrl({ transparent: true, layout, aiBadge: layout === 'portrait' ? true : undefined });
     try { await navigator.clipboard.writeText(url); notify(`已复制 ${layout === 'portrait' ? '9:16 竖屏' : '16:9 横屏'} OBS 地址`); }
-    catch (cause) { setActionError(cause instanceof Error ? cause.message : String(cause)); }
+    catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setActionError(message);
+      throw cause instanceof Error ? cause : new Error(message);
+    }
   }
 
   async function copyDirectUrl(url: string) {
@@ -704,108 +730,91 @@ export function ConsoleApp() {
             onOpenStageWindow={(layout) => openDesktopStage(layout)}
             onCopyUrl={copyDirectUrl}
           />
-          <div className="pc-overview-grid">
-            <article className="pc-panel pc-live-panel">
-              <div className="pc-heading">
-                <h2>舞台预览</h2>
-                <div className="pc-preview-toggle" role="group" aria-label="舞台画幅">
-                  <button type="button" className={stageLayout === 'landscape' ? 'is-active' : ''} aria-pressed={stageLayout === 'landscape'} onClick={() => setStageLayout('landscape')}>横屏 16:9</button>
-                  <button type="button" className={stageLayout === 'portrait' ? 'is-active' : ''} aria-pressed={stageLayout === 'portrait'} onClick={() => setStageLayout('portrait')}>竖屏 9:16 电商</button>
-                </div>
-                <span className={`pc-status ${active ? 'pc-status-live' : ''}`}>{active ? '直播中' : '待机'}</span>
-              </div>
-              <div
-                className={`pc-preview-frame${stageLayout === 'portrait' ? ' pc-preview-frame--portrait' : ''}`}
-                hidden={!previewVisible}
-              >
-                <iframe
-                  ref={previewIframeRef}
-                  title={previewMuted ? '静音舞台预览' : '舞台实时监听预览'}
-                  src={stablePreviewUrl}
-                  onLoad={syncPreview}
-                />
-              </div>
-              <div className="pc-actions pc-obs-actions">
-                <button type="button" onClick={() => setPreviewVisible((visible) => !visible)}>
-                  {previewVisible ? '隐藏预览' : '显示预览'}
-                </button>
-                <button
-                  type="button"
-                  className={!previewMuted ? 'pc-monitor-active' : undefined}
-                  aria-pressed={!previewMuted}
-                  onClick={() => setPreviewMuted((muted) => !muted)}
-                >
-                  {previewMuted ? '开启预览声音' : '静音预览'}
-                </button>
-                <button type="button" onClick={() => void copyStage()}>复制 OBS 地址</button>
-                <button type="button" onClick={() => void openStage()}>打开 OBS 舞台 ↗</button>
-                <span>{stageLayout === 'portrait' ? '1080 × 1920 竖屏电商 · 60 FPS' : '1920 × 1080 · 60 FPS'}</span>
-              </div>
-              {subtitle && <p className="pc-subtitle-line">{subtitle.full_text}</p>}
-            </article>
-          <section className="pc-panel pc-chat-workbench" aria-label="实时对话与多轮记忆工作台">
-            <div className="pc-heading">
+          <LiveCockpit
+            products={products}
+            activeProductId={activeProductId}
+            currentSlotIndex={currentSlotIndex}
+            events={events}
+            avatar={snapshot?.avatar ?? null}
+            previewIframeRef={previewIframeRef}
+            previewSrc={stablePreviewUrl}
+            stageLayout={stageLayout}
+            previewMuted={previewMuted}
+            previewVisible={previewVisible}
+            onStageLayoutChange={setStageLayout}
+            onPreviewMutedChange={setPreviewMuted}
+            onPreviewVisibleChange={setPreviewVisible}
+            onCopyStage={() => copyStage()}
+            onOpenStage={openStage}
+            onNavigate={setSection}
+            onProductSelected={handleProductSelected}
+            statusLabel={statusLabel}
+            sessionActive={active}
+          />
+          <details className="pc-panel pc-advanced-drawer pc-chat-workbench">
+            <summary className="pc-heading">
               <h2>实时对话与多轮记忆工作台</h2>
               <span className="pc-chat-mode">{modeNames[currentMode]}</span>
               <span className="pc-chat-memory">已记住 {Math.floor((history?.messages.length ?? 0) / 2)} / {history?.max_turns ?? 0} 轮</span>
+            </summary>
+            <div className="pc-advanced-content">
               <div className="pc-chat-history-actions">
                 <button type="button" aria-busy={historyBusy} disabled={status !== 'open' || historyBusy} onClick={() => void refreshHistory(snapshot?.mode)}>{historyBusy ? '读取中…' : '刷新'}</button>
                 <button type="button" aria-busy={historyBusy} disabled={status !== 'open' || historyBusy} onClick={() => void clearHistory()}>清空上下文</button>
               </div>
+              {historyError && <p className="pc-error" role="alert">{historyError}</p>}
+              <div className="pc-chat-feed" ref={chatFeedRef} aria-label="实时对话记录">
+                {(history?.messages.length ?? 0) === 0 && !(subtitle?.full_text && !subtitle.is_final) && <p className="pc-chat-empty">开播后可直接输入消息，查看数字人的实时回复与多轮记忆。</p>}
+                {history?.messages.map((message, index) => <article className={`pc-chat-message ${message.role === 'user' ? 'is-user' : 'is-assistant'}`} key={`${message.role}-${index}`}>
+                  <span>{message.role === 'user' ? '你' : '数字人'}</span>
+                  <p className="pc-chat-bubble">{message.content}</p>
+                </article>)}
+                {subtitle?.full_text && !subtitle.is_final && <article className="pc-chat-message is-assistant is-streaming">
+                  <span>数字人 <i aria-hidden="true" />正在播报…</span>
+                  <p className="pc-chat-bubble">{subtitle.full_text}</p>
+                </article>}
+              </div>
+              <form className="pc-chat-composer" onSubmit={(event) => void submitChat(event)}>
+                <input value={chatText} onChange={(event) => setChatText(event.target.value)} disabled={!active || chatBusy} placeholder="开播后直接和数字人聊天、测试多轮记忆或商品问答…" aria-label="发送给数字人的消息" />
+                <label className="pc-chat-interrupt"><input type="checkbox" checked={chatInterrupt} onChange={(event) => setChatInterrupt(event.target.checked)} />打断当前播报</label>
+                <button
+                  type="button"
+                  className={`pc-voice-mic-btn${voiceMicActive ? ' is-recording' : ''}`}
+                  aria-pressed={voiceMicActive}
+                  aria-busy={voiceMicBusy}
+                  title={!active
+                    ? '请先点击右上角「开始直播」'
+                    : status !== 'open'
+                      ? '等待本地服务连接'
+                      : voiceMicActive
+                        ? '点击结束语音对聊'
+                        : currentMode === 'VOICE_CHAT'
+                          ? '开启语音连麦（直接与数字人对话）'
+                          : '开启语音对聊（将通过麦克风接管与数字人互动）'}
+                  disabled={voiceMicBusy || (!voiceMicActive && (!active || status !== 'open'))}
+                  onClick={() => {
+                    if (voiceMicActive) void stopVoiceMic(true, true);
+                    else void startVoiceMic();
+                  }}
+                >
+                  {voiceMicActive ? '停止语音' : '语音对聊'}
+                  {voiceMicActive && <span className="pc-mini-vu" aria-label={`麦克风电平 ${Math.round(voiceMicLevel * 100)}%`}>
+                    {[0.55, 0.8, 1, 0.7].map((factor, index) => <i
+                      key={index}
+                      style={{ height: `${Math.max(3, Math.min(14, voiceMicLevel * factor * 28))}px` }}
+                    />)}
+                  </span>}
+                </button>
+                <button className="pc-primary" type="submit" aria-busy={chatBusy} title={active ? '向数字人发送测试对话' : '请先点击右上角「开始直播」'} disabled={!active || chatBusy || !chatText.trim()}>{chatBusy ? '发送中…' : '发送对话'}</button>
+              </form>
+              {voiceMicActive && <p className="pc-voice-hint" role="status">
+                {voiceMicMode === 'operator_mic'
+                  ? `当前为「${modeNames[currentMode]}」模式，正在通过麦克风接管语音互动；切换「语音连麦」模式可免接管直接对聊。`
+                  : '语音连麦收音中…'}
+              </p>}
+              {chatError && <p className="pc-error" role="alert">{chatError}</p>}
             </div>
-            {historyError && <p className="pc-error" role="alert">{historyError}</p>}
-            <div className="pc-chat-feed" ref={chatFeedRef} aria-label="实时对话记录">
-              {(history?.messages.length ?? 0) === 0 && !(subtitle && subtitle.full_text && !subtitle.is_final) && <p className="pc-chat-empty">开播后可直接输入消息，查看数字人的实时回复与多轮记忆。</p>}
-              {history?.messages.map((message, index) => <article className={`pc-chat-message ${message.role === 'user' ? 'is-user' : 'is-assistant'}`} key={`${message.role}-${index}`}>
-                <span>{message.role === 'user' ? '你' : '数字人'}</span>
-                <p className="pc-chat-bubble">{message.content}</p>
-              </article>)}
-              {subtitle && subtitle.full_text && !subtitle.is_final && <article className="pc-chat-message is-assistant is-streaming">
-                <span>数字人 <i aria-hidden="true" />正在播报…</span>
-                <p className="pc-chat-bubble">{subtitle.full_text}</p>
-              </article>}
-            </div>
-            <form className="pc-chat-composer" onSubmit={(event) => void submitChat(event)}>
-              <input value={chatText} onChange={(event) => setChatText(event.target.value)} disabled={!active || chatBusy} placeholder="开播后直接和数字人聊天、测试多轮记忆或商品问答…" aria-label="发送给数字人的消息" />
-              <label className="pc-chat-interrupt"><input type="checkbox" checked={chatInterrupt} onChange={(event) => setChatInterrupt(event.target.checked)} />打断当前播报</label>
-              <button
-                type="button"
-                className={`pc-voice-mic-btn${voiceMicActive ? ' is-recording' : ''}`}
-                aria-pressed={voiceMicActive}
-                aria-busy={voiceMicBusy}
-                title={!active
-                  ? '请先点击右上角「开始直播」'
-                  : status !== 'open'
-                    ? '等待本地服务连接'
-                    : voiceMicActive
-                      ? '点击结束语音对聊'
-                      : currentMode === 'VOICE_CHAT'
-                        ? '开启语音连麦（直接与数字人对话）'
-                        : '开启语音对聊（将通过麦克风接管与数字人互动）'}
-                disabled={voiceMicBusy || (!voiceMicActive && (!active || status !== 'open'))}
-                onClick={() => {
-                  if (voiceMicActive) void stopVoiceMic(true, true);
-                  else void startVoiceMic();
-                }}
-              >
-                {voiceMicActive ? '停止语音' : '语音对聊'}
-                {voiceMicActive && <span className="pc-mini-vu" aria-label={`麦克风电平 ${Math.round(voiceMicLevel * 100)}%`}>
-                  {[0.55, 0.8, 1, 0.7].map((factor, index) => <i
-                    key={index}
-                    style={{ height: `${Math.max(3, Math.min(14, voiceMicLevel * factor * 28))}px` }}
-                  />)}
-                </span>}
-              </button>
-              <button className="pc-primary" type="submit" aria-busy={chatBusy} title={active ? '向数字人发送测试对话' : '请先点击右上角「开始直播」'} disabled={!active || chatBusy || !chatText.trim()}>{chatBusy ? '发送中…' : '发送对话'}</button>
-            </form>
-            {voiceMicActive && <p className="pc-voice-hint" role="status">
-              {voiceMicMode === 'operator_mic'
-                ? `当前为「${modeNames[currentMode]}」模式，正在通过麦克风接管语音互动；切换「语音连麦」模式可免接管直接对聊。`
-                : '语音连麦收音中…'}
-            </p>}
-            {chatError && <p className="pc-error" role="alert">{chatError}</p>}
-          </section>
-          </div>
+          </details>
         </div>
         {section === 'config' && <ConfigPanel initialTab={configInitialTab} onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
