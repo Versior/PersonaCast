@@ -684,6 +684,7 @@ export function ConsoleApp() {
             activeProductId={activeProductId}
             currentSlotIndex={currentSlotIndex}
             events={events}
+            subtitle={subtitle}
             avatar={snapshot?.avatar ?? null}
             stageClip={stageClip}
             hardware={hardware}
