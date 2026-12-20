@@ -57,7 +57,9 @@ export interface LiveCockpitProps {
   onPreviewVisibleChange: (visible: boolean) => void;
   onCopyStage: () => Promise<void>;
   onOpenStage: () => Promise<void>;
-  onNavigate: (section: "avatar" | "products" | "talents" | "danmaku" | "operator" | "review") => void;
+  onNavigate: (
+    section: "avatar" | "products" | "talents" | "danmaku" | "operator" | "review" | "config",
+  ) => void;
   onProductSelected: (data: ProductSelectData) => void;
   statusLabel: string;
   sessionActive: boolean;
@@ -196,6 +198,15 @@ const speakerNames: Record<SubtitleDelta["speaker"], string> = {
   user: "观众",
 };
 const modeList: Mode[] = ["ECOMMERCE", "GAMING", "STORY", "VOICE_CHAT"];
+const cockpitNavigation = [
+  ["avatar", "形象"],
+  ["products", "商品"],
+  ["talents", "才艺"],
+  ["danmaku", "弹幕"],
+  ["operator", "场控"],
+  ["review", "复盘"],
+  ["config", "设置"],
+] as const;
 
 function elapsed(seconds: number) {
   return [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60]
@@ -355,6 +366,12 @@ export function LiveCockpit(props: LiveCockpitProps) {
   }, []);
 
   const activeProduct = products.find((p) => p.id === activeProductId) ?? null;
+  const activeTalent = stageClip?.active
+    ? talents.value?.find(
+        (talent) =>
+          talent.name === stageClip.title && talent.category === stageClip.category,
+      ) ?? null
+    : null;
   const sortedProducts = [...products].sort((a, b) => a.slot_index - b.slot_index);
   const slot = Math.max(
     0,
@@ -571,20 +588,60 @@ export function LiveCockpit(props: LiveCockpitProps) {
             ? "外接引擎播报中"
             : "外接引擎空闲"
         : "外接引擎 —";
+  const latestAlert = monitor.value?.alerts[0] ?? null;
+  const alertCountState = monitor.loading
+    ? ""
+    : monitor.error
+      ? "is-error"
+      : alertsCount
+        ? "is-warning"
+        : "is-ready";
+  const audioPushState = config.loading
+    ? ""
+    : config.error
+      ? "is-error"
+      : configSummary?.live_engine_enabled && configSummary.live_engine_push_audio
+        ? "is-ready"
+        : "is-muted";
+  const complianceState = config.error || monitor.error
+    ? "is-error"
+    : configSummary?.compliance_enabled
+      ? "is-ready"
+      : config.loading
+        ? ""
+        : "is-muted";
 
   return (
     <div className="pc-desk nd-desk">
       <header className="pc-desk-topbar">
         <div className="pc-desk-brand">
+          <span className="pc-desk-brand-mark" aria-hidden="true">P</span>
           <b>PersonaCast</b>
-          <strong>直播工作台</strong>
-          <span className={`pc-desk-pill ${sessionActive ? "is-live" : ""}`}>
-            {sessionActive ? "直播进行中" : "未开播"}
+          <strong>现场导播</strong>
+          <span className={`pc-desk-pill ${sessionActive ? "is-live" : ""}`} role="status">
+            <i aria-hidden="true" />
+            {sessionActive ? "会话运行中" : "未开会话"}
           </span>
         </div>
+        <nav className="pc-desk-nav" aria-label="控制台工作区">
+          {cockpitNavigation.map(([section, label]) => (
+            <button
+              key={section}
+              type="button"
+              onClick={() => onNavigate(section)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
         <div className="pc-desk-health">
-          <span title={statusLabel}>
-            {connected ? "●" : "○"} {statusLabel}
+          <span
+            className={connected ? "is-ready" : "is-error"}
+            title={statusLabel}
+            role="status"
+          >
+            <i aria-hidden="true" />
+            {connected ? "本地服务已连接" : "本地服务未连接"}
           </span>
           <span
             className={
@@ -609,7 +666,15 @@ export function LiveCockpit(props: LiveCockpitProps) {
             TTS {ttsReadiness}
           </span>
           <span>{latencyMs == null ? "—" : `${latencyMs} ms`}</span>
-          <b>{sessionActive ? elapsed(elapsedSeconds) : "--:--:--"}</b>
+          <b
+            className={sessionActive ? "is-live" : ""}
+            role="timer"
+            aria-label={
+              sessionActive ? `会话时长 ${elapsed(elapsedSeconds)}` : "当前没有活动会话"
+            }
+          >
+            {sessionActive ? elapsed(elapsedSeconds) : "--:--:--"}
+          </b>
         </div>
         <div className="pc-desk-controls">
           <div className="pc-desk-modes">
@@ -641,26 +706,35 @@ export function LiveCockpit(props: LiveCockpitProps) {
           <button
             className="is-danger"
             disabled={!sessionActive || working}
+            title={sessionActive ? "立即打断当前播报" : "会话开始后可使用急停打断"}
             onClick={() => void onEmergencyInterrupt()}
           >
-            急停打断
+            急停打断 <kbd>⌘⇧X</kbd>
           </button>
         </div>
       </header>
 
       <div className="pc-desk-grid nd-main-grid">
-        <section className="pc-desk-panel pc-desk-stage nd-stage-hero">
+        <section className="pc-desk-panel pc-desk-stage nd-stage-hero" aria-label="舞台预览与控制">
           <div className="pc-desk-heading">
-            <h2>直播预览</h2>
-            <small>
-              {modeNames[mode]} · {sessionActive ? "直播中" : "预览待机"}
-            </small>
+            <div className="pc-desk-stage-title">
+              <h2>直播预览</h2>
+              <span>{modeNames[mode]}</span>
+            </div>
+            <span className={`pc-desk-stage-state ${sessionActive ? "is-live" : "is-preview"}`}>
+              <i aria-hidden="true" />
+              {sessionActive ? "会话运行中" : "本地预览"}
+            </span>
           </div>
-          <div className={`pc-desk-preview ${stageLayout}`}>
+          <div
+            className={`pc-desk-preview ${stageLayout}${previewVisible ? "" : " is-hidden"}`}
+            role="region"
+            aria-label={`${stageLayout === "portrait" ? "竖屏 9:16" : "横屏 16:9"}本地舞台画面`}
+          >
             <iframe
               ref={previewIframeRef}
               src={previewSrc}
-              title="节目画面预览"
+              title="PersonaCast 本地舞台画面预览"
               allow="autoplay"
               aria-hidden={!previewVisible}
               className={previewVisible ? "is-visible" : "is-hidden"}
@@ -674,7 +748,9 @@ export function LiveCockpit(props: LiveCockpitProps) {
                 <span>当前无舞台片段</span>
               ) : (
                 <>
-                  <b>{stageClip.active ? "舞台片段" : "动作片段"}</b>
+                  <b className={stageClip.active ? "is-live" : ""}>
+                    {stageClip.active ? "舞台片段" : "动作片段"}
+                  </b>
                   <strong>{stageClip.title || "未命名片段"}</strong>
                   <span>
                     {(stageClip.category && categoryNames[stageClip.category]) || "—"} ·{" "}
@@ -715,7 +791,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
               </button>
             )}
           </div>
-          <div className="pc-desk-subtitle pc-desk-footer-button nd-stage-subtitle">
+          <div className="pc-desk-subtitle nd-stage-subtitle" aria-live="polite">
             <div className="pc-desk-subtitle-head">
               <b>实时台词</b>
               <span>{subtitleMeta}</span>
@@ -743,6 +819,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
             </button>
             <button
               aria-pressed={previewMuted}
+              title="只切换本机预览监听，不改变舞台输出"
               onClick={() => onPreviewMutedChange(!previewMuted)}
             >
               {previewMuted ? "已静音" : "开启声音"}
@@ -762,7 +839,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
           </div>
         </section>
 
-        <section className="pc-desk-panel pc-desk-assets nd-asset-rail">
+        <section className="pc-desk-panel pc-desk-assets nd-asset-rail" aria-label="主播形象与素材库">
           <div className="pc-desk-heading">
             <h2>主播形象</h2>
             <button type="button" onClick={() => onNavigate("avatar")}>形象库</button>
@@ -812,7 +889,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
               </button>
             ))}
           </div>
-          <div className="pc-desk-scroll">
+          <div className="pc-desk-library-items">
             {tab === "products" &&
               (products.length === 0 ? (
                 <p className="pc-desk-state">暂无商品，请前往商品与知识库添加。</p>
@@ -823,9 +900,12 @@ export function LiveCockpit(props: LiveCockpitProps) {
                   const isCurrentProduct = p.id === activeProductId;
                   return (
                     <article
-                      className={`pc-desk-item${isCurrentProduct ? " is-selected" : ""}`}
+                      className={`pc-desk-item${
+                        isCurrentProduct ? " is-selected is-live" : ""
+                      }${busy === p.id ? " is-busy" : ""}`}
                       key={p.id}
                       aria-current={isCurrentProduct ? "true" : undefined}
+                      aria-busy={busy === p.id}
                     >
                       <div className="pc-desk-product-img">
                         {p.image_url ? <img src={mediaUrl(p.image_url)} alt="" /> : "无图片"}
@@ -839,7 +919,11 @@ export function LiveCockpit(props: LiveCockpitProps) {
                           {p.selling_points.length} 个卖点 ·{" "}
                           {p.selling_points.slice(0, 2).join(" / ") || "暂无卖点"}
                         </small>
-                        <small className="pc-desk-item-status">
+                        <small
+                          className={`pc-desk-item-status${
+                            isCurrentProduct ? " is-live" : p.is_active ? "" : " is-muted"
+                          }`}
+                        >
                           {isCurrentProduct
                             ? "当前主讲"
                             : p.is_active
@@ -907,8 +991,16 @@ export function LiveCockpit(props: LiveCockpitProps) {
             {tab === "talents" &&
               talents.value?.map((t) => {
                 const canPreview = !!t.video_url.trim();
+                const isCurrentTalent = activeTalent?.id === t.id;
                 return (
-                  <article className="pc-desk-item" key={t.id}>
+                  <article
+                    className={`pc-desk-item${
+                      isCurrentTalent ? " is-selected is-live" : ""
+                    }${busy === t.id ? " is-busy" : ""}`}
+                    key={t.id}
+                    aria-current={isCurrentTalent ? "true" : undefined}
+                    aria-busy={busy === t.id}
+                  >
                     <div className="pc-desk-product-img pc-desk-talent-thumb">
                       {canPreview ? (
                         <video src={mediaUrl(t.video_url)} muted playsInline preload="metadata" aria-hidden="true" />
@@ -924,6 +1016,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
                       <small>{t.enabled ? "可自动触发" : "自动触发停用"}</small>
                       <div className="pc-desk-item-actions">
                         <button
+                          aria-pressed={isCurrentTalent}
                           disabled={!!busy}
                           onClick={() => void perform(t)}
                         >
@@ -1016,7 +1109,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
             <div className="pc-desk-status-list">
               <div className="pc-desk-status-line">
                 <span>形象渲染</span>
-                <b>
+                <b className={avatar ? "is-ready" : "is-muted"}>
                   {avatar
                     ? `${avatarNames[avatar.avatar_type]} · 舞台 ${monitor.value?.stage_clients ?? "—"} 客户端`
                     : "等待形象状态"}
@@ -1024,7 +1117,9 @@ export function LiveCockpit(props: LiveCockpitProps) {
               </div>
               <div className="pc-desk-status-line">
                 <span>商品图层</span>
-                <b>{activeProduct?.name ?? "未选择主讲商品"}</b>
+                <b className={activeProduct ? "is-live" : "is-muted"}>
+                  {activeProduct?.name ?? "未选择主讲商品"}
+                </b>
               </div>
               <div className="pc-desk-status-line">
                 <span>TTS 会话</span>
@@ -1034,7 +1129,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
               </div>
               <div className="pc-desk-status-line">
                 <span>外接音频推送配置</span>
-                <b>
+                <b className={audioPushState}>
                   {config.loading
                     ? "读取中…"
                     : config.error
@@ -1052,20 +1147,26 @@ export function LiveCockpit(props: LiveCockpitProps) {
           <section className="pc-desk-panel pc-desk-runtime nd-inspector-card">
             <div className="pc-desk-heading">
               <h2>运行状态</h2>
-              <button type="button" onClick={() => onNavigate("operator")}>规则与场控</button>
+              <span className={`pc-desk-alert-count ${alertCountState}`}>
+                {monitor.loading ? "监控读取中" : monitor.error ? "状态不可用" : alertsCount ? `${alertsCount} 项告警` : "链路正常"}
+              </span>
             </div>
             <div className="pc-desk-status-list">
               <div className="pc-desk-status-line">
-                <span>智能回复</span>
-                <b>{stats.loading ? "读取中…" : stats.error ? "统计不可用" : `${stats.value?.ai_reply_count ?? "—"} 次累计`}</b>
+                <span>AI 回复</span>
+                <b className={stats.error ? "is-error" : ""}>
+                  {stats.loading ? "读取中…" : stats.error ? "统计不可用" : `${stats.value?.ai_reply_count ?? "—"} 次累计`}
+                </b>
               </div>
               <div className="pc-desk-status-line">
                 <span>弹幕接入</span>
-                <b>{monitor.loading ? "读取中…" : monitor.error ? "状态不可用" : monitor.value?.danmaku_connected ? "已连接" : "未连接"}</b>
+                <b className={monitor.error ? "is-error" : monitor.value?.danmaku_connected ? "is-ready" : "is-muted"}>
+                  {monitor.loading ? "读取中…" : monitor.error ? "状态不可用" : monitor.value?.danmaku_connected ? "已连接" : "未连接"}
+                </b>
               </div>
               <div className="pc-desk-status-line">
                 <span>合规监控</span>
-                <b>
+                <b className={complianceState}>
                   {configSummary
                     ? `${configSummary.compliance_enabled ? "过滤开启" : "过滤关闭"} · ${monitor.error ? "状态不可用" : `${monitor.value?.compliance_hits ?? "—"} 次命中`}`
                     : config.loading
@@ -1075,21 +1176,25 @@ export function LiveCockpit(props: LiveCockpitProps) {
               </div>
               <div className="pc-desk-status-line">
                 <span>外接引擎</span>
-                <b>{aiStateText}{engine.value?.active_sessionid != null ? ` · 会话 ${engine.value.active_sessionid}` : ""}</b>
+                <b className={engine.error ? "is-error" : engine.value?.speaking ? "is-live" : "is-muted"}>
+                  {aiStateText}{engine.value?.active_sessionid != null ? ` · 会话 ${engine.value.active_sessionid}` : ""}
+                </b>
               </div>
               <div className="pc-desk-status-line">
                 <span>舞台 / 控制台</span>
-                <b>{monitor.loading ? "读取中…" : monitor.error ? "状态不可用" : `${monitor.value?.stage_clients ?? "—"} / ${monitor.value?.console_clients ?? "—"}`}</b>
+                <b className={monitor.error ? "is-error" : monitor.value ? "is-ready" : ""}>
+                  {monitor.loading ? "读取中…" : monitor.error ? "状态不可用" : `${monitor.value?.stage_clients ?? "—"} / ${monitor.value?.console_clients ?? "—"}`}
+                </b>
               </div>
             </div>
-            <div className="pc-desk-monitor">
+            <div className={`pc-desk-monitor${latestAlert?.level === "critical" ? " is-critical" : latestAlert?.level === "warning" ? " is-warning" : ""}`} role="status">
               <b>最新告警</b>
               {monitor.loading
                 ? <p>监控状态读取中…</p>
                 : monitor.error
                   ? <p>{monitor.error}</p>
-                  : monitor.value?.alerts[0]
-                    ? <p>{monitor.value.alerts[0].message}</p>
+                  : latestAlert
+                    ? <p>{latestAlert.message}</p>
                     : <p>当前没有监控告警</p>}
             </div>
           </section>

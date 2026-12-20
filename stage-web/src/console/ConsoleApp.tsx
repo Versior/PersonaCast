@@ -141,7 +141,7 @@ export function ConsoleApp() {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [working, setWorking] = useState(false);
   const [previewVisible, setPreviewVisible] = useState(true);
-  const [stageLayout, setStageLayout] = useState<StageLayout>('landscape');
+  const [stageLayout, setStageLayout] = useState<StageLayout>('portrait');
   const toastTimer = useRef<number | undefined>(undefined);
   const historyRequestRef = useRef(0);
   const monitorMountedRef = useRef(true);
@@ -681,13 +681,6 @@ export function ConsoleApp() {
         {actionError && <div className="pc-error pc-action-error" role="alert"><span>{actionError}</span>{/(缺少配置|CONFIG_INCOMPLETE)/.test(actionError) && <button type="button" onClick={() => { setActionError(''); openConfigTab('llm'); }}>前往设置</button>}<button type="button" onClick={() => setActionError('')}>关闭</button></div>}
         {section === 'overview' && (
           <div className="pc-desk-main-inner">
-            <nav className="pc-desk-nav" aria-label="控制台导航">
-              {sections.filter(({ id }) => id !== 'overview').map(({ id, label }) => (
-                <button type="button" key={id} onClick={() => setSection(id)}>
-                  {sectionIcons[id]} {label}
-                </button>
-              ))}
-            </nav>
             <div className="pc-desk-content-inner">
               <LiveCockpit
                 products={products}
