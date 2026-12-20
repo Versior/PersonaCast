@@ -289,6 +289,20 @@ export function ConsoleApp() {
   const compatible = health?.contract_version.split('.')[0] === String(CONTRACT_MAJOR);
   const llmReadiness = health ? health.llm_configured ? '就绪' : '未配置' : healthError ? '不可用' : '检测中';
   const ttsReadiness = health ? health.tts_connected ? '就绪' : '未连接' : healthError ? '不可用' : '检测中';
+  const connectionTone =
+    status === 'open' ? 'is-ready' : status === 'connecting' ? 'is-pending' : 'is-error';
+  const connectionLabel =
+    status === 'open' ? '本地服务已连接' : status === 'connecting' ? '本地服务连接中' : '本地服务未连接';
+  const llmTone = healthError
+    ? 'is-error'
+    : health
+      ? health.llm_configured ? 'is-ready' : 'is-warning'
+      : 'is-pending';
+  const ttsTone = healthError
+    ? 'is-error'
+    : health
+      ? health.tts_connected ? 'is-ready' : 'is-warning'
+      : 'is-pending';
   const statusLabel =
     status === 'open'
       ? health
@@ -623,7 +637,7 @@ export function ConsoleApp() {
     setSection('talents');
   }
 
-  return <div className={`pc-console${section === 'overview' ? ' pc-console-desk' : ''}`}>
+  return <div className="pc-console pc-console-desk">
     <aside className="pc-sidebar">
       <button type="button" className="pc-brand" onClick={() => setSection('overview')} aria-label="PersonaCast 总览"><span className="pc-brand-mark">P</span><span>PersonaCast</span></button>
       <nav aria-label="控制台">
@@ -655,19 +669,52 @@ export function ConsoleApp() {
         {latencyMs !== null && status === 'open' && <small>{latencyMs} ms</small>}
       </div>
     </aside>
-    <main className={section === 'overview' ? "pc-desk-main" : "pc-main"}>
+    <main className={section === 'overview' ? 'pc-main pc-desk-main' : 'pc-main'}>
       <header className="pc-topbar">
         <h1>{sections.find((item) => item.id === section)?.label ?? '总览'}</h1>
+        <div className="pc-topbar-status" role="group" aria-label="服务状态">
+          <span className={`pc-topbar-chip ${connectionTone}`} role="status" title={statusLabel}>
+            <i aria-hidden="true" />
+            {connectionLabel}
+          </span>
+          <span className={`pc-topbar-chip ${llmTone}`}>
+            <i aria-hidden="true" />LLM {llmReadiness}
+          </span>
+          <span className={`pc-topbar-chip ${ttsTone}`}>
+            <i aria-hidden="true" />TTS {ttsReadiness}
+          </span>
+          {status === 'open' && latencyMs !== null && (
+            <span className="pc-topbar-chip pc-topbar-latency">时延 {latencyMs} ms</span>
+          )}
+        </div>
         <div className="pc-session-controls">
           <div className="pc-mode-segmented" role="group" aria-label="直播模式">
-            {MODES.map((mode) => <button type="button" className={snapshot?.mode === mode ? 'is-active' : ''} aria-pressed={snapshot?.mode === mode} aria-busy={working} disabled={!snapshot || status !== 'open' || working} key={mode} onClick={() => void updateMode(mode)}>{modeNames[mode]}</button>)}
+            {MODES.map((mode) => (
+              <button
+                type="button"
+                className={snapshot?.mode === mode ? 'is-active' : ''}
+                aria-pressed={snapshot?.mode === mode}
+                aria-busy={working}
+                disabled={!snapshot || status !== 'open' || working}
+                key={mode}
+                onClick={() => {
+                  if (active && !window.confirm(`确认切换为${modeNames[mode]}？`)) return;
+                  void updateMode(mode);
+                }}
+              >
+                {modeNames[mode]}
+              </button>
+            ))}
           </div>
           <button
             className={active ? 'pc-stop' : 'pc-go-live'}
             type="button"
             aria-busy={working}
             disabled={working || (!active && (!compatible || status !== 'open'))}
-            onClick={() => void toggleSession()}
+            onClick={() => {
+              if (active && !window.confirm('确认结束直播？')) return;
+              void toggleSession();
+            }}
           >
             <span aria-hidden="true" />{active ? '结束直播' : '开始直播'}
           </button>
@@ -709,18 +756,9 @@ export function ConsoleApp() {
                 voiceMicMode={voiceMicMode}
                 mode={currentMode}
                 connected={status === 'open'}
-                compatible={compatible}
-                working={working}
-                latencyMs={latencyMs}
-                elapsedSeconds={elapsedSeconds}
-                llmReadiness={llmReadiness}
                 ttsReadiness={ttsReadiness}
-                llmReady={health ? health.llm_configured : null}
                 ttsReady={health ? health.tts_connected : null}
                 healthError={healthError}
-                onModeChange={updateMode}
-                onToggleSession={toggleSession}
-                onEmergencyInterrupt={emergencyInterrupt}
                 onHistoryRefresh={() => void refreshHistory(snapshot?.mode)}
                 onHistoryClear={() => void clearHistory()}
                 onChatTextChange={setChatText}
@@ -742,7 +780,6 @@ export function ConsoleApp() {
                 onOpenStage={openStage}
                 onNavigate={setSection}
                 onProductSelected={handleProductSelected}
-                statusLabel={statusLabel}
                 sessionActive={active}
               />
               <details className="pc-desk-advanced">

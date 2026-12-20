@@ -61,22 +61,12 @@ export interface LiveCockpitProps {
     section: "avatar" | "products" | "talents" | "danmaku" | "operator" | "review" | "config",
   ) => void;
   onProductSelected: (data: ProductSelectData) => void;
-  statusLabel: string;
   sessionActive: boolean;
   mode: Mode;
   connected: boolean;
-  compatible: boolean;
-  working: boolean;
-  latencyMs: number | null;
-  elapsedSeconds: number;
-  llmReadiness: string;
   ttsReadiness: string;
-  llmReady: boolean | null;
   ttsReady: boolean | null;
   healthError: string;
-  onModeChange: (mode: Mode) => Promise<void> | void;
-  onToggleSession: () => Promise<void> | void;
-  onEmergencyInterrupt: () => Promise<void> | void;
   onHistoryRefresh: () => void;
   onHistoryClear: () => void;
   onChatTextChange: (value: string) => void;
@@ -197,22 +187,6 @@ const speakerNames: Record<SubtitleDelta["speaker"], string> = {
   operator: "人工接管",
   user: "观众",
 };
-const modeList: Mode[] = ["ECOMMERCE", "GAMING", "STORY", "VOICE_CHAT"];
-const cockpitNavigation = [
-  ["avatar", "形象"],
-  ["products", "商品"],
-  ["talents", "才艺"],
-  ["danmaku", "弹幕"],
-  ["operator", "场控"],
-  ["review", "复盘"],
-  ["config", "设置"],
-] as const;
-
-function elapsed(seconds: number) {
-  return [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60]
-    .map((n) => String(n).padStart(2, "0"))
-    .join(":");
-}
 function price(value: number) {
   return `¥${value.toFixed(2)}`;
 }
@@ -267,22 +241,12 @@ export function LiveCockpit(props: LiveCockpitProps) {
     onOpenStage,
     onNavigate,
     onProductSelected,
-    statusLabel,
     sessionActive,
     mode,
     connected,
-    compatible,
-    working,
-    latencyMs,
-    elapsedSeconds,
-    llmReadiness,
     ttsReadiness,
-    llmReady,
     ttsReady,
     healthError,
-    onModeChange,
-    onToggleSession,
-    onEmergencyInterrupt,
     onHistoryRefresh,
     onHistoryClear,
     onChatTextChange,
@@ -613,107 +577,6 @@ export function LiveCockpit(props: LiveCockpitProps) {
 
   return (
     <div className="pc-desk nd-desk">
-      <header className="pc-desk-topbar">
-        <div className="pc-desk-brand">
-          <span className="pc-desk-brand-mark" aria-hidden="true">P</span>
-          <b>PersonaCast</b>
-          <strong>现场导播</strong>
-          <span className={`pc-desk-pill ${sessionActive ? "is-live" : ""}`} role="status">
-            <i aria-hidden="true" />
-            {sessionActive ? "会话运行中" : "未开会话"}
-          </span>
-        </div>
-        <nav className="pc-desk-nav" aria-label="控制台工作区">
-          {cockpitNavigation.map(([section, label]) => (
-            <button
-              key={section}
-              type="button"
-              onClick={() => onNavigate(section)}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
-        <div className="pc-desk-health">
-          <span
-            className={connected ? "is-ready" : "is-error"}
-            title={statusLabel}
-            role="status"
-          >
-            <i aria-hidden="true" />
-            {connected ? "本地服务已连接" : "本地服务未连接"}
-          </span>
-          <span
-            className={
-              llmReady === false || !!healthError
-                ? "is-error"
-                : llmReady === true && !healthError
-                  ? "is-ready"
-                  : ""
-            }
-          >
-            LLM {llmReadiness}
-          </span>
-          <span
-            className={
-              ttsReady === false || !!healthError
-                ? "is-error"
-                : ttsReady === true && !healthError
-                  ? "is-ready"
-                  : ""
-            }
-          >
-            TTS {ttsReadiness}
-          </span>
-          <span>{latencyMs == null ? "—" : `${latencyMs} ms`}</span>
-          <b
-            className={sessionActive ? "is-live" : ""}
-            role="timer"
-            aria-label={
-              sessionActive ? `会话时长 ${elapsed(elapsedSeconds)}` : "当前没有活动会话"
-            }
-          >
-            {sessionActive ? elapsed(elapsedSeconds) : "--:--:--"}
-          </b>
-        </div>
-        <div className="pc-desk-controls">
-          <div className="pc-desk-modes">
-            {modeList.map((item) => (
-              <button
-                key={item}
-                type="button"
-                aria-pressed={mode === item}
-                disabled={!connected || working}
-                onClick={() => {
-                  if (sessionActive && !window.confirm(`确认切换为${modeNames[item]}？`)) return;
-                  void onModeChange(item);
-                }}
-              >
-                {modeNames[item]}
-              </button>
-            ))}
-          </div>
-          <button
-            className={sessionActive ? "is-danger" : "is-primary"}
-            disabled={working || (!sessionActive && (!compatible || !connected))}
-            onClick={() => {
-              if (sessionActive && !window.confirm("确认结束直播？")) return;
-              void onToggleSession();
-            }}
-          >
-            {sessionActive ? "结束直播" : "开始直播"}
-          </button>
-          <button
-            className="is-danger"
-            disabled={!sessionActive || working}
-            title={sessionActive ? "立即打断当前播报" : "会话开始后可使用急停打断"}
-            onClick={() => void onEmergencyInterrupt()}
-          >
-            急停打断 <kbd>⌘⇧X</kbd>
-          </button>
-        </div>
-      </header>
-
       <div className="pc-desk-grid nd-main-grid">
         <section className="pc-desk-panel pc-desk-stage nd-stage-hero" aria-label="舞台预览与控制">
           <div className="pc-desk-heading">
