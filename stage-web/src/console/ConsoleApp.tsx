@@ -679,168 +679,144 @@ export function ConsoleApp() {
         {health && !compatible && <p className="pc-error" role="alert">服务协议 {health.contract_version} 与本控制台不兼容，开播已停用。</p>}
         {healthError && <p className="pc-error" role="alert">健康检查失败 · {healthError} <button type="button" onClick={() => void refreshHealth()}>重新检查</button></p>}
         {actionError && <div className="pc-error pc-action-error" role="alert"><span>{actionError}</span>{/(缺少配置|CONFIG_INCOMPLETE)/.test(actionError) && <button type="button" onClick={() => { setActionError(''); openConfigTab('llm'); }}>前往设置</button>}<button type="button" onClick={() => setActionError('')}>关闭</button></div>}
-        {section === 'overview' && <div className="pc-desk-main-inner"><div className="pc-desk-content-inner">          <LiveCockpit
-            products={products}
-            activeProductId={activeProductId}
-            currentSlotIndex={currentSlotIndex}
-            events={events}
-            subtitle={subtitle}
-            avatar={snapshot?.avatar ?? null}
-            stageClip={stageClip}
-            hardware={hardware}
-            hardwareLoading={hardwareLoading}
-            hardwareError={hardwareError ?? ""}
-            hardwareTelemetry={hardwareTelemetry}
-            stories={stories}
-            mode={currentMode}
-            connected={status === 'open'}
-            compatible={compatible}
-            working={working}
-            latencyMs={latencyMs}
-            elapsedSeconds={elapsedSeconds}
-            llmReadiness={llmReadiness}
-            ttsReadiness={ttsReadiness}
-            llmReady={health ? health.llm_configured : null}
-            ttsReady={health ? health.tts_connected : null}
-            healthError={healthError}
-            onModeChange={updateMode}
-            onToggleSession={toggleSession}
-            onEmergencyInterrupt={emergencyInterrupt}
-            previewIframeRef={previewIframeRef}
-            previewSrc={stablePreviewUrl}
-            stageLayout={stageLayout}
-            previewMuted={previewMuted}
-            previewVisible={previewVisible}
-            onStageLayoutChange={setStageLayout}
-            onPreviewMutedChange={setPreviewMuted}
-            onPreviewVisibleChange={setPreviewVisible}
-            onCopyStage={() => copyStage()}
-            onOpenStage={openStage}
-            onNavigate={setSection}
-            onProductSelected={handleProductSelected}
-            statusLabel={statusLabel}
-            sessionActive={active}
-          /><details className="pc-desk-advanced"><summary>高级设置 / 开播准备</summary><div className="pc-desk-advanced-body"><nav className="pc-desk-nav" aria-label="控制台导航">{sections.filter(({ id }) => id !== 'overview').map(({ id, label }) => <button type="button" key={id} onClick={() => setSection(id)}>{sectionIcons[id]} {label}</button>)}</nav><div className="pc-section-stack">
-          <section className="pc-readiness-bar" aria-label="开播准备与延迟遥测">
-            <div className="pc-readiness-status">
-              <span className="pc-muted">API 就绪</span>
-              <span className={`pc-ready-badge ${health?.llm_configured ? 'is-ready' : ''}`}><i />LLM {llmReadiness}</span>
-              <span className={`pc-ready-badge ${health?.tts_connected ? 'is-ready' : ''}`}><i />TTS {ttsReadiness}</span>
-            </div>
-            <ol className="pc-readiness-steps" aria-label="开播就绪进度条">
-              <li className={health?.llm_configured ? 'is-ready' : undefined}>
-                {health?.llm_configured ? <span className="pc-readiness-step">✓</span> : <button type="button" className="pc-readiness-step" onClick={() => openConfigTab('llm')}>1</button>}
-                <span><strong>大模型 API</strong><small>{health?.llm_configured ? '已连接' : '去设置'}</small></span>
-              </li>
-              <li className={health?.tts_connected ? 'is-ready' : undefined}>
-                {health?.tts_connected ? <span className="pc-readiness-step">✓</span> : <button type="button" className="pc-readiness-step" onClick={() => openConfigTab('tts')}>2</button>}
-                <span><strong>火山语音 TTS</strong><small>{health?.tts_connected ? '已连接' : '去设置'}</small></span>
-              </li>
-              <li>
-                <button type="button" className="pc-readiness-step" onClick={() => setSection('avatar')}>3</button>
-                <span><strong>选择形象开播</strong><small>{snapshot ? avatarDisplayName(snapshot.avatar) : '等待形象'}</small></span>
-              </li>
-            </ol>
-            <div className="pc-readiness-metrics">
-              <div><span>LLM TTFT</span><strong>{audit?.metrics.last_llm_ttft_ms === null || audit?.metrics.last_llm_ttft_ms === undefined ? '—' : `${audit.metrics.last_llm_ttft_ms} ms`}</strong></div>
-              <div><span>TTS TTFB</span><strong>{audit?.metrics.last_tts_ttfb_ms === null || audit?.metrics.last_tts_ttfb_ms === undefined ? '—' : `${audit.metrics.last_tts_ttfb_ms} ms`}</strong></div>
-              <div><span>老粉记忆</span><strong>{audit?.metrics.viewer_count ?? '—'}</strong></div>
-            </div>
-            <div className="pc-readiness-actions">
-              {window.personacast?.openStageWindow && <button type="button" onClick={() => void openDesktopStage()}>弹出桌面舞台窗口</button>}
-            </div>
-            <details className="pc-audit-drawer">
-              <summary><span>近期合规过滤命中 · {audit?.total_records ?? 0}</span><span>{audit ? audit.enabled ? '已启用' : '已关闭' : auditError ? '读取失败' : '读取中'}</span></summary>
-              {auditError && <p className="pc-error" role="alert">{auditError}</p>}
-              {audit && audit.records.length === 0 && <p className="pc-muted">当前没有合规过滤记录。</p>}
-              {audit && audit.records.length > 0 && <div className="pc-audit-list">
-                {audit.records.map((record, index) => <article key={`${record.ts_ms}-${index}`}>
-                  <time dateTime={new Date(record.ts_ms).toISOString()}>{new Date(record.ts_ms).toLocaleString()}</time>
-                  <p><span>原文</span>{record.original_masked}</p>
-                  <p><span>替换</span>{record.replaced}</p>
-                  <small>命中 {record.matched_count} 处</small>
-                </article>)}
-              </div>}
-            </details>
-          </section>
-          <BroadcastLauncher
-            active={active}
-            compatible={compatible}
-            connected={status === 'open'}
-            stageLayout={stageLayout}
-            onStageLayoutChange={setStageLayout}
-            onPrepared={refreshHealth}
-            onOpenConfig={openConfigTab}
-            onOpenDanmaku={() => setSection('danmaku')}
-            onOpenStageWindow={(layout) => openDesktopStage(layout)}
-            onCopyUrl={copyDirectUrl}
-          />
-
-          <details className="pc-panel pc-advanced-drawer pc-chat-workbench">
-            <summary className="pc-heading">
-              <h2>实时对话与多轮记忆工作台</h2>
-              <span className="pc-chat-mode">{modeNames[currentMode]}</span>
-              <span className="pc-chat-memory">已记住 {Math.floor((history?.messages.length ?? 0) / 2)} / {history?.max_turns ?? 0} 轮</span>
-            </summary>
-            <div className="pc-advanced-content">
-              <div className="pc-chat-history-actions">
-                <button type="button" aria-busy={historyBusy} disabled={status !== 'open' || historyBusy} onClick={() => void refreshHistory(snapshot?.mode)}>{historyBusy ? '读取中…' : '刷新'}</button>
-                <button type="button" aria-busy={historyBusy} disabled={status !== 'open' || historyBusy} onClick={() => void clearHistory()}>清空上下文</button>
-              </div>
-              {historyError && <p className="pc-error" role="alert">{historyError}</p>}
-              <div className="pc-chat-feed" ref={chatFeedRef} aria-label="实时对话记录">
-                {(history?.messages.length ?? 0) === 0 && !(subtitle?.full_text && !subtitle.is_final) && <p className="pc-chat-empty">开播后可直接输入消息，查看数字人的实时回复与多轮记忆。</p>}
-                {history?.messages.map((message, index) => <article className={`pc-chat-message ${message.role === 'user' ? 'is-user' : 'is-assistant'}`} key={`${message.role}-${index}`}>
-                  <span>{message.role === 'user' ? '你' : '数字人'}</span>
-                  <p className="pc-chat-bubble">{message.content}</p>
-                </article>)}
-                {subtitle?.full_text && !subtitle.is_final && <article className="pc-chat-message is-assistant is-streaming">
-                  <span>数字人 <i aria-hidden="true" />正在播报…</span>
-                  <p className="pc-chat-bubble">{subtitle.full_text}</p>
-                </article>}
-              </div>
-              <form className="pc-chat-composer" onSubmit={(event) => void submitChat(event)}>
-                <input value={chatText} onChange={(event) => setChatText(event.target.value)} disabled={!active || chatBusy} placeholder="开播后直接和数字人聊天、测试多轮记忆或商品问答…" aria-label="发送给数字人的消息" />
-                <label className="pc-chat-interrupt"><input type="checkbox" checked={chatInterrupt} onChange={(event) => setChatInterrupt(event.target.checked)} />打断当前播报</label>
-                <button
-                  type="button"
-                  className={`pc-voice-mic-btn${voiceMicActive ? ' is-recording' : ''}`}
-                  aria-pressed={voiceMicActive}
-                  aria-busy={voiceMicBusy}
-                  title={!active
-                    ? '请先点击右上角「开始直播」'
-                    : status !== 'open'
-                      ? '等待本地服务连接'
-                      : voiceMicActive
-                        ? '点击结束语音对聊'
-                        : currentMode === 'VOICE_CHAT'
-                          ? '开启语音连麦（直接与数字人对话）'
-                          : '开启语音对聊（将通过麦克风接管与数字人互动）'}
-                  disabled={voiceMicBusy || (!voiceMicActive && (!active || status !== 'open'))}
-                  onClick={() => {
-                    if (voiceMicActive) void stopVoiceMic(true, true);
-                    else void startVoiceMic();
-                  }}
-                >
-                  {voiceMicActive ? '停止语音' : '语音对聊'}
-                  {voiceMicActive && <span className="pc-mini-vu" aria-label={`麦克风电平 ${Math.round(voiceMicLevel * 100)}%`}>
-                    {[0.55, 0.8, 1, 0.7].map((factor, index) => <i
-                      key={index}
-                      style={{ height: `${Math.max(3, Math.min(14, voiceMicLevel * factor * 28))}px` }}
-                    />)}
-                  </span>}
+        {section === 'overview' && (
+          <div className="pc-desk-main-inner">
+            <nav className="pc-desk-nav" aria-label="控制台导航">
+              {sections.filter(({ id }) => id !== 'overview').map(({ id, label }) => (
+                <button type="button" key={id} onClick={() => setSection(id)}>
+                  {sectionIcons[id]} {label}
                 </button>
-                <button className="pc-primary" type="submit" aria-busy={chatBusy} title={active ? '向数字人发送测试对话' : '请先点击右上角「开始直播」'} disabled={!active || chatBusy || !chatText.trim()}>{chatBusy ? '发送中…' : '发送对话'}</button>
-              </form>
-              {voiceMicActive && <p className="pc-voice-hint" role="status">
-                {voiceMicMode === 'operator_mic'
-                  ? `当前为「${modeNames[currentMode]}」模式，正在通过麦克风接管语音互动；切换「语音连麦」模式可免接管直接对聊。`
-                  : '语音连麦收音中…'}
-              </p>}
-              {chatError && <p className="pc-error" role="alert">{chatError}</p>}
+              ))}
+            </nav>
+            <div className="pc-desk-content-inner">
+              <LiveCockpit
+                products={products}
+                activeProductId={activeProductId}
+                currentSlotIndex={currentSlotIndex}
+                events={events}
+                subtitle={subtitle}
+                avatar={snapshot?.avatar ?? null}
+                stageClip={stageClip}
+                hardware={hardware}
+                hardwareLoading={hardwareLoading}
+                hardwareError={hardwareError ?? ""}
+                hardwareTelemetry={hardwareTelemetry}
+                stories={stories}
+                history={history}
+                historyBusy={historyBusy}
+                historyError={historyError}
+                chatText={chatText}
+                chatInterrupt={chatInterrupt}
+                chatBusy={chatBusy}
+                chatError={chatError}
+                chatFeedRef={chatFeedRef}
+                voiceMicActive={voiceMicActive}
+                voiceMicBusy={voiceMicBusy}
+                voiceMicLevel={voiceMicLevel}
+                voiceMicMode={voiceMicMode}
+                mode={currentMode}
+                connected={status === 'open'}
+                compatible={compatible}
+                working={working}
+                latencyMs={latencyMs}
+                elapsedSeconds={elapsedSeconds}
+                llmReadiness={llmReadiness}
+                ttsReadiness={ttsReadiness}
+                llmReady={health ? health.llm_configured : null}
+                ttsReady={health ? health.tts_connected : null}
+                healthError={healthError}
+                onModeChange={updateMode}
+                onToggleSession={toggleSession}
+                onEmergencyInterrupt={emergencyInterrupt}
+                onHistoryRefresh={() => void refreshHistory(snapshot?.mode)}
+                onHistoryClear={() => void clearHistory()}
+                onChatTextChange={setChatText}
+                onChatInterruptChange={setChatInterrupt}
+                onChatSubmit={(event) => void submitChat(event)}
+                onVoiceMicToggle={() => {
+                  if (voiceMicActive) void stopVoiceMic(true, true);
+                  else void startVoiceMic();
+                }}
+                previewIframeRef={previewIframeRef}
+                previewSrc={stablePreviewUrl}
+                stageLayout={stageLayout}
+                previewMuted={previewMuted}
+                previewVisible={previewVisible}
+                onStageLayoutChange={setStageLayout}
+                onPreviewMutedChange={setPreviewMuted}
+                onPreviewVisibleChange={setPreviewVisible}
+                onCopyStage={() => copyStage()}
+                onOpenStage={openStage}
+                onNavigate={setSection}
+                onProductSelected={handleProductSelected}
+                statusLabel={statusLabel}
+                sessionActive={active}
+              />
+              <details className="pc-desk-advanced">
+                <summary>高级设置 / 开播准备</summary>
+                <div className="pc-desk-advanced-body">
+                  <div className="pc-section-stack">
+                    <section className="pc-readiness-bar" aria-label="开播准备与延迟遥测">
+                      <div className="pc-readiness-status">
+                        <span className="pc-muted">API 就绪</span>
+                        <span className={`pc-ready-badge ${health?.llm_configured ? 'is-ready' : ''}`}><i />LLM {llmReadiness}</span>
+                        <span className={`pc-ready-badge ${health?.tts_connected ? 'is-ready' : ''}`}><i />TTS {ttsReadiness}</span>
+                      </div>
+                      <ol className="pc-readiness-steps" aria-label="开播就绪进度条">
+                        <li className={health?.llm_configured ? 'is-ready' : undefined}>
+                          {health?.llm_configured ? <span className="pc-readiness-step">✓</span> : <button type="button" className="pc-readiness-step" onClick={() => openConfigTab('llm')}>1</button>}
+                          <span><strong>大模型 API</strong><small>{health?.llm_configured ? '已连接' : '去设置'}</small></span>
+                        </li>
+                        <li className={health?.tts_connected ? 'is-ready' : undefined}>
+                          {health?.tts_connected ? <span className="pc-readiness-step">✓</span> : <button type="button" className="pc-readiness-step" onClick={() => openConfigTab('tts')}>2</button>}
+                          <span><strong>火山语音 TTS</strong><small>{health?.tts_connected ? '已连接' : '去设置'}</small></span>
+                        </li>
+                        <li>
+                          <button type="button" className="pc-readiness-step" onClick={() => setSection('avatar')}>3</button>
+                          <span><strong>选择形象开播</strong><small>{snapshot ? avatarDisplayName(snapshot.avatar) : '等待形象'}</small></span>
+                        </li>
+                      </ol>
+                      <div className="pc-readiness-metrics">
+                        <div><span>LLM TTFT</span><strong>{audit?.metrics.last_llm_ttft_ms === null || audit?.metrics.last_llm_ttft_ms === undefined ? '—' : `${audit.metrics.last_llm_ttft_ms} ms`}</strong></div>
+                        <div><span>TTS TTFB</span><strong>{audit?.metrics.last_tts_ttfb_ms === null || audit?.metrics.last_tts_ttfb_ms === undefined ? '—' : `${audit.metrics.last_tts_ttfb_ms} ms`}</strong></div>
+                        <div><span>老粉记忆</span><strong>{audit?.metrics.viewer_count ?? '—'}</strong></div>
+                      </div>
+                      <div className="pc-readiness-actions">
+                        {window.personacast?.openStageWindow && <button type="button" onClick={() => void openDesktopStage()}>弹出桌面舞台窗口</button>}
+                      </div>
+                      <details className="pc-audit-drawer">
+                        <summary><span>近期合规过滤命中 · {audit?.total_records ?? 0}</span><span>{audit ? audit.enabled ? '已启用' : '已关闭' : auditError ? '读取失败' : '读取中'}</span></summary>
+                        {auditError && <p className="pc-error" role="alert">{auditError}</p>}
+                        {audit && audit.records.length === 0 && <p className="pc-muted">当前没有合规过滤记录。</p>}
+                        {audit && audit.records.length > 0 && <div className="pc-audit-list">
+                          {audit.records.map((record, index) => <article key={`${record.ts_ms}-${index}`}>
+                            <time dateTime={new Date(record.ts_ms).toISOString()}>{new Date(record.ts_ms).toLocaleString()}</time>
+                            <p><span>原文</span>{record.original_masked}</p>
+                            <p><span>替换</span>{record.replaced}</p>
+                            <small>命中 {record.matched_count} 处</small>
+                          </article>)}
+                        </div>}
+                      </details>
+                    </section>
+                    <BroadcastLauncher
+                      active={active}
+                      compatible={compatible}
+                      connected={status === 'open'}
+                      stageLayout={stageLayout}
+                      onStageLayoutChange={setStageLayout}
+                      onPrepared={refreshHealth}
+                      onOpenConfig={openConfigTab}
+                      onOpenDanmaku={() => setSection('danmaku')}
+                      onOpenStageWindow={(layout) => openDesktopStage(layout)}
+                      onCopyUrl={copyDirectUrl}
+                    />
+
+                  </div>
+                </div>
+              </details>
             </div>
-          </details>
-        </div></div></details></div></div>}
+          </div>
+        )}
         {section === 'config' && <ConfigPanel initialTab={configInitialTab} onSaved={() => { void refreshHealth(); postPreviewConfigUpdated(); }} />}
         {section === 'avatar' && (snapshot ? <AvatarPanel avatar={snapshot.avatar} hardware={hardware} sessionActive={active} onSaved={notify} /> : <p className="pc-muted">正在等待形象状态…</p>)}
         {section === 'products' && <ProductPanel products={products} activeProductId={activeProductId} onChanged={() => { void refreshProducts(); notify(); }} />}

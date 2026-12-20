@@ -12,12 +12,14 @@ import type {
   MonitorStatusData,
   Product,
   ProductSelectData,
+  SessionHistoryData,
   StageClipPayload,
   StageClipPreviewRequest,
   StageLayout,
   Story,
   SubtitleDelta,
   TalentClip,
+  VoiceInputPcm,
 } from "@/types/contract";
 
 export interface LiveCockpitProps {
@@ -33,6 +35,18 @@ export interface LiveCockpitProps {
   hardwareError: string;
   hardwareTelemetry: HardwareTelemetry | null;
   stories: Story[];
+  history: SessionHistoryData | null;
+  historyBusy: boolean;
+  historyError: string;
+  chatText: string;
+  chatInterrupt: boolean;
+  chatBusy: boolean;
+  chatError: string;
+  chatFeedRef: React.RefObject<HTMLDivElement>;
+  voiceMicActive: boolean;
+  voiceMicBusy: boolean;
+  voiceMicLevel: number;
+  voiceMicMode: VoiceInputPcm["source"] | null;
   previewIframeRef: React.RefObject<HTMLIFrameElement>;
   previewSrc: string;
   stageLayout: StageLayout;
@@ -61,6 +75,12 @@ export interface LiveCockpitProps {
   onModeChange: (mode: Mode) => Promise<void> | void;
   onToggleSession: () => Promise<void> | void;
   onEmergencyInterrupt: () => Promise<void> | void;
+  onHistoryRefresh: () => void;
+  onHistoryClear: () => void;
+  onChatTextChange: (value: string) => void;
+  onChatInterruptChange: (value: boolean) => void;
+  onChatSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
+  onVoiceMicToggle: () => void;
 }
 
 type MonitorData = Awaited<ReturnType<typeof api.getMonitorStatus>>;
@@ -74,6 +94,8 @@ type SafeConfig = {
   gift_thanks_enabled: boolean;
   danmaku_ai_budget: number;
   compliance_enabled: boolean;
+  live_engine_enabled: boolean;
+  live_engine_push_audio: boolean;
 };
 
 function useFeed<T>(loader: (signal: AbortSignal) => Promise<T>, intervalMs: number) {
@@ -189,6 +211,12 @@ function time(value: number) {
 function state<T>(loading: boolean, error: string, empty: boolean) {
   return loading ? "读取中…" : error ? `读取失败 · ${error}` : empty ? "暂无数据" : "";
 }
+function isVideoSource(url: string) {
+  return /\.(?:mp4|webm|mov)(?:[?#].*)?$/i.test(url);
+}
+function isAvatarPreviewSource(url: string) {
+  return /\.(?:png|jpe?g|webp|mp4|webm|mov)(?:[?#].*)?$/i.test(url);
+}
 
 export function LiveCockpit(props: LiveCockpitProps) {
   const {
@@ -204,6 +232,18 @@ export function LiveCockpit(props: LiveCockpitProps) {
     hardwareError,
     hardwareTelemetry,
     stories,
+    history,
+    historyBusy,
+    historyError,
+    chatText,
+    chatInterrupt,
+    chatBusy,
+    chatError,
+    chatFeedRef,
+    voiceMicActive,
+    voiceMicBusy,
+    voiceMicLevel,
+    voiceMicMode,
     previewIframeRef,
     previewSrc,
     stageLayout,
@@ -232,6 +272,12 @@ export function LiveCockpit(props: LiveCockpitProps) {
     onModeChange,
     onToggleSession,
     onEmergencyInterrupt,
+    onHistoryRefresh,
+    onHistoryClear,
+    onChatTextChange,
+    onChatInterruptChange,
+    onChatSubmit,
+    onVoiceMicToggle,
   } = props;
 
   const monitorLoader = useMemo(
@@ -252,6 +298,8 @@ export function LiveCockpit(props: LiveCockpitProps) {
           gift_thanks_enabled: config.live_moderator.gift_thanks_enabled,
           danmaku_ai_budget: config.danmaku_ai_budget,
           compliance_enabled: config.compliance_filter_enabled,
+          live_engine_enabled: config.live_engine.enabled,
+          live_engine_push_audio: config.live_engine.push_audio,
         };
       },
     [],
@@ -316,9 +364,18 @@ export function LiveCockpit(props: LiveCockpitProps) {
     ),
   );
   const orderedEvents = [...events].sort((a, b) => b.created_at_ms - a.created_at_ms).slice(0, 12);
+  const recentEvents = events.filter(
+    (event) => tick - event.created_at_ms >= 0 && tick - event.created_at_ms <= 30 * 60 * 1000,
+  );
+  const recentAlerts = (monitor.value?.alerts ?? []).filter(
+    (alert) => tick - alert.ts_ms >= 0 && tick - alert.ts_ms <= 30 * 60 * 1000,
+  );
+  const recentHandoffs = (handoffs.value ?? []).filter(
+    (item) => tick - item.created_at_ms >= 0 && tick - item.created_at_ms <= 30 * 60 * 1000,
+  );
 
   async function select(product: Product) {
-    if (busy || product.id === activeProductId || !product.is_active) return;
+    if (busy || product.id === activeProductId) return;
     if (sessionActive && !window.confirm(`正在直播，切换主讲商品为「${product.name}」？`)) return;
     setBusy(product.id);
     setError("");
@@ -333,7 +390,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
   }
 
   async function perform(talent: TalentClip) {
-    if (!talent.enabled || busy) return;
+    if (busy) return;
     if (sessionActive && !window.confirm(`正在直播，确认登台演播「${talent.name}」？`)) return;
     setBusy(talent.id);
     setError("");
@@ -486,6 +543,11 @@ export function LiveCockpit(props: LiveCockpitProps) {
       ? null
       : Math.max(0, stageClip.duration_sec - Math.floor((tick - clipAnchor) / 1000));
   const configSummary = config.value;
+  const avatarPreviewUrl = avatar
+    ? [avatar.model_url, avatar.video_states.idle, avatar.video_states.talk].find(
+        (url): url is string => !!url && isAvatarPreviewSource(url),
+      ) ?? null
+    : null;
   const visibleHandoffs = (handoffs.value ?? []).filter(
     (item) => !dismissedHandoffIds.includes(item.id),
   );
@@ -499,21 +561,23 @@ export function LiveCockpit(props: LiveCockpitProps) {
     ? `${speakerNames[subtitle.speaker]} · ${subtitle.is_final ? "已定稿" : "播报中"}`
     : "暂无台词";
   const aiStateText = engine.loading
-    ? "AI 读取中…"
+    ? "引擎读取中…"
     : engine.error
-      ? "AI 状态失败"
+      ? "引擎状态失败"
       : engine.value
-        ? engine.value.speaking
-          ? "AI 播报中"
-          : "AI 空闲"
-        : "AI —";
+        ? !engine.value.enabled
+          ? "外接引擎关闭"
+          : engine.value.speaking
+            ? "外接引擎播报中"
+            : "外接引擎空闲"
+        : "外接引擎 —";
 
   return (
     <div className="pc-desk nd-desk">
-      <header className="pc-desk-topbar nd-command-rail">
+      <header className="pc-desk-topbar">
         <div className="pc-desk-brand">
           <b>PersonaCast</b>
-          <strong>直播驾驶舱</strong>
+          <strong>直播工作台</strong>
           <span className={`pc-desk-pill ${sessionActive ? "is-live" : ""}`}>
             {sessionActive ? "直播进行中" : "未开播"}
           </span>
@@ -565,7 +629,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
             ))}
           </div>
           <button
-            className="is-primary"
+            className={sessionActive ? "is-danger" : "is-primary"}
             disabled={working || (!sessionActive && (!compatible || !connected))}
             onClick={() => {
               if (sessionActive && !window.confirm("确认结束直播？")) return;
@@ -585,194 +649,12 @@ export function LiveCockpit(props: LiveCockpitProps) {
       </header>
 
       <div className="pc-desk-grid nd-main-grid">
-        <section className="pc-desk-panel pc-desk-assets nd-asset-rail">
-          <div className="pc-desk-heading">
-            <h2>素材 / 货盘</h2>
-            <small>
-              {tab === "products"
-                ? products.length
-                : tab === "talents"
-                  ? (talents.value?.length ?? "—")
-                  : (knowledge.value?.length ?? "—")}
-            </small>
-          </div>
-          <div className="pc-desk-tabs">
-            {(
-              [
-                ["products", "商品", products.length],
-                ["talents", "才艺", talents.value?.length ?? "—"],
-                ["knowledge", "知识库", knowledge.value?.length ?? "—"],
-              ] as const
-            ).map(([id, label, count]) => (
-              <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>
-                {label}
-                <small>{count}</small>
-              </button>
-            ))}
-          </div>
-          <div className="pc-desk-scroll">
-            {tab === "products" &&
-              (products.length === 0 ? (
-                <p className="pc-desk-state">暂无商品，请前往商品与知识库添加。</p>
-              ) : (
-                products.map((p) => {
-                  const showcaseUrl = p.showcase_video_url?.trim() ?? "";
-                  const usageUrl = p.usage_video_url?.trim() ?? "";
-                  return (
-                    <article className="pc-desk-item" key={p.id}>
-                      <div className="pc-desk-product-img">
-                        {p.image_url ? <img src={mediaUrl(p.image_url)} alt="" /> : "商品"}
-                      </div>
-                      <div className="pc-desk-item-body">
-                        <b title={p.name}>{p.name}</b>
-                        <span>
-                          {price(p.price)} · {p.stock == null ? "库存不限" : `库存 ${p.stock}`}
-                        </span>
-                        <small>
-                          {p.selling_points.length} 个卖点 ·{" "}
-                          {p.selling_points.slice(0, 2).join(" / ") || "暂无卖点"}
-                        </small>
-                        <small>
-                          {!p.is_active ? "已停用" : p.id === activeProductId ? "当前主讲" : "候选"}
-                        </small>
-                        <div className="pc-desk-item-actions">
-                          <button
-                            disabled={p.id === activeProductId || !p.is_active || !!busy}
-                            onClick={() => void select(p)}
-                          >
-                            {p.id === activeProductId
-                              ? "当前主讲"
-                              : busy === p.id
-                                ? "设置中…"
-                                : "设为主讲"}
-                          </button>
-                          {showcaseUrl && (
-                            <button
-                              disabled={!!stageBusy}
-                              onClick={() =>
-                                void previewClip(
-                                  `preview-showcase:${p.id}`,
-                                  `${p.name} · 展示预览`,
-                                  { video_url: showcaseUrl, title: p.name, loop: true },
-                                )
-                              }
-                            >
-                              {stageBusy === `preview-showcase:${p.id}`
-                                ? "预览中…"
-                                : sessionActive
-                                  ? "展示预览 · 需确认"
-                                  : "展示预览"}
-                            </button>
-                          )}
-                          {usageUrl && (
-                            <button
-                              disabled={!!stageBusy}
-                              onClick={() =>
-                                void previewClip(
-                                  `preview-usage:${p.id}`,
-                                  `${p.name} · 实测预览`,
-                                  { video_url: usageUrl, title: p.name, loop: true },
-                                )
-                              }
-                            >
-                              {stageBusy === `preview-usage:${p.id}`
-                                ? "预览中…"
-                                : sessionActive
-                                  ? "实测预览 · 需确认"
-                                  : "实测预览"}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })
-              ))}
-            {tab === "talents" &&
-              statusText(talents, talents.value?.length === 0) && (
-                <p className="pc-desk-state">{statusText(talents, !talents.value?.length)}</p>
-              )}
-            {tab === "talents" &&
-              talents.value?.map((t) => {
-                const canPreview = !!t.video_url.trim();
-                return (
-                  <article className="pc-desk-item" key={t.id}>
-                    <div className="pc-desk-item-body">
-                      <b>{t.name}</b>
-                      <span>
-                        {categoryNames[t.category] ?? t.category} · {t.duration_sec ?? "—"} 秒
-                      </span>
-                      <small>{t.enabled ? "已启用" : "已停用"}</small>
-                      <div className="pc-desk-item-actions">
-                        <button
-                          disabled={!t.enabled || !!busy}
-                          onClick={() => void perform(t)}
-                        >
-                          {busy === t.id
-                            ? "下发中…"
-                            : !t.enabled
-                              ? "已停用"
-                              : sessionActive
-                                ? "登台演播 · 需确认"
-                                : "试播才艺"}
-                        </button>
-                        <button
-                          disabled={!canPreview || !!stageBusy}
-                          title={canPreview ? undefined : "该才艺尚未配置视频"}
-                          onClick={() =>
-                            void previewClip(`preview-talent:${t.id}`, t.name, {
-                              video_url: t.video_url,
-                              bgm_url: t.bgm_url,
-                              title: t.name,
-                              category: t.category,
-                              loop: false,
-                              duration_sec: t.duration_sec,
-                            })
-                          }
-                        >
-                          {stageBusy === `preview-talent:${t.id}`
-                            ? "预览中…"
-                            : sessionActive
-                              ? "预览片段 · 需确认"
-                              : "预览片段"}
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            {tab === "knowledge" &&
-              statusText(knowledge, knowledge.value?.length === 0) && (
-                <p className="pc-desk-state">{statusText(knowledge, !knowledge.value?.length)}</p>
-              )}
-            {tab === "knowledge" &&
-              knowledge.value?.map((k) => (
-                <button
-                  className="pc-desk-knowledge"
-                  key={k.id}
-                  onClick={() => onNavigate("products")}
-                >
-                  <b>{k.title}</b>
-                  <span>
-                    {categoryNames[k.category] ?? k.category} ·{" "}
-                    {k.keywords.join("、") || "无关键词"}
-                  </span>
-                  <small>{k.enabled ? "已启用" : "已停用"}</small>
-                </button>
-              ))}
-          </div>
-          <button
-            className="pc-desk-footer-button"
-            onClick={() => onNavigate(tab === "talents" ? "talents" : "products")}
-          >
-            {tab === "talents" ? "才艺与素材" : tab === "knowledge" ? "商品知识管理" : "商品与知识库"}
-          </button>
-        </section>
-
         <section className="pc-desk-panel pc-desk-stage nd-stage-hero">
           <div className="pc-desk-heading">
-            <h2>节目画面</h2>
-            <span>{modeNames[mode]}</span>
+            <h2>直播预览</h2>
+            <small>
+              {modeNames[mode]} · {sessionActive ? "直播中" : "预览待机"}
+            </small>
           </div>
           <div className={`pc-desk-preview ${stageLayout}`}>
             <iframe
@@ -880,118 +762,481 @@ export function LiveCockpit(props: LiveCockpitProps) {
           </div>
         </section>
 
-        <div className="pc-desk-side nd-inspector">
-          <section className="pc-desk-panel pc-desk-avatar nd-inspector-card">
-            <div className="pc-desk-heading">
-              <h2>当前商品</h2>
-              <button onClick={() => onNavigate("products")}>商品管理</button>
+        <section className="pc-desk-panel pc-desk-assets nd-asset-rail">
+          <div className="pc-desk-heading">
+            <h2>主播形象</h2>
+            <button type="button" onClick={() => onNavigate("avatar")}>形象库</button>
+          </div>
+          <div className="pc-desk-avatar-card">
+            <div className="pc-desk-avatar-thumb">
+              {avatarPreviewUrl && isVideoSource(avatarPreviewUrl) ? (
+                <video src={mediaUrl(avatarPreviewUrl)} muted playsInline preload="metadata" aria-hidden="true" />
+              ) : avatarPreviewUrl ? (
+                <img src={mediaUrl(avatarPreviewUrl)} alt="当前主播形象" />
+              ) : (
+                <span>{avatar ? avatarNames[avatar.avatar_type] : "等待形象"}</span>
+              )}
             </div>
-            {activeProduct ? (
-              <div className="pc-desk-facts">
-                <span>商品</span>
-                <b>{activeProduct.name}</b>
-                <span>价格</span>
-                <b>{price(activeProduct.price)}</b>
-                <span>库存</span>
-                <b>{activeProduct.stock == null ? "库存不限" : activeProduct.stock}</b>
-                <span>讲解进度</span>
-                <b>
-                  卖点 {slot + 1} / {activeProduct.selling_points.length}
-                </b>
-              </div>
-            ) : (
-              <p className="pc-desk-state">尚未指定当前主讲商品</p>
-            )}
-            <hr />
-            <div className="pc-desk-heading">
-              <h2>数字人</h2>
-              <button onClick={() => onNavigate("avatar")}>形象与图层</button>
+            <div className="pc-desk-avatar-copy">
+              <b>{avatar ? avatarNames[avatar.avatar_type] : "尚未收到形象状态"}</b>
+              <span>
+                {avatar
+                  ? driverNames[avatar.real_driver ?? "未配置"] ?? avatar.real_driver ?? "内置渲染"
+                  : "形象状态由舞台同步"}
+              </span>
+              <small>{avatar?.asset_id ? `素材 ${avatar.asset_id}` : "当前演播形象"}</small>
             </div>
-            {avatar ? (
-              <div className="pc-desk-facts">
-                <span>形象类型</span>
-                <b>{avatarNames[avatar.avatar_type]}</b>
-                <span>驱动方式</span>
-                <b>
-                  {driverNames[avatar.real_driver ?? "未配置"] ??
-                    avatar.real_driver ??
-                    "未配置"}
-                </b>
-                <span>素材 ID</span>
-                <b>{avatar.asset_id || "未配置"}</b>
-              </div>
-            ) : (
-              <p className="pc-desk-state">尚未收到形象状态</p>
-            )}
-            <hr />
+          </div>
+
+          <div className="pc-desk-heading pc-desk-library-heading">
+            <h2>素材库</h2>
+            <small>
+              {tab === "products"
+                ? products.length
+                : tab === "talents"
+                  ? (talents.value?.length ?? "—")
+                  : (knowledge.value?.length ?? "—")}
+            </small>
+          </div>
+          <div className="pc-desk-tabs">
+            {(
+              [
+                ["products", "商品", products.length],
+                ["talents", "才艺", talents.value?.length ?? "—"],
+                ["knowledge", "答疑", knowledge.value?.length ?? "—"],
+              ] as const
+            ).map(([id, label, count]) => (
+              <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>
+                {label}
+                <small>{count}</small>
+              </button>
+            ))}
+          </div>
+          <div className="pc-desk-scroll">
+            {tab === "products" &&
+              (products.length === 0 ? (
+                <p className="pc-desk-state">暂无商品，请前往商品与知识库添加。</p>
+              ) : (
+                products.map((p) => {
+                  const showcaseUrl = p.showcase_video_url?.trim() ?? "";
+                  const usageUrl = p.usage_video_url?.trim() ?? "";
+                  const isCurrentProduct = p.id === activeProductId;
+                  return (
+                    <article
+                      className={`pc-desk-item${isCurrentProduct ? " is-selected" : ""}`}
+                      key={p.id}
+                      aria-current={isCurrentProduct ? "true" : undefined}
+                    >
+                      <div className="pc-desk-product-img">
+                        {p.image_url ? <img src={mediaUrl(p.image_url)} alt="" /> : "无图片"}
+                      </div>
+                      <div className="pc-desk-item-body">
+                        <b title={p.name}>{p.name}</b>
+                        <span>
+                          {price(p.price)} · {p.stock == null ? "库存不限" : `库存 ${p.stock}`}
+                        </span>
+                        <small>
+                          {p.selling_points.length} 个卖点 ·{" "}
+                          {p.selling_points.slice(0, 2).join(" / ") || "暂无卖点"}
+                        </small>
+                        <small className="pc-desk-item-status">
+                          {isCurrentProduct
+                            ? "当前主讲"
+                            : p.is_active
+                              ? "自动轮播候选"
+                              : "手动可选 · 自动轮播停用"}
+                        </small>
+                        <div className="pc-desk-item-actions">
+                          <button
+                            aria-pressed={isCurrentProduct}
+                            disabled={isCurrentProduct || !!busy}
+                            onClick={() => void select(p)}
+                          >
+                            {isCurrentProduct
+                              ? "主讲中"
+                              : busy === p.id
+                                ? "设置中…"
+                                : "设为主讲"}
+                          </button>
+                          {showcaseUrl && (
+                            <button
+                              disabled={!!stageBusy}
+                              onClick={() =>
+                                void previewClip(
+                                  `preview-showcase:${p.id}`,
+                                  `${p.name} · 展示预览`,
+                                  { video_url: showcaseUrl, title: p.name, loop: true },
+                                )
+                              }
+                            >
+                              {stageBusy === `preview-showcase:${p.id}`
+                                ? "预览中…"
+                                : sessionActive
+                                  ? "展示预览 · 需确认"
+                                  : "展示预览"}
+                            </button>
+                          )}
+                          {usageUrl && (
+                            <button
+                              disabled={!!stageBusy}
+                              onClick={() =>
+                                void previewClip(
+                                  `preview-usage:${p.id}`,
+                                  `${p.name} · 实测预览`,
+                                  { video_url: usageUrl, title: p.name, loop: true },
+                                )
+                              }
+                            >
+                              {stageBusy === `preview-usage:${p.id}`
+                                ? "预览中…"
+                                : sessionActive
+                                  ? "实测预览 · 需确认"
+                                  : "实测预览"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })
+              ))}
+            {tab === "talents" &&
+              statusText(talents, talents.value?.length === 0) && (
+                <p className="pc-desk-state">{statusText(talents, !talents.value?.length)}</p>
+              )}
+            {tab === "talents" &&
+              talents.value?.map((t) => {
+                const canPreview = !!t.video_url.trim();
+                return (
+                  <article className="pc-desk-item" key={t.id}>
+                    <div className="pc-desk-product-img pc-desk-talent-thumb">
+                      {canPreview ? (
+                        <video src={mediaUrl(t.video_url)} muted playsInline preload="metadata" aria-hidden="true" />
+                      ) : (
+                        <span>{categoryNames[t.category] ?? t.category}</span>
+                      )}
+                    </div>
+                    <div className="pc-desk-item-body">
+                      <b>{t.name}</b>
+                      <span>
+                        {categoryNames[t.category] ?? t.category} · {t.duration_sec ?? "—"} 秒
+                      </span>
+                      <small>{t.enabled ? "可自动触发" : "自动触发停用"}</small>
+                      <div className="pc-desk-item-actions">
+                        <button
+                          disabled={!!busy}
+                          onClick={() => void perform(t)}
+                        >
+                          {busy === t.id
+                            ? "下发中…"
+                            : sessionActive
+                              ? "登台演播 · 需确认"
+                              : "试播才艺"}
+                        </button>
+                        <button
+                          disabled={!canPreview || !!stageBusy}
+                          title={canPreview ? undefined : "该才艺尚未配置视频"}
+                          onClick={() =>
+                            void previewClip(`preview-talent:${t.id}`, t.name, {
+                              video_url: t.video_url,
+                              bgm_url: t.bgm_url,
+                              title: t.name,
+                              category: t.category,
+                              loop: false,
+                              duration_sec: t.duration_sec,
+                            })
+                          }
+                        >
+                          {stageBusy === `preview-talent:${t.id}`
+                            ? "预览中…"
+                            : sessionActive
+                              ? "预览片段 · 需确认"
+                              : "预览片段"}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            {tab === "knowledge" &&
+              statusText(knowledge, knowledge.value?.length === 0) && (
+                <p className="pc-desk-state">{statusText(knowledge, !knowledge.value?.length)}</p>
+              )}
+            {tab === "knowledge" &&
+              knowledge.value?.map((k) => (
+                <button
+                  className="pc-desk-knowledge"
+                  key={k.id}
+                  onClick={() => onNavigate("products")}
+                >
+                  <b>{k.title}</b>
+                  <span>
+                    {categoryNames[k.category] ?? k.category} ·{" "}
+                    {k.keywords.join("、") || "无关键词"}
+                  </span>
+                  <small>{k.enabled ? "已启用" : "已停用"}</small>
+                </button>
+              ))}
+          </div>
+          <button
+            className="pc-desk-footer-button"
+            onClick={() => onNavigate(tab === "talents" ? "talents" : "products")}
+          >
+            {tab === "talents" ? "才艺与素材" : tab === "knowledge" ? "商品知识管理" : "商品与知识库"}
+          </button>
+        </section>
+
+        <div className="nd-inspector">
+          <section className="pc-desk-panel pc-desk-output nd-inspector-card">
             <div className="pc-desk-heading">
-              <h3>硬件与遥测</h3>
+              <h2>设备与输出</h2>
+              <span>{hardwareTelemetry ? "已有遥测数据" : "等待遥测"}</span>
             </div>
             {hardwareLoading ? (
-              <p>硬件读取中…</p>
+              <p className="pc-desk-state">硬件读取中…</p>
             ) : hardwareError ? (
-              <p className="is-error">{hardwareError}</p>
+              <p className="pc-desk-state is-error">{hardwareError}</p>
             ) : hardware ? (
               <div className="pc-desk-facts">
                 <span>设备</span>
-                <b>
-                  {hardware.gpu_name || hardware.platform} · {hardware.arch}
-                </b>
-                <span>内存</span>
-                <b>{hardware.ram_gb} GB</b>
-                <span>加速器</span>
+                <b title={hardware.gpu_name}>{hardware.gpu_name || hardware.platform}</b>
+                <span>架构 / 内存</span>
+                <b>{hardware.arch} · {hardware.ram_gb} GB</b>
+                <span>图形加速</span>
                 <b>{hardware.accelerators.join(", ") || "—"}</b>
-                <span>推荐驱动</span>
-                <b>{driverNames[hardware.recommended_driver] ?? hardware.recommended_driver}</b>
               </div>
             ) : (
-              <p>硬件资料不可用</p>
+              <p className="pc-desk-state">硬件资料不可用</p>
             )}
             <div className="pc-desk-telemetry">
               {hardwareTelemetry
-                ? `CPU ${hardwareTelemetry.cpu_percent}% · RAM ${hardwareTelemetry.ram_percent}% · GPU ${hardwareTelemetry.gpu_util_percent ?? "—"}% · 舞台 ${hardwareTelemetry.stage_fps ?? "—"} FPS · LLM ${hardwareTelemetry.llm_ttft_ms ?? "—"} ms · TTS ${hardwareTelemetry.tts_latency_ms ?? "—"} ms`
-                : "暂无遥测"}
+                ? `CPU ${hardwareTelemetry.cpu_percent}% · RAM ${hardwareTelemetry.ram_percent}% · GPU ${hardwareTelemetry.gpu_util_percent ?? "—"}% · 舞台 ${hardwareTelemetry.stage_fps ?? "—"} FPS`
+                : "暂无硬件遥测"}
+            </div>
+            <div className="pc-desk-status-list">
+              <div className="pc-desk-status-line">
+                <span>形象渲染</span>
+                <b>
+                  {avatar
+                    ? `${avatarNames[avatar.avatar_type]} · 舞台 ${monitor.value?.stage_clients ?? "—"} 客户端`
+                    : "等待形象状态"}
+                </b>
+              </div>
+              <div className="pc-desk-status-line">
+                <span>商品图层</span>
+                <b>{activeProduct?.name ?? "未选择主讲商品"}</b>
+              </div>
+              <div className="pc-desk-status-line">
+                <span>TTS 会话</span>
+                <b className={ttsReady === false || !!healthError ? "is-error" : ttsReady ? "is-ready" : ""}>
+                  {ttsReadiness}
+                </b>
+              </div>
+              <div className="pc-desk-status-line">
+                <span>外接音频推送配置</span>
+                <b>
+                  {config.loading
+                    ? "读取中…"
+                    : config.error
+                      ? "状态不可用"
+                      : !configSummary?.live_engine_enabled
+                        ? "未启用"
+                        : configSummary.live_engine_push_audio
+                          ? "推送配置开启"
+                          : "推送配置关闭"}
+                </b>
+              </div>
             </div>
           </section>
 
-          <section className="pc-desk-panel pc-desk-ai nd-inspector-card">
+          <section className="pc-desk-panel pc-desk-runtime nd-inspector-card">
             <div className="pc-desk-heading">
-              <h2>AI 监控</h2>
-              <button onClick={() => onNavigate("operator")}>规则与场控</button>
+              <h2>运行状态</h2>
+              <button type="button" onClick={() => onNavigate("operator")}>规则与场控</button>
             </div>
-            <div className="pc-desk-engine">
-              {engine.loading
-                ? "引擎状态读取中…"
-                : engine.error
-                  ? `引擎状态失败 · ${engine.error}`
-                  : engine.value
-                    ? `引擎 ${engine.value.enabled ? "启用" : "关闭"} · ${engine.value.speaking ? "播报中" : "空闲"} · 会话 ${engine.value.active_sessionid ?? "—"} · 音频类型 ${engine.value.current_audiotype}`
-                    : "暂无引擎状态"}
+            <div className="pc-desk-status-list">
+              <div className="pc-desk-status-line">
+                <span>智能回复</span>
+                <b>{stats.loading ? "读取中…" : stats.error ? "统计不可用" : `${stats.value?.ai_reply_count ?? "—"} 次累计`}</b>
+              </div>
+              <div className="pc-desk-status-line">
+                <span>弹幕接入</span>
+                <b>{monitor.loading ? "读取中…" : monitor.error ? "状态不可用" : monitor.value?.danmaku_connected ? "已连接" : "未连接"}</b>
+              </div>
+              <div className="pc-desk-status-line">
+                <span>合规监控</span>
+                <b>
+                  {configSummary
+                    ? `${configSummary.compliance_enabled ? "过滤开启" : "过滤关闭"} · ${monitor.error ? "状态不可用" : `${monitor.value?.compliance_hits ?? "—"} 次命中`}`
+                    : config.loading
+                      ? "读取中…"
+                      : "状态不可用"}
+                </b>
+              </div>
+              <div className="pc-desk-status-line">
+                <span>外接引擎</span>
+                <b>{aiStateText}{engine.value?.active_sessionid != null ? ` · 会话 ${engine.value.active_sessionid}` : ""}</b>
+              </div>
+              <div className="pc-desk-status-line">
+                <span>舞台 / 控制台</span>
+                <b>{monitor.loading ? "读取中…" : monitor.error ? "状态不可用" : `${monitor.value?.stage_clients ?? "—"} / ${monitor.value?.console_clients ?? "—"}`}</b>
+              </div>
             </div>
             <div className="pc-desk-monitor">
+              <b>最新告警</b>
               {monitor.loading
-                ? "监控状态读取中…"
+                ? <p>监控状态读取中…</p>
                 : monitor.error
-                  ? `监控状态失败 · ${monitor.error}`
-                  : monitor.value
-                    ? `弹幕 ${monitor.value.danmaku_connected ? "已连接" : "未连接"} · 引擎 ${monitor.value.live_engine_enabled ? "启用" : "关闭"}/${monitor.value.live_engine_connected ? "已连接" : "未连接"} · 舞台 ${monitor.value.stage_clients} / 控制台 ${monitor.value.console_clients} · 待接管 ${monitor.value.pending_handoffs} · 合规 ${monitor.value.compliance_hits} · 告警 ${monitor.value.alerts.length}${monitor.value.alerts[0] ? ` · ${monitor.value.alerts[0].message}` : ""}`
-                    : "暂无监控状态"}
+                  ? <p>{monitor.error}</p>
+                  : monitor.value?.alerts[0]
+                    ? <p>{monitor.value.alerts[0].message}</p>
+                    : <p>当前没有监控告警</p>}
             </div>
-            <div className="pc-desk-config">
-              {config.loading
-                ? "规则配置读取中…"
-                : config.error
-                  ? `配置读取失败 · ${config.error}`
-                  : configSummary
-                    ? `规则 ${configSummary.rule_count} / 启用 ${configSummary.enabled_rule_count} · 欢迎 ${configSummary.welcome_enabled ? "开" : "关"} · 答谢 ${configSummary.gift_thanks_enabled ? "开" : "关"} · AI预算 ${configSummary.danmaku_ai_budget} · 合规过滤 ${configSummary.compliance_enabled ? "开" : "关"}`
-                    : "暂无规则配置"}
+          </section>
+
+          <section className="pc-desk-panel pc-desk-recent nd-inspector-card">
+            <div className="pc-desk-heading">
+              <h2>近 30 分钟</h2>
+              <span>当前缓存时间窗</span>
+            </div>
+            <div className="pc-desk-recent-grid">
+              <div>
+                <span>互动事件</span>
+                <b>{recentEvents.length}</b>
+              </div>
+              <div>
+                <span>待接管</span>
+                <b>{handoffs.error ? "—" : recentHandoffs.length}</b>
+              </div>
+              <div>
+                <span>监控告警</span>
+                <b>{monitor.error || !monitor.value ? "—" : recentAlerts.length}</b>
+              </div>
+              <div>
+                <span>最近互动</span>
+                <b>{recentEvents[recentEvents.length - 1] ? time(recentEvents[recentEvents.length - 1].created_at_ms) : "—"}</b>
+              </div>
             </div>
           </section>
         </div>
       </div>
 
       <div className="pc-desk-lower nd-bottom-deck">
-        <section className="pc-desk-panel pc-desk-queue nd-bottom-queue">
+        <section className="pc-desk-panel pc-desk-chat nd-chat-workbench">
+          <div className="pc-desk-heading pc-desk-chat-heading">
+            <div>
+              <h2>AI 对话工作台</h2>
+              <span>{modeNames[mode]}</span>
+            </div>
+            <span>
+              已记忆 {Math.floor((history?.messages.length ?? 0) / 2)} / {history?.max_turns ?? 0} 轮
+            </span>
+          </div>
+          <div className="pc-desk-chat-actions">
+            <button
+              type="button"
+              aria-busy={historyBusy}
+              disabled={!connected || historyBusy}
+              onClick={onHistoryRefresh}
+            >
+              {historyBusy ? "读取中…" : "刷新会话"}
+            </button>
+            <button
+              type="button"
+              aria-busy={historyBusy}
+              disabled={!connected || historyBusy}
+              onClick={onHistoryClear}
+            >
+              清空上下文
+            </button>
+          </div>
+          {historyError && <p className="pc-desk-chat-error" role="alert">{historyError}</p>}
+          <div className="pc-chat-feed pc-desk-chat-feed" ref={chatFeedRef} aria-label="实时对话记录">
+            {(history?.messages.length ?? 0) === 0 && !(subtitle?.full_text && !subtitle.is_final) && (
+              <p className="pc-chat-empty">开播后可直接输入消息，查看数字人的实时回复与多轮记忆。</p>
+            )}
+            {history?.messages.map((message, index) => (
+              <article
+                className={`pc-chat-message ${message.role === "user" ? "is-user" : "is-assistant"}`}
+                key={`${message.role}-${index}`}
+              >
+                <span>{message.role === "user" ? "你" : "数字人"}</span>
+                <p className="pc-chat-bubble">{message.content}</p>
+              </article>
+            ))}
+            {subtitle?.full_text && !subtitle.is_final && (
+              <article className="pc-chat-message is-assistant is-streaming">
+                <span>数字人 <i aria-hidden="true" />正在播报…</span>
+                <p className="pc-chat-bubble">{subtitle.full_text}</p>
+              </article>
+            )}
+          </div>
+          <form className="pc-chat-composer pc-desk-chat-composer" onSubmit={onChatSubmit}>
+            <input
+              value={chatText}
+              onChange={(event) => onChatTextChange(event.target.value)}
+              disabled={!sessionActive || chatBusy}
+              placeholder="开播后与数字人对话、测试商品问答或多轮记忆…"
+              aria-label="发送给数字人的消息"
+            />
+            <label className="pc-chat-interrupt">
+              <input
+                type="checkbox"
+                checked={chatInterrupt}
+                onChange={(event) => onChatInterruptChange(event.target.checked)}
+              />
+              打断当前播报
+            </label>
+            <button
+              type="button"
+              className={`pc-voice-mic-btn${voiceMicActive ? " is-recording" : ""}`}
+              aria-pressed={voiceMicActive}
+              aria-busy={voiceMicBusy}
+              title={!sessionActive
+                ? "请先开始直播"
+                : !connected
+                  ? "等待本地服务连接"
+                  : voiceMicActive
+                    ? "点击结束语音对聊"
+                    : mode === "VOICE_CHAT"
+                      ? "开启语音连麦"
+                      : "开启语音对聊并通过麦克风接管互动"}
+              disabled={voiceMicBusy || (!voiceMicActive && (!sessionActive || !connected))}
+              onClick={onVoiceMicToggle}
+            >
+              {voiceMicActive ? "停止语音" : "语音对聊"}
+              {voiceMicActive && (
+                <span className="pc-mini-vu" aria-label={`麦克风电平 ${Math.round(voiceMicLevel * 100)}%`}>
+                  {[0.55, 0.8, 1, 0.7].map((factor, index) => (
+                    <i
+                      key={index}
+                      style={{ height: `${Math.max(3, Math.min(14, voiceMicLevel * factor * 28))}px` }}
+                    />
+                  ))}
+                </span>
+              )}
+            </button>
+            <button
+              className="is-primary"
+              type="submit"
+              aria-busy={chatBusy}
+              title={sessionActive ? "向数字人发送对话" : "请先开始直播"}
+              disabled={!sessionActive || chatBusy || !chatText.trim()}
+            >
+              {chatBusy ? "发送中…" : "发送对话"}
+            </button>
+          </form>
+          {voiceMicActive && (
+            <p className="pc-desk-voice-hint" role="status">
+              {voiceMicMode === "operator_mic"
+                ? `当前为「${modeNames[mode]}」模式，正在通过麦克风接管语音互动；切换「语音连麦」模式可免接管直接对聊。`
+                : "语音连麦收音中…"}
+            </p>
+          )}
+          {chatError && <p className="pc-desk-chat-error" role="alert">{chatError}</p>}
+        </section>
+
+        <section className="pc-desk-panel pc-desk-queue">
           <div className="pc-desk-heading">
             <h2>SKU 队列</h2>
             <span>
@@ -1046,7 +1291,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
           </div>
         </section>
 
-        <section className="pc-desk-panel pc-desk-danmaku nd-event-flow">
+        <section className="pc-desk-panel pc-desk-danmaku">
           <div className="pc-desk-heading">
             <h2>实时弹幕</h2>
             <span>
@@ -1070,7 +1315,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
           )}
         </section>
 
-        <section className="pc-desk-panel pc-desk-handoff nd-event-flow">
+        <section className="pc-desk-panel pc-desk-handoff">
           <div className="pc-desk-heading">
             <h2>接管队列</h2>
             <span>{handoffs.value ? visibleHandoffs.length : "—"}</span>
@@ -1098,7 +1343,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
           <button onClick={() => onNavigate("operator")}>前往人工接管</button>
         </section>
 
-        <section className="pc-desk-panel pc-desk-metrics nd-bottom-metrics">
+        <section className="pc-desk-panel pc-desk-metrics">
           <div className="pc-desk-heading">
             <h2>监控指标</h2>
             <span>
@@ -1112,20 +1357,21 @@ export function LiveCockpit(props: LiveCockpitProps) {
           <div className="pc-desk-metric-grid">
             {(
               [
-                ["total_danmaku", stats.value?.total_danmaku],
-                ["local_rule_hits", stats.value?.local_rule_hits],
-                ["ai_reply_count", stats.value?.ai_reply_count],
-                ["pending_handoffs", monitor.value?.pending_handoffs],
-                ["compliance_hits", monitor.value?.compliance_hits],
-                ["alerts", monitor.value?.alerts.length],
+                ["进场观众", stats.value?.total_joins],
+                ["累计弹幕", stats.value?.total_danmaku],
+                ["规则命中", stats.value?.local_rule_hits],
+                ["AI 回复", stats.value?.ai_reply_count],
+                ["待人工接管", monitor.value?.pending_handoffs],
+                ["合规命中", monitor.value?.compliance_hits],
+                ["当前告警", monitor.value?.alerts.length],
                 [
-                  "llm_ttft",
+                  "LLM 首字延迟",
                   monitor.value?.llm_ttft_ms == null
                     ? undefined
                     : `${monitor.value.llm_ttft_ms} ms`,
                 ],
                 [
-                  "tts_ttfb",
+                  "TTS 首包延迟",
                   monitor.value?.tts_ttfb_ms == null
                     ? undefined
                     : `${monitor.value.tts_ttfb_ms} ms`,
@@ -1164,7 +1410,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
         </section>
       </div>
 
-      <details className="pc-desk-sim nd-sim-drawer">
+      <details className="pc-desk-sim">
         <summary>
           离线模拟弹幕
           <span>{sessionActive ? "开播中已禁用" : "未开播可用"}</span>
@@ -1206,7 +1452,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
         </div>
       </details>
 
-      <details className="pc-desk-rules nd-drawer-summary">
+      <details className="pc-desk-rules">
         <summary>
           AI 互动中控 · 话术与规则{" "}
           <span>
