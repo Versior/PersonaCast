@@ -119,6 +119,7 @@ jobs:
               [
                   "pip-compile",
                   "--generate-hashes",
+                  "--allow-unsafe",
                   "--output-file",
                   str(lock_output),
                   str(temporary_input),
