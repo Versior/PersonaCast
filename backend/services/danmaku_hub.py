@@ -67,6 +67,10 @@ class _QueueItem:
 class DanmakuHub:
     """Unified multi-platform event hub with priority scheduling."""
 
+    MAX_QUEUE_SIZE = 500
+    MAX_P2_QUEUE_SIZE = 50
+    P2_WINDOW_SEC = 2.0
+
     def __init__(
         self,
         stage_hub: Any | None = None,
@@ -82,8 +86,8 @@ class DanmakuHub:
         self._history: deque[dict[str, Any]] = deque(maxlen=200)
         self._connections: dict[str, dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._dedup: dict[tuple[str, str, str, str], float] = {}
-        self._p2_windows: dict[tuple[str, str], tuple[float, _QueueItem, int]] = {}
+        self._dedup: dict[tuple[str, str, str, str, str], float] = {}
+        self._p2_windows: dict[tuple[str, str, str], tuple[float, _QueueItem]] = {}
         self._stopping = False
 
     @property
@@ -137,6 +141,8 @@ class DanmakuHub:
             raise ValueError("invalid platform")
         if event_type not in EVENT_TYPES:
             raise ValueError("invalid event_type")
+        user = user.strip()
+        text = text.strip()
         if not user or not text:
             raise ValueError("user and text are required")
         priority_name, priority_num = self._priority(event_type, priority)
@@ -168,7 +174,14 @@ class DanmakuHub:
             "created_at_ms": timestamp,
         }
         now = time.monotonic()
-        dedup_key = (platform, room_id or self._connections.get(platform, {}).get("room_id", ""), user, text)
+        room_key = str(room_id or self._connections.get(platform, {}).get("room_id", "")).strip().casefold()
+        dedup_key = (
+            platform,
+            room_key,
+            event_type,
+            event["user"].casefold(),
+            event["text"].casefold(),
+        )
         old = self._dedup.get(dedup_key)
         if old is not None and now - old <= 1.0:
             event["dropped"] = True
@@ -180,54 +193,84 @@ class DanmakuHub:
 
         queued = True
         drop_reason: str | None = None
+        evicted: dict[str, Any] | None = None
         async with self._condition:
-            if priority_name == "P2":
-                window_key = (platform, (text.strip().lower()[:80]))
-                existing = self._p2_windows.get(window_key)
-                if existing and now - existing[0] <= 2.0:
-                    self._p2_windows[window_key] = (existing[0], existing[1], existing[2] + 1)
-                    queued = False
-                    event["dropped"] = True
-                    event["drop_reason"] = "p2_aggregated"
-                    drop_reason = "p2_aggregated"
-                elif sum(1 for item in self._queue if item.priority == 2) >= 50:
-                    queued = False
-                    event["dropped"] = True
-                    event["drop_reason"] = "p2_queue_full"
-                    drop_reason = "p2_queue_full"
-                else:
-                    item = self._enqueue_locked(event, priority_num)
-                    self._p2_windows[window_key] = (now, item, 1)
+            self._prune_p2_windows_locked(now)
+            window_key = (platform, event_type, event["text"][:80].casefold())
+            existing = self._p2_windows.get(window_key) if priority_name == "P2" else None
+            if existing and now - existing[0] <= self.P2_WINDOW_SEC:
+                queued = False
+                drop_reason = "p2_aggregated"
+            elif priority_name == "P2" and sum(
+                item.priority == 2 for item in self._queue
+            ) >= self.MAX_P2_QUEUE_SIZE:
+                queued = False
+                drop_reason = "p2_queue_full"
             else:
-                self._enqueue_locked(event, priority_num)
-            self._condition.notify()
-        await self._broadcast(event)
-        if (
-            priority_name == "P0"
-            and event_type in {"chat", "order", "gift", "superchat"}
-            and queued
-            and (self.stage_hub is not None or self.interrupt_callback is not None)
-        ):
-            try:
-                if self.interrupt_callback is not None:
-                    result = self.interrupt_callback(reason="danmaku_p0")
-                    if asyncio.iscoroutine(result):
-                        await result
+                candidate = None
+                if len(self._queue) >= self.MAX_QUEUE_SIZE:
+                    eligible = [item for item in self._queue if item.priority > priority_num]
+                    if eligible:
+                        candidate = max(eligible, key=lambda item: (item.priority, -item.sequence))
+                    else:
+                        queued = False
+                        drop_reason = "queue_full"
+                if (
+                    queued
+                    and priority_name == "P0"
+                    and event_type in {"chat", "order", "gift", "superchat"}
+                ):
+                    await self._interrupt_p0()
+                if queued:
+                    if candidate is not None:
+                        self._queue.remove(candidate)
+                        heapq.heapify(self._queue)
+                        self._remove_p2_window_locked(candidate)
+                        evicted = dict(candidate.event)
+                        evicted["dropped"] = True
+                        evicted["drop_reason"] = "queue_full"
+                    item = self._enqueue_locked(event, priority_num)
+                    if priority_name == "P2":
+                        self._p2_windows[window_key] = (now, item)
                 else:
-                    clear_queue = getattr(self.stage_hub, "clear_audio_queue", None)
-                    if clear_queue is not None:
-                        cleared = clear_queue()
-                        if asyncio.iscoroutine(cleared):
-                            await cleared
-                    await self.stage_hub.broadcast_interrupt({
-                        "utterance_id": None,
-                        "reason": "danmaku_p0",
-                        "clear_audio_queue": True,
-                        "filler_motion": "listen",
-                    })
-            except Exception:
-                LOGGER.exception("failed to broadcast P0 interrupt")
+                    event["dropped"] = True
+                    event["drop_reason"] = drop_reason
+            self._condition.notify()
+        if evicted is not None:
+            await self._broadcast(evicted)
+        await self._broadcast(event)
         return {"event": event, "queued": queued, "dropped": bool(event["dropped"]), "drop_reason": drop_reason}
+
+    async def _interrupt_p0(self) -> None:
+        if self.interrupt_callback is not None:
+            result = self.interrupt_callback(reason="danmaku_p0")
+            if asyncio.iscoroutine(result):
+                await result
+        elif self.stage_hub is not None:
+            clear_queue = getattr(self.stage_hub, "clear_audio_queue", None)
+            if clear_queue is not None:
+                cleared = clear_queue()
+                if asyncio.iscoroutine(cleared):
+                    await cleared
+            await self.stage_hub.broadcast_interrupt({
+                "utterance_id": None,
+                "reason": "danmaku_p0",
+                "clear_audio_queue": True,
+                "filler_motion": "listen",
+            })
+
+    def _remove_p2_window_locked(self, item: _QueueItem) -> None:
+        for key, value in list(self._p2_windows.items()):
+            if value[1] is item:
+                self._p2_windows.pop(key, None)
+
+    def _prune_p2_windows_locked(self, now: float) -> None:
+        stale = [
+            key for key, value in self._p2_windows.items()
+            if now - value[0] > self.P2_WINDOW_SEC
+        ]
+        for key in stale:
+            self._p2_windows.pop(key, None)
 
     def _enqueue_locked(self, event: dict[str, Any], priority: int) -> _QueueItem:
         self._sequence += 1
@@ -248,17 +291,14 @@ class DanmakuHub:
                 if self._stopping:
                     return None
                 item = heapq.heappop(self._queue)
-            age = time.monotonic() - item.enqueued_at
+                age = time.monotonic() - item.enqueued_at
+                self._remove_p2_window_locked(item)
             if age > 8.0:
                 expired = dict(item.event)
                 expired["dropped"] = True
                 expired["drop_reason"] = "ttl_expired"
                 await self._broadcast(expired)
                 return None
-            if item.event.get("priority") == "P2":
-                for key, value in list(self._p2_windows.items()):
-                    if value[1] is item:
-                        self._p2_windows.pop(key, None)
             if self.event_callback is not None:
                 try:
                     result = self.event_callback(item.event)

@@ -148,12 +148,15 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
   const [reviewAction, setReviewAction] = useState<'generate' | 'export' | 'delete' | null>(null);
   const aliveRef = useRef(false);
   const monitorRequestRef = useRef(false);
+  const monitorRequestIdRef = useRef(0);
+  const monitorMutationRef = useRef(false);
   const hasLoadedMonitorRef = useRef(false);
   const reviewRequestRef = useRef(0);
 
   const refreshMonitor = useCallback(async (manual = true) => {
-    if (monitorRequestRef.current) return;
+    if (monitorRequestRef.current || monitorMutationRef.current) return;
     monitorRequestRef.current = true;
+    const requestId = ++monitorRequestIdRef.current;
     if (manual) setMonitorBusy(true);
     if (!hasLoadedMonitorRef.current) setMonitorLoading(true);
 
@@ -162,7 +165,7 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
       api.getComplianceAudit(),
     ]);
 
-    if (aliveRef.current) {
+    if (aliveRef.current && requestId === monitorRequestIdRef.current) {
       if (statusResult.status === 'fulfilled') {
         hasLoadedMonitorRef.current = true;
         setStatus(statusResult.value);
@@ -184,7 +187,7 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
     }
 
     monitorRequestRef.current = false;
-    if (manual && aliveRef.current) setMonitorBusy(false);
+    if (manual && aliveRef.current && requestId === monitorRequestIdRef.current) setMonitorBusy(false);
   }, [onStatusUpdate]);
 
   const refreshReviews = useCallback(async () => {
@@ -214,6 +217,7 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
     const timer = window.setInterval(() => void refreshMonitor(false), 8000);
     return () => {
       aliveRef.current = false;
+      monitorRequestIdRef.current += 1;
       reviewRequestRef.current += 1;
       window.clearInterval(timer);
     };
@@ -226,7 +230,11 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
   const selected = reports.find((report) => report.id === selectedId) ?? null;
 
   async function clearAlerts() {
-    if (!status || status.alerts.length === 0) return;
+    if (!status || status.alerts.length === 0 || monitorBusy) return;
+    const alertCount = status.alerts.length;
+    if (!window.confirm(`确定清空当前 ${alertCount} 条告警吗？`)) return;
+    monitorMutationRef.current = true;
+    monitorRequestIdRef.current += 1;
     setMonitorBusy(true);
     setMonitorError('');
     setMonitorNotice('');
@@ -234,10 +242,10 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
       const result = await api.clearMonitorAlerts();
       setStatus((current) => current ? { ...current, alerts: [] } : current);
       setMonitorNotice(`已清空 ${result.cleared} 条告警。`);
-      await refreshMonitor(false);
     } catch (cause) {
       setMonitorError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      monitorMutationRef.current = false;
       if (aliveRef.current) setMonitorBusy(false);
     }
   }
@@ -300,14 +308,14 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
     }
   }
 
-  return <section className="pc-review-monitor">
+  return <section className="pc-review-monitor" aria-label="直播监控与场次复盘">
     <div className="pc-subtabs" role="tablist" aria-label="监控与复盘">
       <button type="button" role="tab" aria-selected={tab === 'monitor'} className={`pc-subtab${tab === 'monitor' ? ' is-active' : ''}`} onClick={() => setTab('monitor')}>状态监控与告警</button>
       <button type="button" role="tab" aria-selected={tab === 'reports'} className={`pc-subtab${tab === 'reports' ? ' is-active' : ''}`} onClick={() => setTab('reports')}>场次复盘报告</button>
     </div>
 
-    {tab === 'monitor' && <div className="pc-review-page">
-      <div className="pc-review-toolbar">
+    {tab === 'monitor' && <div className="pc-review-page pc-monitor-page">
+      <header className="pc-review-toolbar">
         <div>
           <h2>直播链路状态</h2>
           <p className="pc-muted">连接、延迟与合规风险的实时观测。</p>
@@ -316,57 +324,62 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
           <button type="button" className="pc-compact" aria-busy={monitorBusy} disabled={monitorBusy} onClick={() => void refreshMonitor()}>{monitorBusy ? '刷新中…' : '刷新监控'}</button>
           <button type="button" className="pc-compact pc-danger" aria-busy={monitorBusy} disabled={monitorBusy || !status || status.alerts.length === 0} onClick={() => void clearAlerts()}>清空告警</button>
         </div>
-      </div>
+      </header>
       {monitorError && <p className="pc-error" role="alert">监控状态读取失败：{monitorError}</p>}
       {monitorNotice && <p className="pc-good" role="status">{monitorNotice}</p>}
       {monitorLoading && !status && <p className="pc-monitor-empty">正在连接实时监控…</p>}
       {status && <>
-        <div className="pc-monitor-kpis">
-          <article className="pc-monitor-kpi pc-monitor-kpi--connection">
-            <div><span>舞台 / 控制台连接</span><span className={`pc-live-badge${status.session_active ? ' is-live' : ''}`}><i />{status.session_active ? '场次进行中' : '待机'}</span></div>
-            <strong className="pc-mono">{status.stage_clients}<small> / </small>{status.console_clients}</strong>
-            <small>舞台 / 控制台 · 运行 {formatDuration(status.uptime_sec)}</small>
-          </article>
-          <article className="pc-monitor-kpi">
-            <div><span>弹幕通道</span><span className={`pc-state-pill${status.danmaku_connected ? ' is-ok' : ' is-muted'}`}>{status.danmaku_connected ? '已连接' : '未连接'}</span></div>
-            <strong>{status.danmaku_connected ? '在线接收' : '等待接入'}</strong>
-            <small>当前模式 · {MODE_NAMES[status.mode]}</small>
-          </article>
-          <article className="pc-monitor-kpi pc-monitor-kpi--gpu">
-            <div><span>GPU 实时引擎</span><span className={`pc-state-pill${status.live_engine_connected ? ' is-gpu' : ' is-muted'}`}>{status.live_engine_connected ? '运行中' : status.live_engine_enabled ? '等待握手' : '未启用'}</span></div>
-            <strong>{status.live_engine_enabled ? status.live_engine_connected ? 'LiveTalking 在线' : '已启用' : '本地形象驱动'}</strong>
-            <small>{status.live_engine_connected ? '外接 GPU 会话已连接' : '直播链路保持可用'}</small>
-          </article>
-          <article className="pc-monitor-kpi">
-            <div><span>LLM / TTS 延迟</span><span className="pc-kpi-unit">首包遥测</span></div>
-            <strong className="pc-mono">{status.llm_ttft_ms ?? '—'}<small> / </small>{status.tts_ttfb_ms ?? '—'}<small> ms</small></strong>
-            <small>LLM TTFT / TTS TTFB</small>
-          </article>
-          <article className={`pc-monitor-kpi${status.pending_handoffs > 0 ? ' is-warn' : ''}`}>
-            <div><span>待人工接管</span><span className={`pc-state-pill${status.pending_handoffs > 0 ? ' is-warning' : ' is-muted'}`}>{status.pending_handoffs > 0 ? '需跟进' : '队列清空'}</span></div>
-            <strong className="pc-mono">{status.pending_handoffs}</strong>
-            <small>等待运营处理</small>
-          </article>
-          <article className={`pc-monitor-kpi${status.compliance_hits > 0 ? ' is-danger' : ''}`}>
-            <div><span>合规拦截次数</span><span className={`pc-state-pill${status.compliance_hits > 0 ? ' is-critical' : ' is-muted'}`}>{status.compliance_hits > 0 ? '已拦截' : '无命中'}</span></div>
-            <strong className="pc-mono">{status.compliance_hits}</strong>
-            <small>当前场次累计</small>
-          </article>
-        </div>
-
-        <section className="pc-monitor-card pc-alert-card" aria-labelledby="pc-alert-title">
-          <div className="pc-heading">
-            <div><h3 id="pc-alert-title">告警时间线</h3><p className="pc-muted">按发生时间倒序排列 · {status.alerts.length} 条</p></div>
-            <span className="pc-alert-total">{status.alerts.length}</span>
+        <section className="pc-monitor-summary" aria-labelledby="pc-monitor-summary-title">
+          <div className="pc-review-section-heading"><h3 id="pc-monitor-summary-title">链路概览</h3><span>{status.alerts.length} 条告警</span></div>
+          <div className="pc-monitor-kpis">
+            <article className="pc-monitor-kpi pc-monitor-kpi--connection">
+              <div><span>舞台 / 控制台连接</span><span className={`pc-live-badge${status.session_active ? ' is-live' : ''}`}><i />{status.session_active ? '场次进行中' : '待机'}</span></div>
+              <strong className="pc-mono">{status.stage_clients}<small> / </small>{status.console_clients}</strong>
+              <small>舞台 / 控制台 · 运行 {formatDuration(status.uptime_sec)}</small>
+            </article>
+            <article className="pc-monitor-kpi">
+              <div><span>弹幕通道</span><span className={`pc-state-pill${status.danmaku_connected ? ' is-ok' : ' is-muted'}`}>{status.danmaku_connected ? '已连接' : '未连接'}</span></div>
+              <strong>{status.danmaku_connected ? '在线接收' : '等待接入'}</strong>
+              <small>当前模式 · {MODE_NAMES[status.mode]}</small>
+            </article>
+            <article className="pc-monitor-kpi pc-monitor-kpi--gpu">
+              <div><span>GPU 实时引擎</span><span className={`pc-state-pill${status.live_engine_connected ? ' is-gpu' : ' is-muted'}`}>{status.live_engine_connected ? '运行中' : status.live_engine_enabled ? '等待握手' : '未启用'}</span></div>
+              <strong>{status.live_engine_enabled ? status.live_engine_connected ? 'LiveTalking 在线' : '已启用' : '本地形象驱动'}</strong>
+              <small>{status.live_engine_connected ? '外接 GPU 会话已连接' : '直播链路保持可用'}</small>
+            </article>
+            <article className="pc-monitor-kpi">
+              <div><span>LLM / TTS 延迟</span><span className="pc-kpi-unit">首包遥测</span></div>
+              <strong className="pc-mono">{status.llm_ttft_ms ?? '—'}<small> / </small>{status.tts_ttfb_ms ?? '—'}<small> ms</small></strong>
+              <small>LLM TTFT / TTS TTFB</small>
+            </article>
+            <article className={`pc-monitor-kpi${status.pending_handoffs > 0 ? ' is-warn' : ''}`}>
+              <div><span>待人工接管</span><span className={`pc-state-pill${status.pending_handoffs > 0 ? ' is-warning' : ' is-muted'}`}>{status.pending_handoffs > 0 ? '需跟进' : '队列清空'}</span></div>
+              <strong className="pc-mono">{status.pending_handoffs}</strong>
+              <small>等待运营处理</small>
+            </article>
+            <article className={`pc-monitor-kpi${status.compliance_hits > 0 ? ' is-danger' : ''}`}>
+              <div><span>合规拦截次数</span><span className={`pc-state-pill${status.compliance_hits > 0 ? ' is-critical' : ' is-muted'}`}>{status.compliance_hits > 0 ? '已拦截' : '无命中'}</span></div>
+              <strong className="pc-mono">{status.compliance_hits}</strong>
+              <small>当前场次累计</small>
+            </article>
           </div>
-          <AlertTimeline alerts={status.alerts} />
         </section>
-        <ComplianceAudit audit={audit} error={auditError} />
+
+        <section className="pc-monitor-details" aria-label="告警与合规明细">
+          <section className="pc-monitor-card pc-alert-card" aria-labelledby="pc-alert-title">
+            <div className="pc-heading">
+              <div><h3 id="pc-alert-title">告警时间线</h3><p className="pc-muted">按发生时间倒序排列 · {status.alerts.length} 条</p></div>
+              <span className="pc-alert-total">{status.alerts.length}</span>
+            </div>
+            <AlertTimeline alerts={status.alerts} />
+          </section>
+          <ComplianceAudit audit={audit} error={auditError} />
+        </section>
       </>}
     </div>}
 
-    {tab === 'reports' && <div className="pc-review-page">
-      <div className="pc-review-toolbar">
+    {tab === 'reports' && <div className="pc-review-page pc-reports-page">
+      <header className="pc-review-toolbar">
         <div>
           <h2>场次复盘报告</h2>
           <p className="pc-muted">把弹幕、自动答疑与运营接管沉淀为下一场的行动依据。</p>
@@ -375,7 +388,7 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
           <button type="button" className="pc-primary pc-compact" aria-busy={reviewAction === 'generate'} disabled={reviewBusy} onClick={() => void generateReport()}>{reviewAction === 'generate' ? '生成中…' : '立即生成当前场次复盘'}</button>
           <button type="button" className="pc-compact" aria-busy={reviewLoading} disabled={reviewLoading} onClick={() => void refreshReviews()}>{reviewLoading ? '刷新中…' : '刷新列表'}</button>
         </div>
-      </div>
+      </header>
       {reviewError && <p className="pc-error" role="alert">{reviewError}</p>}
       <div className="pc-review-layout">
         <aside className="pc-review-master" aria-label="历史复盘报告">
@@ -401,13 +414,15 @@ export function ReviewMonitorPanel({ onStatusUpdate }: ReviewMonitorPanelProps) 
               </div>
               <div className="pc-review-session-id"><span>SESSION ID</span><code>{selected.session_id ?? '—'}</code></div>
             </header>
-            <ReviewMetrics report={selected} />
-            <div className="pc-review-secondary">
-              <span>入场人次 <strong className="pc-mono">{selected.total_joins}</strong></span>
-              <span>已欢迎 <strong className="pc-mono">{selected.welcomed_count}</strong></span>
-              <span>告警数 <strong className="pc-mono">{selected.alerts_summary.length}</strong></span>
-              {selected.top_products.length > 0 && <span className="pc-review-products">热门商品 {selected.top_products.map((product) => <em key={product}>{product}</em>)}</span>}
-            </div>
+            <section className="pc-review-summary" aria-label="场次关键指标">
+              <ReviewMetrics report={selected} />
+              <div className="pc-review-secondary">
+                <span>入场人次 <strong className="pc-mono">{selected.total_joins}</strong></span>
+                <span>已欢迎 <strong className="pc-mono">{selected.welcomed_count}</strong></span>
+                <span>告警数 <strong className="pc-mono">{selected.alerts_summary.length}</strong></span>
+                {selected.top_products.length > 0 && <span className="pc-review-products">热门商品 {selected.top_products.map((product) => <em key={product}>{product}</em>)}</span>}
+              </div>
+            </section>
             <section className="pc-review-section pc-review-actions-list">
               <div className="pc-review-section-heading"><h4>下一场迭代清单</h4><span>{selected.next_actions.length} 项</span></div>
               {selected.next_actions.length === 0

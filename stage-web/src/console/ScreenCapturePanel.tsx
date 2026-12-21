@@ -157,66 +157,59 @@ export function ScreenCapturePanel({ config, connected, send, onChanged }: Scree
   }
 
   const captureStatus = browserStream && connected && enabled && source === 'electron_desktop' ? '共享中' : enabled && (desktop || source === 'backend_mss') ? '已启用' : '未采集';
-  return <section className="pc-panel">
-    <div className="pc-heading"><h2>屏幕采集</h2><span className={`pc-status ${captureStatus !== '未采集' ? 'pc-status-live' : ''}`}>{captureStatus}</span></div>
+  return <section className="pc-panel pc-capture-panel" aria-labelledby="pc-capture-title">
+    <header className="pc-heading pc-capture-heading">
+      <div><h2 id="pc-capture-title">屏幕采集</h2><p className="pc-muted">配置游戏画面分析来源、采样频率与变化阈值。</p></div>
+      <span className={`pc-status ${captureStatus !== '未采集' ? 'pc-status-live' : ''}`}>{captureStatus}</span>
+    </header>
     <video ref={video} muted playsInline hidden />
-    <form className="pc-form" onSubmit={(event) => void save(event)}>
-      <div className="pc-fields">
-        <label className="pc-check"><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />启用游戏画面分析</label>
-        <label>采集来源
-          <select value={draft.capture_source} onChange={(event) => setDraft({ ...draft, capture_source: event.target.value as ScreenCaptureConfig['capture_source'] })}>
-            <option value="electron_desktop">{desktop ? '桌面采集' : '浏览器共享'}</option>
-            <option value="backend_mss">后端 MSS</option>
-          </select>
-        </label>
-        {(desktop || draft.capture_source === 'backend_mss') && <label>显示器序号
-          <input type="number" min={0} max={15} value={draft.monitor_index} required onChange={(event) => setDraft({ ...draft, monitor_index: Number(event.target.value) })} />
-        </label>}
-        <label>频率（FPS）<input type="number" min={0.1} max={5} step="any" value={draft.fps} required onChange={(event) => setDraft({ ...draft, fps: Number(event.target.value) })} /></label>
-        <label>画面变化阈值<input type="number" min={0} max={1} step="any" value={draft.diff_threshold} required onChange={(event) => setDraft({ ...draft, diff_threshold: Number(event.target.value) })} /></label>
-        <label className={!desktop && draft.capture_source !== 'backend_mss' ? 'pc-wide' : undefined}>
-          最大宽度
-          <input type="number" min={320} max={1920} value={draft.max_width} required onChange={(event) => setDraft({ ...draft, max_width: Number(event.target.value) })} />
-        </label>
-      </div>
-      <div className="pc-form-footer pc-form-footer--end">
-        <div className="pc-form-footer-actions">
-          <button className="pc-primary" type="submit" aria-busy={busy} disabled={busy}>
-            {busy ? '处理中…' : '保存采集设置'}
-          </button>
-          {desktop && <button type="button" onClick={() => void refreshSources()}>选择显示器</button>}
-          {!desktop && (
-            <button
-              type="button"
-              aria-busy={busy}
-              disabled={busy || (!connected && !browserStream)}
-              onClick={() => void browserCapture()}
-            >
-              {busy ? '处理中…' : browserStream ? '停止共享' : '选择共享画面'}
-            </button>
-          )}
+    <form className="pc-form pc-capture-form" onSubmit={(event) => void save(event)}>
+      <section className="pc-capture-config" aria-labelledby="pc-capture-config-title">
+        <div className="pc-capture-section-heading"><h3 id="pc-capture-config-title">采集配置</h3><label className="pc-check"><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />启用游戏画面分析</label></div>
+        <div className="pc-fields pc-capture-fields">
+          <label>采集来源
+            <select value={draft.capture_source} onChange={(event) => setDraft({ ...draft, capture_source: event.target.value as ScreenCaptureConfig['capture_source'] })}>
+              <option value="electron_desktop">{desktop ? '桌面采集' : '浏览器共享'}</option>
+              <option value="backend_mss">后端 MSS</option>
+            </select>
+          </label>
+          {(desktop || draft.capture_source === 'backend_mss') && <label>显示器序号
+              <input type="number" min={0} max={15} value={draft.monitor_index} required onChange={(event) => setDraft({ ...draft, monitor_index: Number(event.target.value) })} />
+            </label>}
+          <label>频率（FPS）<input type="number" min={0.1} max={5} step="any" value={draft.fps} required onChange={(event) => setDraft({ ...draft, fps: Number(event.target.value) })} /></label>
+          <label>画面变化阈值<input type="number" min={0} max={1} step="any" value={draft.diff_threshold} required onChange={(event) => setDraft({ ...draft, diff_threshold: Number(event.target.value) })} /></label>
+          <label className={!desktop && draft.capture_source !== 'backend_mss' ? 'pc-wide' : undefined}>最大宽度<input type="number" min={320} max={1920} value={draft.max_width} required onChange={(event) => setDraft({ ...draft, max_width: Number(event.target.value) })} /></label>
         </div>
-      </div>
+      </section>
+      <section className="pc-capture-source-section" aria-labelledby="pc-capture-source-title">
+        <div className="pc-capture-section-heading"><div><h3 id="pc-capture-source-title">画面来源</h3><p className="pc-muted">选择桌面显示器，或使用当前浏览器共享画面。</p></div>
+          {desktop && <button type="button" onClick={() => void refreshSources()}>刷新显示器</button>}
+          {!desktop && <button type="button" aria-busy={busy} disabled={busy || (!connected && !browserStream)} onClick={() => void browserCapture()}>{busy ? '处理中…' : browserStream ? '停止共享' : '选择共享画面'}</button>}
+        </div>
+        {sources.length > 0 && (
+          <div className="pc-capture-sources">
+            {sources.map((item, index) => (
+                <button
+                  type="button"
+                  className={selectedSourceId === item.id ? 'is-selected' : ''}
+                  aria-pressed={selectedSourceId === item.id}
+                  key={item.id}
+                  onClick={() => {
+                    setSelectedSourceId(item.id);
+                    setDraft({ ...draft, monitor_index: index, capture_source: 'electron_desktop' });
+                  }}
+                  >
+                  <img src={item.thumbnail_data_url} alt="" />
+                  <span>{item.name}</span>
+                </button>
+              ))}
+          </div>
+        )}
+      </section>
+      <footer className="pc-capture-actions">
+        <button className="pc-primary" type="submit" aria-busy={busy} disabled={busy}>{busy ? '处理中…' : '保存并应用设置'}</button>
+      </footer>
     </form>
-    {sources.length > 0 && (
-      <div className="pc-capture-sources">
-        {sources.map((item, index) => (
-          <button
-            type="button"
-            className={selectedSourceId === item.id ? 'is-selected' : ''}
-            aria-pressed={selectedSourceId === item.id}
-            key={item.id}
-            onClick={() => {
-              setSelectedSourceId(item.id);
-              setDraft({ ...draft, monitor_index: index, capture_source: 'electron_desktop' });
-            }}
-          >
-            <img src={item.thumbnail_data_url} alt="" />
-            <span>{item.name}</span>
-          </button>
-        ))}
-      </div>
-    )}
     {error && <p className="pc-error" role="alert">{error}</p>}
   </section>;
 }

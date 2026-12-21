@@ -80,11 +80,13 @@
 
 ### 2. 唯一云构建阵地
 
-唯一有效工作流：
+活动工作流的唯一权威文件：
 
 ```text
-deploy/workflows/build-desktop.yml
+.github/workflows/build-desktop.yml
 ```
+
+`deploy/workflows/build-desktop.yml` 是同步镜像。`verify-and-prepare` 会用 `cmp -s` 检查镜像与活动工作流一致。
 
 该工作流使用双平台矩阵：
 

@@ -159,6 +159,28 @@ function messageFrom(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function hasFileExtension(value: string, extensions: readonly string[]): boolean {
+  try {
+    const pathname = new URL(value, SIDECAR_ORIGIN).pathname.toLowerCase();
+    return extensions.some((extension) => pathname.endsWith(extension));
+  } catch {
+    return false;
+  }
+}
+
+function sameAvatarState(left: AvatarState, right: AvatarState): boolean {
+  return (
+    left.avatar_type === right.avatar_type &&
+    left.asset_id === right.asset_id &&
+    left.model_url === right.model_url &&
+    left.real_driver === right.real_driver &&
+    left.scale === right.scale &&
+    left.offset_x === right.offset_x &&
+    left.offset_y === right.offset_y &&
+    slots.every((slot) => left.video_states[slot] === right.video_states[slot])
+  );
+}
+
 const DEFAULT_STAGE_DECOR: StageDecorConfig = {
   background_preset: 'studio_warm',
   background_url: '',
@@ -255,6 +277,42 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
   const live2dInput = useRef<HTMLInputElement>(null);
   const realImageInput = useRef<HTMLInputElement>(null);
   const realVideoInput = useRef<HTMLInputElement>(null);
+  const previousAvatarProp = useRef(avatar);
+  const localAvatarWrite = useRef<AvatarState | null>(null);
+
+  useEffect(() => {
+    const previousAvatar = previousAvatarProp.current;
+    previousAvatarProp.current = avatar;
+    if (sameAvatarState(previousAvatar, avatar)) {
+      if (localAvatarWrite.current !== null && sameAvatarState(localAvatarWrite.current, avatar)) {
+        localAvatarWrite.current = null;
+      }
+      return;
+    }
+
+    if (localAvatarWrite.current !== null && sameAvatarState(localAvatarWrite.current, avatar)) {
+      localAvatarWrite.current = null;
+      return;
+    }
+
+    localAvatarWrite.current = null;
+    setAppliedAvatar(avatar);
+    setType(avatar.avatar_type);
+    setDriver(avatar.real_driver ?? hardware?.recommended_driver ?? 'realtime-video-canvas');
+    setModelUrl(avatar.model_url ?? '');
+    setAssetId(avatar.asset_id ?? '');
+    setVideos({ ...avatar.video_states });
+    setPosition({
+      scale: avatar.scale,
+      offset_x: avatar.offset_x,
+      offset_y: avatar.offset_y,
+    });
+    setPositionDraft({
+      scale: String(avatar.scale),
+      offset_x: String(avatar.offset_x),
+      offset_y: String(avatar.offset_y),
+    });
+  }, [avatar, hardware?.recommended_driver]);
 
   useEffect(() => {
     let active = true;
@@ -481,10 +539,12 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
   }
 
   function currentAvatar(overrides: Partial<AvatarState> = {}): AvatarState {
+    const normalizedModelUrl = modelUrl.trim();
+    const normalizedAssetId = assetId.trim();
     return {
       avatar_type: type,
-      asset_id: modelUrl ? null : assetId || null,
-      model_url: modelUrl || null,
+      asset_id: normalizedModelUrl ? null : normalizedAssetId || null,
+      model_url: normalizedModelUrl || null,
       real_driver: type === 'real_human' ? driver : null,
       video_states: videos,
       scale: appliedAvatar.scale,
@@ -502,17 +562,19 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
     setBusy(true);
     setError('');
     setFeedback('');
+    localAvatarWrite.current = next;
     try {
       const result = await api.updateAvatar(next);
       const acknowledged = result.avatar;
+      localAvatarWrite.current = acknowledged;
       setAppliedAvatar(acknowledged);
       if (sync === 'all' || sync === 'selection') {
         setType(acknowledged.avatar_type);
         setDriver(acknowledged.real_driver ?? driver);
         setModelUrl(acknowledged.model_url ?? '');
         setAssetId(acknowledged.asset_id ?? '');
+        setVideos({ ...acknowledged.video_states });
       }
-      if (sync === 'all') setVideos({ ...acknowledged.video_states });
       if (sync === 'all' || sync === 'framing') {
         setPosition({
           scale: acknowledged.scale,
@@ -528,6 +590,7 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
       setFeedback(label);
       onSaved();
     } catch (cause) {
+      localAvatarWrite.current = null;
       setError(messageFrom(cause));
     } finally {
       setBusy(false);
@@ -628,16 +691,77 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
   }
 
   function resetFraming() {
-    const next = { scale: 1, offset_x: 0, offset_y: 0 };
-    setPosition(next);
-    setPositionDraft({ scale: '1', offset_x: '0', offset_y: '0' });
+    if (busy) return;
+    void applyAvatar(
+      { ...appliedAvatar, scale: 1, offset_x: 0, offset_y: 0 },
+      '构图已归位',
+      'framing',
+    );
   }
 
   async function applyAdvanced() {
-    if (!modelUrl && !assetId && type === 'real_human') {
-      setError('真人形象需要提供图片或视频地址。');
+    if (busy) return;
+    const hasModelUrl = modelUrl.trim() !== '';
+    const hasAssetId = assetId.trim() !== '';
+    const retainedAssetMatchesType = hasAssetId &&
+      assetId === appliedAvatar.asset_id &&
+      type === appliedAvatar.avatar_type;
+
+    if (hasModelUrl && hasAssetId) {
+      setError('形象素材地址与素材 ID 只能保留一项。');
+      setFeedback('');
       return;
     }
+    if (hasAssetId && !retainedAssetMatchesType) {
+      setError('已保存素材与所选形象类型不兼容，请选择匹配类型或上传对应素材。');
+      setFeedback('');
+      return;
+    }
+    if (type === 'vrm' && hasModelUrl && !hasFileExtension(modelUrl, ['.vrm'])) {
+      setError('VRM 形象地址必须指向 .vrm 文件。');
+      setFeedback('');
+      return;
+    }
+    if (type === 'live2d' && hasModelUrl && !hasFileExtension(modelUrl, ['.model3.json'])) {
+      setError('Live2D 形象地址必须指向 model3.json 文件。');
+      setFeedback('');
+      return;
+    }
+    if (type === 'real_human') {
+      const isImage = hasModelUrl && hasFileExtension(modelUrl, ['.png', '.jpg', '.jpeg', '.webp']);
+      const isVideoModel = hasModelUrl && hasFileExtension(modelUrl, ['.mp4', '.webm', '.mov']);
+      const talkVideoUrl = videos.talk;
+      const hasTalkVideo = Boolean(talkVideoUrl && hasFileExtension(talkVideoUrl, ['.mp4', '.webm', '.mov']));
+      const hasInvalidVideoState = slots.some((slot) => {
+        const url = videos[slot];
+        return Boolean(url && !hasFileExtension(url, ['.mp4', '.webm', '.mov']));
+      });
+      const hasRealHumanAsset = retainedAssetMatchesType && appliedAvatar.avatar_type === 'real_human';
+
+      if (hasModelUrl && !isImage && !(isVideoModel && hasTalkVideo)) {
+        setError('真人形象地址必须是图片，或与有效 talk 状态视频匹配的真人视频。');
+        setFeedback('');
+        return;
+      }
+      if (hasInvalidVideoState) {
+        setError('真人状态视频需使用 MP4、WebM 或 MOV 文件。');
+        setFeedback('');
+        return;
+      }
+      if (!hasModelUrl && !hasAssetId) {
+        setError('真人形象需要保留图片地址或已保存的真人素材 ID。');
+        setFeedback('');
+        return;
+      }
+      if (!isImage && !hasRealHumanAsset && !(isVideoModel && hasTalkVideo)) {
+        setError('真人形象需要图片、有效真人状态视频或已保存的真人素材。');
+        setFeedback('');
+        return;
+      }
+    }
+
+    setError('');
+    setFeedback('');
     await applyAvatar(currentAvatar(), '高级配置已应用');
   }
 
@@ -725,28 +849,34 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
             <span className="pc-muted">选择即应用</span>
           </header>
 
-          <section aria-label="内置真人主播">
-            <h3 className="pc-avatar-section-title">
-              内置真人主播（棚拍透明抠图 · 开箱即用）
-            </h3>
-            <div className="pc-avatar-presets pc-avatar-presets--3">
-              {BUILT_INS.filter((preset) => preset.group === 'real').map(renderPreset)}
+          <section className="pc-avatar-card pc-avatar-preset-card" aria-label="预设形象">
+            <div className="pc-avatar-section-heading">
+              <div>
+                <h3>预设形象</h3>
+                <p>选择内置主播形象，立即应用到预览舞台。</p>
+              </div>
+            </div>
+            <div className="pc-avatar-preset-group">
+              <h4>真人主播</h4>
+              <div className="pc-avatar-presets pc-avatar-presets--3">
+                {BUILT_INS.filter((preset) => preset.group === 'real').map(renderPreset)}
+              </div>
+            </div>
+            <div className="pc-avatar-preset-group">
+              <h4>虚拟主播 · 2D / 3D</h4>
+              <div className="pc-avatar-presets pc-avatar-presets--2">
+                {BUILT_INS.filter((preset) => preset.group === 'virtual').map(renderPreset)}
+              </div>
             </div>
           </section>
 
-          <section aria-label="内置虚拟主播">
-            <h3 className="pc-avatar-section-title">
-              内置虚拟主播（2D / 3D 开箱即用）
-            </h3>
-            <div className="pc-avatar-presets pc-avatar-presets--2">
-              {BUILT_INS.filter((preset) => preset.group === 'virtual').map(renderPreset)}
+          <section className="pc-avatar-card pc-avatar-upload-card" aria-label="上传自定义形象">
+            <div className="pc-avatar-section-heading">
+              <div>
+                <h3>上传形象素材</h3>
+                <p>可上传真人照片、VRM 模型或 Live2D 模型包。</p>
+              </div>
             </div>
-          </section>
-
-          <section aria-label="上传自定义形象">
-            <h3 className="pc-avatar-section-title">
-              上传自定义形象
-            </h3>
             <div className="pc-avatar-upload-bar">
               <button type="button" className="pc-compact" disabled={busy} onClick={() => realImageInput.current?.click()}>
                 上传真人照片
@@ -912,7 +1042,12 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
           </section>
 
           <section className="pc-avatar-card pc-decor-card pc-stage-decor" aria-label="演播室氛围包装">
-            <div className="pc-heading"><h3>演播室氛围包装（告别黑底证件照）</h3></div>
+            <div className="pc-avatar-section-heading">
+              <div>
+                <h3>舞台包装</h3>
+                <p>组合背景、粒子、柔光与直播间标题。</p>
+              </div>
+            </div>
             <div className="pc-stage-decor-presets">
               {STAGE_BACKGROUND_PRESETS.map((preset) => (
                 <button
@@ -927,11 +1062,26 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
                 </button>
               ))}
             </div>
-            {stageDecor.background_preset === 'custom' && <div className="pc-stage-decor-upload">
-              <input ref={decorInput} hidden type="file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.mov" onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void uploadStageBackground(file); }} />
-              <button type="button" className="pc-compact" disabled={decorBusy} onClick={() => decorInput.current?.click()}>上传图片 / 视频背景</button>
-              <span>{stageDecor.background_url ? '已选择自定义素材' : '支持图片或视频'}</span>
-            </div>}
+            {stageDecor.background_preset === 'custom' && (
+              <div className="pc-stage-decor-upload">
+                <input
+                  ref={decorInput}
+                  hidden
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,video/mp4,video/webm"
+                  disabled={decorBusy}
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = '';
+                    void uploadStageBackground(file);
+                  }}
+                />
+                <button type="button" className="pc-compact" disabled={decorBusy} onClick={() => decorInput.current?.click()}>
+                  上传图片 / 视频背景
+                </button>
+                <span>{stageDecor.background_url ? '已选择自定义素材' : '支持图片或视频'}</span>
+              </div>
+            )}
             <div className="pc-stage-decor-effects" role="group" aria-label="粒子特效">
               {STAGE_PARTICLE_EFFECTS.map((effect) => (
                 <button
@@ -946,214 +1096,253 @@ export function AvatarPanel({ avatar, hardware, sessionActive, onSaved }: Avatar
                 </button>
               ))}
             </div>
-            <label className="pc-stage-decor-toggle"><input type="checkbox" checked={stageDecor.vignette_glow} onChange={(event) => setStageDecor((current) => ({ ...current, vignette_glow: event.target.checked }))} />柔光暗角</label>
-            <label className="pc-stage-decor-toggle"><input type="checkbox" checked={stageDecor.banner_enabled} onChange={(event) => setStageDecor((current) => ({ ...current, banner_enabled: event.target.checked }))} />直播间顶部氛围大字</label>
-            <div className="pc-fields"><label>主标题<input maxLength={60} value={stageDecor.banner_title} onChange={(event) => setStageDecor((current) => ({ ...current, banner_title: event.target.value }))} /></label><label>副标题<input maxLength={100} value={stageDecor.banner_subtitle} onChange={(event) => setStageDecor((current) => ({ ...current, banner_subtitle: event.target.value }))} /></label></div>
-            <button type="button" className="pc-primary pc-stage-decor-apply" disabled={decorBusy} onClick={() => void saveStageDecor()}>{decorBusy ? '保存中…' : '应用氛围'}</button>
-          </section>
-
-          <section className="pc-gpu-workbench" aria-label="LiveTalking GPU 全身真人引擎">
-            <header className="pc-gpu-workbench-header">
-              <div>
-                <p className="pc-eyebrow">LIVETALKING · WEBRTC</p>
-                <h3>LiveTalking GPU 全身真人引擎（推荐正式开播）</h3>
-              </div>
-              <span className={`pc-gpu-status-pill ${engineStatusTone}`} role="status">
-                <i aria-hidden="true" />{engineStatusLabel}
-              </span>
-            </header>
-            <div className="pc-gpu-settings-grid">
-              <label className="pc-gpu-toggle">
-                <input type="checkbox" checked={liveEngine.enabled} onChange={(event) => setLiveEngine((current) => ({ ...current, enabled: event.target.checked }))} />
-                启用 GPU 全身真人引擎
-              </label>
-              <label className="pc-gpu-toggle">
-                <input type="checkbox" checked={liveEngine.push_audio} onChange={(event) => setLiveEngine((current) => ({ ...current, push_audio: event.target.checked }))} />
-                推送火山语音同步口型
-              </label>
-              <label className="pc-gpu-url">
-                LiveTalking 服务地址
-                <input value={liveEngine.base_url} onChange={(event) => setLiveEngine((current) => ({ ...current, base_url: event.target.value }))} placeholder="http://127.0.0.1:8010" />
-              </label>
-            </div>
-            <div className="pc-gpu-button-row">
-              <button type="button" className="pc-compact" disabled={engineBusy} onClick={() => void probeLiveEngine()}>{engineBusy ? '测试中…' : '测试连通'}</button>
-              <button type="button" className="pc-primary pc-compact" disabled={engineBusy} onClick={() => void saveLiveEngine()}>{engineBusy ? '保存中…' : '保存引擎设置'}</button>
-              <button type="button" className="pc-danger pc-compact" disabled={engineActionBusy} onClick={() => void interruptLiveEngine()}>{engineActionBusy ? '处理中…' : '紧急打断播报'}</button>
-            </div>
-            {(actionFeedback || engineProbe) && (
-              <p className="pc-gpu-feedback" role="status">{actionFeedback || engineProbe}</p>
-            )}
-
-            <div className="pc-gpu-actions-bar">
-              <h4>实时动作编排遥控（LiveTalking /set_audiotype）</h4>
-              <div className="pc-gpu-action-presets">
-                {LIVE_TALKING_ACTIONS.map(({ audiotype }) => (
-                  <button
-                    key={audiotype}
-                    type="button"
-                    className={engineStatus?.current_audiotype === audiotype || lastAppliedAudiotype === audiotype ? 'is-active' : ''}
-                    aria-pressed={engineStatus?.current_audiotype === audiotype || lastAppliedAudiotype === audiotype}
-                    disabled={engineActionBusy || !engineStatus?.enabled}
-                    onClick={() => void applyLiveTalkingAction(audiotype)}
-                  >
-                    {audiotype} · {LIVE_TALKING_ACTION_LABELS[audiotype]}
-                  </button>
-                ))}
-              </div>
-              <div className="pc-gpu-custom-action">
-                <label htmlFor="livetalking-custom-audiotype">自定义编号</label>
-                <input
-                  id="livetalking-custom-audiotype"
-                  type="number"
-                  min={0}
-                  max={99}
-                  step={1}
-                  value={customAudiotype}
-                  onChange={(event) => setCustomAudiotype(event.target.value)}
-                  aria-label="自定义 LiveTalking 动作编号"
-                />
-                <button type="button" className="pc-compact" disabled={engineActionBusy || !engineStatus?.enabled} onClick={() => void applyCustomAudiotype()}>切换</button>
-              </div>
-            </div>
-          </section>
-
-          <details className="pc-advanced-drawer pc-gpu-guide">
-            <summary>3 步一键启动 4090 / Windows 显卡引擎（AutoDL · 恒源云 · Win 独显）</summary>
-            <div className="pc-advanced-content">
-              <div className="pc-gpu-guide-tabs" role="tablist" aria-label="GPU 部署指南">
-                <button type="button" role="tab" aria-controls="pc-gpu-guide-cloud" aria-selected={guideTab === 'cloud'} className={guideTab === 'cloud' ? 'is-active' : ''} onClick={() => setGuideTab('cloud')}>云端 GPU（AutoDL / 恒源云）</button>
-                <button type="button" role="tab" aria-controls="pc-gpu-guide-windows" aria-selected={guideTab === 'windows'} className={guideTab === 'windows' ? 'is-active' : ''} onClick={() => setGuideTab('windows')}>本机 Windows N 卡</button>
-              </div>
-              {guideTab === 'cloud' ? (
-                <div id="pc-gpu-guide-cloud" className="pc-gpu-guide-steps" role="tabpanel">
-                  <p><strong>1.</strong> 在仓库的 <code>deploy/gpu-worker/raw_videos/</code> 放入 <code>anchor.mp4</code>，并按需把动作视频放入 <code>raw_videos/actions/*.mp4</code>。</p>
-                  <div className="pc-gpu-cmd-box"><pre><code>mkdir -p deploy/gpu-worker/raw_videos/actions</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-prepare', 'mkdir -p deploy/gpu-worker/raw_videos/actions')}>{copiedCommand === 'cloud-prepare' ? '已复制' : '复制'}</button></div>
-                  <p><strong>2.</strong> 在 AutoDL / 恒源云 GPU 实例的仓库根目录运行一键部署。脚本会配置 Python 与模型、克隆 LiveTalking、调用素材预处理，再于 <code>8010</code> 端口启动服务。</p>
-                  <div className="pc-gpu-cmd-box"><pre><code>bash deploy/gpu-worker/oneclick-autodl.sh</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-start', 'bash deploy/gpu-worker/oneclick-autodl.sh')}>{copiedCommand === 'cloud-start' ? '已复制' : '复制'}</button></div>
-                  <p><strong>3.</strong> 用平台端口映射，或从本地建立 SSH 转发，然后把服务地址填为 <code>http://127.0.0.1:8010</code>。</p>
-                  <div className="pc-gpu-cmd-box"><pre><code>ssh -CNg -L 8010:127.0.0.1:8010 -p &lt;ssh_port&gt; root@&lt;host&gt;</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-tunnel', 'ssh -CNg -L 8010:127.0.0.1:8010 -p <ssh_port> root@<host>')}>{copiedCommand === 'cloud-tunnel' ? '已复制' : '复制'}</button></div>
-                </div>
-              ) : (
-                <div id="pc-gpu-guide-windows" className="pc-gpu-guide-steps" role="tabpanel">
-                  <p><strong>1.</strong> 安装 NVIDIA 驱动、WSL2 与 Docker Desktop，并在仓库的 <code>deploy/gpu-worker/raw_videos/</code> 放入 <code>anchor.mp4</code> 和可选的 <code>raw_videos/actions/*.mp4</code>。</p>
-                  <p><strong>2.</strong> 在 WSL2 GPU worker 环境先准备好 LiveTalking 代码仓库、模型权重和 Python 依赖，再从仓库根目录运行素材预处理。处理结果会生成供 Windows 一键启动脚本使用的头像与动作帧。</p>
-                  <div className="pc-gpu-cmd-box"><pre><code>cd deploy/gpu-worker &amp;&amp; bash prepare-videos.sh</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('windows-prepare', 'cd deploy/gpu-worker && bash prepare-videos.sh')}>{copiedCommand === 'windows-prepare' ? '已复制' : '复制'}</button></div>
-                  <p><strong>3.</strong> 回到 Windows PowerShell，在 PersonaCast 仓库根目录运行一键部署脚本，等待服务完成预热后连接 <code>http://127.0.0.1:8010</code>。</p>
-                  <div className="pc-gpu-cmd-box"><pre><code>powershell -ExecutionPolicy Bypass -File deploy\gpu-worker\oneclick-windows.ps1</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('windows-start', 'powershell -ExecutionPolicy Bypass -File deploy\\gpu-worker\\oneclick-windows.ps1')}>{copiedCommand === 'windows-start' ? '已复制' : '复制'}</button></div>
-                </div>
-              )}
-            </div>
-          </details>
-
-          <details className="pc-advanced-drawer">
-            <summary>高级：真人驱动与自定义多状态视频素材（已配 {configuredVideos}/8）</summary>
-            <div className="pc-advanced-content">
-              <div className="pc-fields">
-                <label>
-                  形象类型
-                  <select
-                    value={type}
-                    disabled={busy}
-                    onChange={(event) => setType(event.target.value as AvatarState['avatar_type'])}
-                  >
-                    {AVATAR_TYPES.map((item) => (
-                      <option key={item} value={item}>
-                        {item === 'vrm' ? 'VRM' : item === 'live2d' ? 'Live2D' : '真人'}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  真人驱动
-                  <select
-                    value={driver}
-                    disabled={busy || type !== 'real_human'}
-                    onChange={(event) => setDriver(event.target.value as RealDriver)}
-                  >
-                    {REAL_DRIVERS.map((item) => (
-                      <option
-                        key={item}
-                        value={item}
-                        disabled={Boolean(hardware && !hardware.available_drivers.includes(item))}
-                      >
-                        {item}{hardware?.recommended_driver === item ? ' · 推荐' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <label className="pc-wide">
-                模型 / 图片地址
-                <input
-                  value={modelUrl}
-                  onChange={(event) => {
-                    setModelUrl(event.target.value);
-                    setAssetId('');
-                  }}
-                  placeholder="http://127.0.0.1:8765/media/..."
-                />
-              </label>
-              {hardware && (
-                <p className="pc-muted">
-                  可用硬件驱动：{hardware.available_drivers.join('、') || '仅 realtime-video-canvas'}
-                </p>
-              )}
-              <div className="pc-video-grid">
-                {slots.map((slot) => (
-                  <label key={slot}>
-                    {MOTION_LABELS[slot]}
-                    <input
-                      value={videos[slot] ?? ''}
-                      onChange={(event) => {
-                        setVideos((current) => ({ ...current, [slot]: event.target.value || null }));
-                      }}
-                      placeholder="未配置"
-                    />
-                  </label>
-                ))}
-              </div>
-              <div className="pc-actions">
-                <select
-                  className="pc-compact"
-                  value={videoSlot}
-                  disabled={busy}
-                  onChange={(event) => setVideoSlot(event.target.value as Slot)}
-                >
-                  {slots.map((slot) => (
-                    <option key={slot} value={slot}>{MOTION_LABELS[slot]}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="pc-compact"
-                  disabled={busy}
-                  onClick={() => realVideoInput.current?.click()}
-                >
-                  上传状态视频
-                </button>
-                <button
-                  type="button"
-                  className="pc-primary"
-                  disabled={busy}
-                  onClick={() => void applyAdvanced()}
-                >
-                  应用高级配置
-                </button>
-              </div>
+            <label className="pc-stage-decor-toggle">
               <input
-                ref={realVideoInput}
-                hidden
-                type="file"
-                accept="video/mp4,video/webm,video/quicktime"
-                onChange={(event) => {
-                  const file = event.currentTarget.files?.[0];
-                  event.currentTarget.value = '';
-                  void upload(file, 'real_video');
-                }}
+                type="checkbox"
+                checked={stageDecor.vignette_glow}
+                disabled={decorBusy}
+                onChange={(event) => setStageDecor((current) => ({ ...current, vignette_glow: event.target.checked }))}
               />
+              柔光暗角
+            </label>
+            <label className="pc-stage-decor-toggle">
+              <input
+                type="checkbox"
+                checked={stageDecor.banner_enabled}
+                disabled={decorBusy}
+                onChange={(event) => setStageDecor((current) => ({ ...current, banner_enabled: event.target.checked }))}
+              />
+              直播间顶部氛围大字
+            </label>
+            <div className="pc-fields">
+              <label>
+                主标题
+                <input maxLength={60} value={stageDecor.banner_title} disabled={decorBusy} onChange={(event) => setStageDecor((current) => ({ ...current, banner_title: event.target.value }))} />
+              </label>
+              <label>
+                副标题
+                <input maxLength={100} value={stageDecor.banner_subtitle} disabled={decorBusy} onChange={(event) => setStageDecor((current) => ({ ...current, banner_subtitle: event.target.value }))} />
+              </label>
             </div>
-          </details>
+            <button type="button" className="pc-primary pc-stage-decor-apply" disabled={decorBusy} onClick={() => void saveStageDecor()}>
+              {decorBusy ? '保存中…' : '应用氛围'}
+            </button>
+          </section>
+
+          <section className="pc-avatar-card pc-avatar-driver-settings" aria-label="驱动设置">
+            <div className="pc-avatar-section-heading">
+              <div>
+                <h3>驱动设置</h3>
+                <p>配置真人渲染、LiveTalking 服务与动作素材。</p>
+              </div>
+            </div>
+            <section className="pc-gpu-workbench" aria-label="LiveTalking GPU 全身真人引擎">
+              <header className="pc-gpu-workbench-header">
+                <div>
+                  <p className="pc-eyebrow">LIVETALKING · WEBRTC</p>
+                  <h3>LiveTalking GPU 全身真人引擎（推荐正式开播）</h3>
+                </div>
+                <span className={`pc-gpu-status-pill ${engineStatusTone}`} role="status">
+                  <i aria-hidden="true" />{engineStatusLabel}
+                </span>
+              </header>
+              <div className="pc-gpu-settings-grid">
+                <label className="pc-gpu-toggle">
+                  <input type="checkbox" checked={liveEngine.enabled} disabled={engineBusy} onChange={(event) => setLiveEngine((current) => ({ ...current, enabled: event.target.checked }))} />
+                  启用 GPU 全身真人引擎
+                </label>
+                <label className="pc-gpu-toggle">
+                  <input type="checkbox" checked={liveEngine.push_audio} disabled={engineBusy} onChange={(event) => setLiveEngine((current) => ({ ...current, push_audio: event.target.checked }))} />
+                  推送火山语音同步口型
+                </label>
+                <label className="pc-gpu-url">
+                  LiveTalking 服务地址
+                  <input value={liveEngine.base_url} disabled={engineBusy} onChange={(event) => setLiveEngine((current) => ({ ...current, base_url: event.target.value }))} placeholder="http://127.0.0.1:8010" />
+                </label>
+              </div>
+              <div className="pc-gpu-button-row">
+                <button type="button" className="pc-compact" disabled={engineBusy} onClick={() => void probeLiveEngine()}>{engineBusy ? '测试中…' : '测试连通'}</button>
+                <button type="button" className="pc-primary pc-compact" disabled={engineBusy} onClick={() => void saveLiveEngine()}>{engineBusy ? '保存中…' : '保存引擎设置'}</button>
+                <button type="button" className="pc-danger pc-compact" disabled={engineActionBusy} onClick={() => void interruptLiveEngine()}>{engineActionBusy ? '处理中…' : '紧急打断播报'}</button>
+              </div>
+              {(actionFeedback || engineProbe) && (
+                <p className="pc-gpu-feedback" role="status">{actionFeedback || engineProbe}</p>
+              )}
+
+              <div className="pc-gpu-actions-bar">
+                <h4>实时动作编排遥控（LiveTalking /set_audiotype）</h4>
+                <div className="pc-gpu-action-presets">
+                  {LIVE_TALKING_ACTIONS.map(({ audiotype }) => (
+                    <button
+                      key={audiotype}
+                      type="button"
+                      className={engineStatus?.current_audiotype === audiotype || lastAppliedAudiotype === audiotype ? 'is-active' : ''}
+                      aria-pressed={engineStatus?.current_audiotype === audiotype || lastAppliedAudiotype === audiotype}
+                      disabled={engineActionBusy || !engineStatus?.enabled}
+                      onClick={() => void applyLiveTalkingAction(audiotype)}
+                    >
+                      {audiotype} · {LIVE_TALKING_ACTION_LABELS[audiotype]}
+                    </button>
+                  ))}
+                </div>
+                <div className="pc-gpu-custom-action">
+                  <label htmlFor="livetalking-custom-audiotype">自定义编号</label>
+                  <input
+                    id="livetalking-custom-audiotype"
+                    type="number"
+                    min={0}
+                    max={99}
+                    step={1}
+                    value={customAudiotype}
+                    onChange={(event) => setCustomAudiotype(event.target.value)}
+                    aria-label="自定义 LiveTalking 动作编号"
+                  />
+                  <button type="button" className="pc-compact" disabled={engineActionBusy || !engineStatus?.enabled} onClick={() => void applyCustomAudiotype()}>切换</button>
+                </div>
+              </div>
+            </section>
+
+            <details className="pc-advanced-drawer pc-gpu-guide">
+              <summary>3 步一键启动 4090 / Windows 显卡引擎（AutoDL · 恒源云 · Win 独显）</summary>
+              <div className="pc-advanced-content">
+                <div className="pc-gpu-guide-tabs" role="tablist" aria-label="GPU 部署指南">
+                  <button type="button" role="tab" aria-controls="pc-gpu-guide-cloud" aria-selected={guideTab === 'cloud'} className={guideTab === 'cloud' ? 'is-active' : ''} onClick={() => setGuideTab('cloud')}>云端 GPU（AutoDL / 恒源云）</button>
+                  <button type="button" role="tab" aria-controls="pc-gpu-guide-windows" aria-selected={guideTab === 'windows'} className={guideTab === 'windows' ? 'is-active' : ''} onClick={() => setGuideTab('windows')}>本机 Windows N 卡</button>
+                </div>
+                {guideTab === 'cloud' ? (
+                  <div id="pc-gpu-guide-cloud" className="pc-gpu-guide-steps" role="tabpanel">
+                    <p><strong>1.</strong> 在仓库的 <code>deploy/gpu-worker/raw_videos/</code> 放入 <code>anchor.mp4</code>，并按需把动作视频放入 <code>raw_videos/actions/*.mp4</code>。</p>
+                    <div className="pc-gpu-cmd-box"><pre><code>mkdir -p deploy/gpu-worker/raw_videos/actions</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-prepare', 'mkdir -p deploy/gpu-worker/raw_videos/actions')}>{copiedCommand === 'cloud-prepare' ? '已复制' : '复制'}</button></div>
+                    <p><strong>2.</strong> 在 AutoDL / 恒源云 GPU 实例的仓库根目录运行一键部署。脚本会配置 Python 与模型、克隆 LiveTalking、调用素材预处理，再于 <code>8010</code> 端口启动服务。</p>
+                    <div className="pc-gpu-cmd-box"><pre><code>bash deploy/gpu-worker/oneclick-autodl.sh</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-start', 'bash deploy/gpu-worker/oneclick-autodl.sh')}>{copiedCommand === 'cloud-start' ? '已复制' : '复制'}</button></div>
+                    <p><strong>3.</strong> 用平台端口映射，或从本地建立 SSH 转发，然后把服务地址填为 <code>http://127.0.0.1:8010</code>。</p>
+                    <div className="pc-gpu-cmd-box"><pre><code>ssh -CNg -L 8010:127.0.0.1:8010 -p &lt;ssh_port&gt; root@&lt;host&gt;</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('cloud-tunnel', 'ssh -CNg -L 8010:127.0.0.1:8010 -p <ssh_port> root@<host>')}>{copiedCommand === 'cloud-tunnel' ? '已复制' : '复制'}</button></div>
+                  </div>
+                ) : (
+                  <div id="pc-gpu-guide-windows" className="pc-gpu-guide-steps" role="tabpanel">
+                    <p><strong>1.</strong> 安装 NVIDIA 驱动、WSL2 与 Docker Desktop，并在仓库的 <code>deploy/gpu-worker/raw_videos/</code> 放入 <code>anchor.mp4</code> 和可选的 <code>raw_videos/actions/*.mp4</code>。</p>
+                    <p><strong>2.</strong> 在 WSL2 GPU worker 环境先准备好 LiveTalking 代码仓库、模型权重和 Python 依赖，再从仓库根目录运行素材预处理。处理结果会生成供 Windows 一键启动脚本使用的头像与动作帧。</p>
+                    <div className="pc-gpu-cmd-box"><pre><code>cd deploy/gpu-worker &amp;&amp; bash prepare-videos.sh</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('windows-prepare', 'cd deploy/gpu-worker && bash prepare-videos.sh')}>{copiedCommand === 'windows-prepare' ? '已复制' : '复制'}</button></div>
+                    <p><strong>3.</strong> 回到 Windows PowerShell，在 PersonaCast 仓库根目录运行一键部署脚本，等待服务完成预热后连接 <code>http://127.0.0.1:8010</code>。</p>
+                    <div className="pc-gpu-cmd-box"><pre><code>powershell -ExecutionPolicy Bypass -File deploy\gpu-worker\oneclick-windows.ps1</code></pre><button type="button" className="pc-compact" onClick={() => void copyGpuCommand('windows-start', 'powershell -ExecutionPolicy Bypass -File deploy\\gpu-worker\\oneclick-windows.ps1')}>{copiedCommand === 'windows-start' ? '已复制' : '复制'}</button></div>
+                  </div>
+                )}
+              </div>
+            </details>
+
+            <details className="pc-advanced-drawer">
+              <summary>高级：真人驱动与自定义多状态视频素材（已配 {configuredVideos}/8）</summary>
+              <div className="pc-advanced-content">
+                <div className="pc-fields">
+                  <label>
+                    形象类型
+                    <select
+                      value={type}
+                      disabled={busy}
+                      onChange={(event) => {
+                        setType(event.target.value as AvatarState['avatar_type']);
+                        setError('');
+                        setFeedback('形象类型已更改，尚未应用。检查素材后点击“应用高级配置”生效。');
+                      }}
+                    >
+                      {AVATAR_TYPES.map((item) => (
+                        <option key={item} value={item}>
+                          {item === 'vrm' ? 'VRM' : item === 'live2d' ? 'Live2D' : '真人'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    真人驱动
+                    <select
+                      value={driver}
+                      disabled={busy || type !== 'real_human'}
+                      onChange={(event) => setDriver(event.target.value as RealDriver)}
+                    >
+                      {REAL_DRIVERS.map((item) => (
+                        <option
+                          key={item}
+                          value={item}
+                          disabled={Boolean(hardware && !hardware.available_drivers.includes(item))}
+                        >
+                          {item}{hardware?.recommended_driver === item ? ' · 推荐' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <label className="pc-wide">
+                  模型 / 图片地址
+                  <input
+                    value={modelUrl}
+                    onChange={(event) => {
+                      setModelUrl(event.target.value);
+                      setAssetId('');
+                    }}
+                    placeholder="http://127.0.0.1:8765/media/..."
+                  />
+                </label>
+                {hardware && (
+                  <p className="pc-muted">
+                    可用硬件驱动：{hardware.available_drivers.join('、') || '仅 realtime-video-canvas'}
+                  </p>
+                )}
+                <div className="pc-video-grid">
+                  {slots.map((slot) => (
+                    <label key={slot}>
+                      {MOTION_LABELS[slot]}
+                      <input
+                        value={videos[slot] ?? ''}
+                        onChange={(event) => {
+                          setVideos((current) => ({ ...current, [slot]: event.target.value || null }));
+                        }}
+                        placeholder="未配置"
+                      />
+                    </label>
+                  ))}
+                </div>
+                <div className="pc-actions">
+                  <select
+                    className="pc-compact"
+                    value={videoSlot}
+                    disabled={busy}
+                    onChange={(event) => setVideoSlot(event.target.value as Slot)}
+                  >
+                    {slots.map((slot) => (
+                      <option key={slot} value={slot}>{MOTION_LABELS[slot]}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="pc-compact"
+                    disabled={busy}
+                    onClick={() => realVideoInput.current?.click()}
+                  >
+                    上传状态视频
+                  </button>
+                  <button
+                    type="button"
+                    className="pc-primary"
+                    disabled={busy}
+                    onClick={() => void applyAdvanced()}
+                  >
+                    应用高级配置
+                  </button>
+                </div>
+                <input
+                  ref={realVideoInput}
+                  hidden
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = '';
+                    void upload(file, 'real_video');
+                  }}
+                />
+              </div>
+            </details>
+          </section>
           {error && <p className="pc-error" role="alert">{error}</p>}
           {feedback && <p className="pc-success" role="status">{feedback}</p>}
         </div>

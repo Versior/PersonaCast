@@ -7,7 +7,7 @@ import logging
 import random
 import time
 from collections import deque
-from collections.abc import Coroutine, Mapping
+from collections.abc import Awaitable, Coroutine, Mapping
 from contextvars import ContextVar
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import UploadFile
 
+from backend import CONTRACT_VERSION
 from backend.config_store import (
     MASKED_SECRET_PREFIX,
     AvatarStore,
@@ -40,6 +41,7 @@ from backend.schemas import (
     ConfigModelsData,
     ConfigModelsRequest,
     ConfigPatch,
+    _is_valid_llm_base_url,
     ConfigTestData,
     ConfigTestLLMData,
     ConfigTestRequest,
@@ -413,7 +415,7 @@ class AppRuntime:
     def __init__(
         self,
         app_version: str = "1.0.0",
-        contract_version: str = "1.0.0",
+        contract_version: str = CONTRACT_VERSION,
         *,
         config_store: ConfigStore | None = None,
         products_store: ProductsStore | None = None,
@@ -469,6 +471,7 @@ class AppRuntime:
         )
         self.session_id: str | None = None
         self.started_at_ms: int | None = None
+        self.active_stage_clip: StageClipPayload | None = None
         self.directors: dict[str, BaseDirector] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._welcome_task: asyncio.Task[Any] | None = None
@@ -502,6 +505,8 @@ class AppRuntime:
         self._seed_lock: asyncio.Lock = asyncio.Lock()
         self.screen_config: ScreenCaptureConfig = ScreenCaptureConfig()
         self._avatar_lock: asyncio.Lock = asyncio.Lock()
+        self._takeover_lock: asyncio.Lock = asyncio.Lock()
+        self._takeover_generation = 0
         if self.audio_pipeline is not None:
             self.audio_pipeline.on_utterance_pcm = self._push_livetalking_audio
             self.audio_pipeline.on_interrupt = self._interrupt_livetalking
@@ -1244,6 +1249,7 @@ class AppRuntime:
         if (
             parsed_base_url.scheme not in {"http", "https"}
             or not hostname
+            or not _is_valid_llm_base_url(normalized_base_url)
         ):
             raise ValueError("INVALID_ARGUMENT")
 
@@ -1725,6 +1731,11 @@ class AppRuntime:
             if self.session_active:
                 raise RuntimeError("SESSION_ALREADY_ACTIVE")
             await self.initialize()
+            from backend.directors.ecommerce import EcommerceDirector
+            from backend.directors.gaming import GamingDirector
+            from backend.directors.story import StoryDirector
+            from backend.directors.voice_chat import VoiceChatDirector
+
             await self.refresh_config()
             missing = self._missing_session_config(self._runtime_config)
             if missing:
@@ -1734,6 +1745,58 @@ class AppRuntime:
                 raise ValueError(f"INVALID_MODE:{requested_mode}")
             if self.tts_client is None:
                 raise RuntimeError("UPSTREAM_UNAVAILABLE:tts_client_missing")
+            previous_mode = self.mode
+            previous_session_id = self.session_id
+            previous_started_at_ms = self.started_at_ms
+            previous_tts_connected = self._tts_connected
+            previous_danmaku_stats = dict(self._danmaku_stats)
+            previous_handoff_total = self._handoff_total
+            previous_stage_clip = self.active_stage_clip
+            director = self.directors[requested_mode]
+            previous_director_state: dict[str, Any] = {"active": director.active}
+            if isinstance(director, EcommerceDirector):
+                previous_director_state.update({
+                    "product_id": director.product_id,
+                    "slot_index": director.slot_index,
+                    "active_product": director.active_product,
+                    "_idle_speaking": director._idle_speaking,
+                    "_interrupted": director._interrupted,
+                    "_resume_bridge_pending": director._resume_bridge_pending,
+                    "_danmaku_generation": director._danmaku_generation,
+                    "_recent_points": list(director._recent_points),
+                })
+            elif isinstance(director, GamingDirector):
+                previous_director_state.update({
+                    "low_vram_mode": director.low_vram_mode,
+                    "cooldown_sec": director.cooldown_sec,
+                    "frames": director.frames,
+                })
+            elif isinstance(director, StoryDirector):
+                previous_director_state.update({
+                    "story": director.story,
+                    "chapter_index": director.chapter_index,
+                    "beat_index": director.beat_index,
+                    "votes": dict(director.votes),
+                    "_voters": set(director._voters),
+                    "vote_deadline": director.vote_deadline,
+                    "winner_option_id": director.winner_option_id,
+                    "_speaking": director._speaking,
+                    "_danmaku_generation": director._danmaku_generation,
+                    "_spoken_script_chapter_ids": set(
+                        director._spoken_script_chapter_ids
+                    ),
+                })
+            elif isinstance(director, VoiceChatDirector):
+                previous_director_state.update({
+                    "buffer": bytes(director.buffer),
+                    "silence_chunks": director.silence_chunks,
+                    "speech_started": director.speech_started,
+                    "_ambient_rms": tuple(director._ambient_rms),
+                    "vad_threshold": director.vad_threshold,
+                    "last_activity_at": director.last_activity_at,
+                    "last_viewer": director.last_viewer,
+                    "_speaking": director._speaking,
+                })
             self._tts_connected = True
             self.mode = requested_mode
             self.session_id = new_ulid("sess_")
@@ -1741,14 +1804,105 @@ class AppRuntime:
             for counter in self._danmaku_stats:
                 self._danmaku_stats[counter] = 0
             self._handoff_total = 0
-            await self.current_director.on_enter()
-            self.record_alert("info", "session", "直播场次已开启")
-            await self.broadcast_snapshot()
-            welcome_text = str(self._runtime_config.get("persona", {}).get("welcome_text", ""))
-            if welcome_text.strip() and self.audio_pipeline is not None:
-                self._welcome_task = self._create_task(
-                    self._speak_welcome(welcome_text), "session-welcome"
+            try:
+                await director.on_enter()
+                await self.broadcast_snapshot()
+                welcome_text = str(
+                    self._runtime_config.get("persona", {}).get("welcome_text", "")
                 )
+                if welcome_text.strip() and self.audio_pipeline is not None:
+                    self._welcome_task = self._create_task(
+                        self._speak_welcome(welcome_text), "session-welcome"
+                    )
+                self.record_alert("info", "session", "直播场次已开启")
+            except BaseException as error:
+                rollback_errors: list[BaseException] = []
+                try:
+                    await self._cancel_welcome_task()
+                except BaseException as rollback_error:
+                    rollback_errors.append(rollback_error)
+                try:
+                    await director.on_exit()
+                except BaseException as rollback_error:
+                    rollback_errors.append(rollback_error)
+                finally:
+                    if isinstance(director, EcommerceDirector):
+                        director.active = previous_director_state["active"]
+                        director.product_id = previous_director_state["product_id"]
+                        director.slot_index = previous_director_state["slot_index"]
+                        director.active_product = previous_director_state["active_product"]
+                        director._idle_speaking = previous_director_state["_idle_speaking"]
+                        director._interrupted = previous_director_state["_interrupted"]
+                        director._resume_bridge_pending = previous_director_state[
+                            "_resume_bridge_pending"
+                        ]
+                        director._danmaku_generation = previous_director_state[
+                            "_danmaku_generation"
+                        ]
+                        director._recent_points = list(
+                            previous_director_state["_recent_points"]
+                        )
+                    elif isinstance(director, GamingDirector):
+                        director.active = previous_director_state["active"]
+                        director.low_vram_mode = previous_director_state["low_vram_mode"]
+                        director.cooldown_sec = previous_director_state["cooldown_sec"]
+                        director.frames = previous_director_state["frames"]
+                    elif isinstance(director, StoryDirector):
+                        director.active = previous_director_state["active"]
+                        director.story = previous_director_state["story"]
+                        director.chapter_index = previous_director_state["chapter_index"]
+                        director.beat_index = previous_director_state["beat_index"]
+                        director.votes = dict(previous_director_state["votes"])
+                        director._voters = set(previous_director_state["_voters"])
+                        director.vote_deadline = previous_director_state["vote_deadline"]
+                        director.winner_option_id = previous_director_state[
+                            "winner_option_id"
+                        ]
+                        director._speaking = previous_director_state["_speaking"]
+                        director._danmaku_generation = previous_director_state[
+                            "_danmaku_generation"
+                        ]
+                        director._spoken_script_chapter_ids = set(
+                            previous_director_state["_spoken_script_chapter_ids"]
+                        )
+                    elif isinstance(director, VoiceChatDirector):
+                        director.active = previous_director_state["active"]
+                        director.buffer = bytearray(previous_director_state["buffer"])
+                        director.silence_chunks = previous_director_state["silence_chunks"]
+                        director.speech_started = previous_director_state["speech_started"]
+                        director._ambient_rms = deque(
+                            previous_director_state["_ambient_rms"],
+                            maxlen=director._ambient_rms.maxlen,
+                        )
+                        director.vad_threshold = previous_director_state["vad_threshold"]
+                        director.last_activity_at = previous_director_state[
+                            "last_activity_at"
+                        ]
+                        director.last_viewer = previous_director_state["last_viewer"]
+                        director._speaking = previous_director_state["_speaking"]
+                    else:
+                        director.active = previous_director_state["active"]
+                self.mode = previous_mode
+                self.session_id = previous_session_id
+                self.started_at_ms = previous_started_at_ms
+                self._tts_connected = previous_tts_connected
+                self._danmaku_stats = previous_danmaku_stats
+                self._handoff_total = previous_handoff_total
+                if self.active_stage_clip != previous_stage_clip:
+                    try:
+                        await self.set_active_stage_clip(previous_stage_clip)
+                    except BaseException as rollback_error:
+                        rollback_errors.append(rollback_error)
+                try:
+                    await self.broadcast_snapshot()
+                except BaseException as rollback_error:
+                    rollback_errors.append(rollback_error)
+                if rollback_errors:
+                    raise BaseExceptionGroup(
+                        "Session startup rollback failed",
+                        rollback_errors,
+                    ) from error
+                raise
             return {
                 "session_id": self.session_id,
                 "mode": self.mode,
@@ -1760,22 +1914,63 @@ class AppRuntime:
     async def stop_session(self) -> dict[str, Any]:
         async with self._session_lock:
             self.clear_conversation_history()
-            if self.stage_hub is not None:
-                await self.stop_stage_clip()
+            cleanup_errors: list[Exception] = []
+            cancellation_error: asyncio.CancelledError | None = None
+
+            async def cleanup_step(awaitable: Awaitable[Any]) -> None:
+                nonlocal cancellation_error
+                try:
+                    await awaitable
+                except asyncio.CancelledError as error:
+                    if cancellation_error is None:
+                        cancellation_error = error
+                except Exception as error:
+                    cleanup_errors.append(error)
+
             if not self.session_active:
+                await cleanup_step(self.stop_stage_clip())
+                if cancellation_error is not None:
+                    raise cancellation_error
+                if cleanup_errors:
+                    raise RuntimeError("SESSION_STOP_CLEANUP_FAILED") from ExceptionGroup(
+                        "Idle session stop failures", cleanup_errors
+                    )
                 return {"session_id": None, "stopped": False, "stopped_at_ms": None}
             session_id = self.session_id
-            if self.audio_pipeline is not None:
-                await self.audio_pipeline.interrupt(reason="session_stop")
-            await self._cancel_welcome_task()
-            if self.current_director is not None:
-                await self.current_director.on_exit()
-            await self.generate_review_report()
-            self.record_alert("info", "session", "直播场次已结束并自动生成复盘报告")
-            self._tts_connected = False
-            self.session_id = None
-            self.started_at_ms = None
-            await self.broadcast_snapshot()
+            director = self.current_director
+            review_error: Exception | None = None
+            try:
+                if self.audio_pipeline is not None:
+                    await cleanup_step(self.audio_pipeline.interrupt(reason="session_stop"))
+                await cleanup_step(self._cancel_welcome_task())
+                if director is not None:
+                    await cleanup_step(director.on_exit())
+                await cleanup_step(self.stop_stage_clip())
+                try:
+                    await self.generate_review_report()
+                except asyncio.CancelledError as error:
+                    if cancellation_error is None:
+                        cancellation_error = error
+                except Exception as error:
+                    review_error = error
+                    self.record_alert("warning", "session", "直播场次已结束，复盘报告生成失败")
+                else:
+                    self.record_alert("info", "session", "直播场次已结束并自动生成复盘报告")
+            finally:
+                self._tts_connected = False
+                self.session_id = None
+                self.started_at_ms = None
+                if director is not None:
+                    director.active = False
+                await cleanup_step(self.broadcast_snapshot())
+            if cancellation_error is not None:
+                raise cancellation_error
+            if cleanup_errors:
+                raise RuntimeError("SESSION_STOP_CLEANUP_FAILED") from ExceptionGroup(
+                    "Session stop failures", cleanup_errors
+                )
+            if review_error is not None:
+                raise RuntimeError("REVIEW_GENERATION_FAILED") from review_error
             return {"session_id": session_id, "stopped": True, "stopped_at_ms": timestamp_ms()}
 
     async def _speak_welcome(self, welcome_text: str) -> None:
@@ -1800,7 +1995,12 @@ class AppRuntime:
             return
         if not task.done():
             task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        results = await asyncio.gather(task, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(
+                result, asyncio.CancelledError
+            ):
+                raise result
 
     async def switch_mode(self, mode: Mode) -> dict[str, Any]:
         await self.initialize()
@@ -2125,7 +2325,7 @@ class AppRuntime:
                 reinit=True,
             )
             if applied:
-                payload = StageClipPayload(
+                clip = StageClipPayload(
                     active=False,
                     clip_id=talent["id"],
                     title=talent["name"],
@@ -2134,8 +2334,9 @@ class AppRuntime:
                     bgm_url=talent.get("bgm_url"),
                     loop=False,
                     duration_sec=talent.get("duration_sec"),
-                ).model_dump(mode="json")
-                await self.stage_hub.broadcast_stage_clip(payload)
+                )
+                payload = clip.model_dump(mode="json")
+                await self.set_active_stage_clip(clip)
                 return payload
 
             if not str(talent.get("video_url") or "").strip():
@@ -2161,7 +2362,7 @@ class AppRuntime:
             }
         )
         payload = clip.model_dump(mode="json")
-        await self.stage_hub.broadcast_stage_clip(payload)
+        await self.set_active_stage_clip(clip)
         return payload
 
     async def perform_ad_hoc_clip(self, payload: TalentPerformRequest) -> dict[str, Any]:
@@ -2179,10 +2380,8 @@ class AppRuntime:
                 "duration_sec": payload.duration_sec,
             }
         )
-        if self.stage_hub is None:
-            raise RuntimeError("SERVICE_UNAVAILABLE")
         clip_data = clip.model_dump(mode="json")
-        await self.stage_hub.broadcast_stage_clip(clip_data)
+        await self.set_active_stage_clip(clip)
         return clip_data
 
     async def broadcast_product_demo_clip(
@@ -2206,27 +2405,52 @@ class AppRuntime:
                 "duration_sec": None,
             }
         )
-        if self.stage_hub is None:
-            raise RuntimeError("SERVICE_UNAVAILABLE")
         payload = clip.model_dump(mode="json")
-        await self.stage_hub.broadcast_stage_clip(payload)
+        await self.set_active_stage_clip(clip)
         return payload
+
+    async def set_active_stage_clip(
+        self,
+        clip: StageClipPayload | None,
+    ) -> None:
+        payload = clip if clip is not None else StageClipPayload(active=False)
+        if payload.active and self.stage_hub is None:
+            raise RuntimeError("SERVICE_UNAVAILABLE")
+        self.active_stage_clip = payload if payload.active else None
+        if self.stage_hub is None:
+            return
+        await self.stage_hub.broadcast_stage_clip(payload.model_dump(mode="json"))
 
     async def stop_stage_clip(self) -> dict[str, Any]:
         payload = StageClipPayload(active=False).model_dump(mode="json")
-        if self.stage_hub is None:
-            raise RuntimeError("SERVICE_UNAVAILABLE")
-        await self.stage_hub.broadcast_stage_clip(payload)
+        errors: list[Exception] = []
+        cancellation_error: asyncio.CancelledError | None = None
+        try:
+            await self.set_active_stage_clip(None)
+        except asyncio.CancelledError as error:
+            cancellation_error = error
+        except Exception as error:
+            errors.append(error)
         if (
             self._live_engine_settings().get("enabled") is True
             and self.livetalking_client.active_sessionid is not None
             and self.livetalking_client.current_audiotype != 0
         ):
-            await self.livetalking_client.set_action(
-                self._live_engine_base_url(),
-                0,
-                reinit=False,
-            )
+            try:
+                await self.livetalking_client.set_action(
+                    self._live_engine_base_url(),
+                    0,
+                    reinit=False,
+                )
+            except asyncio.CancelledError as error:
+                if cancellation_error is None:
+                    cancellation_error = error
+            except Exception as error:
+                errors.append(error)
+        if cancellation_error is not None:
+            raise cancellation_error
+        if errors:
+            raise ExceptionGroup("Stage clip stop failed", errors)
         return payload
 
     async def pick_enabled_talent(self, category: TalentCategory) -> dict[str, Any] | None:
@@ -2431,6 +2655,8 @@ class AppRuntime:
                 payload.get("gift_name"),
                 payload.get("gift_value"),
             )
+        if self.operator_takeover_state.active:
+            return
         if self.session_active:
             if event_type in {"chat", "gift"}:
                 text_lower = text.casefold()
@@ -2648,10 +2874,13 @@ class AppRuntime:
     async def update_screen_config(
         self, payload: ScreenCaptureConfigUpdate
     ) -> dict[str, Any]:
-        self.screen_config = ScreenCaptureConfig.model_validate(model_data(payload))
+        next_config = ScreenCaptureConfig.model_validate(model_data(payload))
         if self.screen_capture is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
-        return await self.screen_capture.configure(self.screen_config.model_dump(mode="json"))
+        result = await self.screen_capture.configure(next_config.model_dump(mode="json"))
+        self.screen_config = next_config
+        await self.broadcast_snapshot()
+        return result
 
     async def upload_asset(self, category: AssetCategory, file: UploadFile) -> dict[str, Any]:
         if self.asset_store is None:
@@ -2672,36 +2901,53 @@ class AppRuntime:
             raise RuntimeError("SESSION_NOT_ACTIVE")
         data = model_data(payload)
         action = data["action"]
-        if action in {"speak_text", "mic_start"} and data.get("interrupt", True):
-            if self.stage_hub is not None:
-                await self.stop_stage_clip()
-            if self.audio_pipeline is not None:
-                await self.audio_pipeline.interrupt(reason="operator_takeover")
         now = timestamp_ms()
-        if action == "release":
-            self.operator_takeover_state = OperatorTakeover(
-                active=False,
-                action="none",
-                since_ms=None,
-            )
-        elif action == "mic_stop":
-            self.operator_takeover_state = OperatorTakeover(
-                active=True,
-                action="none",
-                since_ms=now,
-            )
-        elif action == "mic_start":
-            self.operator_takeover_state = OperatorTakeover(
-                active=True,
-                action="mic",
-                since_ms=now,
-            )
-        elif action == "speak_text":
-            self.operator_takeover_state = OperatorTakeover(
-                active=True,
-                action="speak_text",
-                since_ms=now,
-            )
+        operation_generation: int | None = None
+        async with self._takeover_lock:
+            if action == "release":
+                if (
+                    self.operator_takeover_state.active
+                    and self.operator_takeover_state.action == "speak_text"
+                    and self.audio_pipeline is not None
+                ):
+                    active_utterance_id = self.audio_pipeline.active_utterance_id
+                    if active_utterance_id is not None:
+                        await self.audio_pipeline.interrupt(
+                            reason="operator_takeover",
+                            utterance_id=active_utterance_id,
+                        )
+                self._takeover_generation += 1
+                self.operator_takeover_state = OperatorTakeover(
+                    active=False,
+                    action="none",
+                    since_ms=None,
+                )
+            else:
+                if action in {"speak_text", "mic_start"} and data.get("interrupt", True):
+                    if self.stage_hub is not None:
+                        await self.stop_stage_clip()
+                    if self.audio_pipeline is not None:
+                        await self.audio_pipeline.interrupt(reason="operator_takeover")
+                self._takeover_generation += 1
+                operation_generation = self._takeover_generation
+                if action == "mic_stop":
+                    self.operator_takeover_state = OperatorTakeover(
+                        active=True,
+                        action="none",
+                        since_ms=now,
+                    )
+                elif action == "mic_start":
+                    self.operator_takeover_state = OperatorTakeover(
+                        active=True,
+                        action="mic",
+                        since_ms=now,
+                    )
+                elif action == "speak_text":
+                    self.operator_takeover_state = OperatorTakeover(
+                        active=True,
+                        action="speak_text",
+                        since_ms=now,
+                    )
         utterance_id: str | None = None
         if action == "speak_text":
             try:
@@ -2723,9 +2969,15 @@ class AppRuntime:
                     "账户额度与网络后重试"
                 ) from error
             finally:
-                self.operator_takeover_state = OperatorTakeover(
-                    active=True, action="none", since_ms=now
-                )
+                async with self._takeover_lock:
+                    if (
+                        operation_generation == self._takeover_generation
+                        and self.operator_takeover_state.active
+                        and self.operator_takeover_state.action == "speak_text"
+                    ):
+                        self.operator_takeover_state = OperatorTakeover(
+                            active=True, action="none", since_ms=now
+                        )
                 await self.broadcast_snapshot()
         else:
             await self.broadcast_snapshot()
@@ -2766,10 +3018,16 @@ class AppRuntime:
         return {"interrupted_utterance_id": interrupted_id, "clear_audio_queue": True}
 
     async def push_screen_frame(self, frame: Mapping[str, Any]) -> None:
-        if self.screen_capture is not None:
-            normalized = await self.screen_capture.ingest_electron_frame(frame)
-            if normalized is not None and self.current_director is not None:
-                await self.current_director.on_screen_frame(normalized)
+        if self.screen_capture is None:
+            return
+        if self.screen_config.capture_source == "backend_mss":
+            director = self.directors.get("GAMING") if self.mode == "GAMING" else None
+            if director is not None:
+                await director.on_screen_frame(frame)
+            return
+        normalized = await self.screen_capture.ingest_electron_frame(frame)
+        if normalized is not None and self.current_director is not None:
+            await self.current_director.on_screen_frame(normalized)
 
     async def push_voice_pcm(
         self,
@@ -2778,8 +3036,16 @@ class AppRuntime:
         is_speech_end: bool = False,
     ) -> None:
         if source == "operator_mic":
+            if (
+                self.mode != "VOICE_CHAT"
+                or not self.operator_takeover_state.active
+                or self.operator_takeover_state.action != "mic"
+            ):
+                return
             director = self.directors.get("VOICE_CHAT")
-        elif self.mode == "VOICE_CHAT":
+        elif source == "viewer_mic":
+            if self.operator_takeover_state.active or self.mode != "VOICE_CHAT":
+                return
             director = self.current_director
         else:
             director = None
@@ -2803,22 +3069,32 @@ class AppRuntime:
 
     async def snapshot(self) -> dict[str, Any]:
         await self.initialize()
+        from backend.directors.ecommerce import EcommerceDirector
         from backend.directors.story import StoryDirector
 
-        active_product = (
-            self.current_director.active_product
-            if self.mode == "ECOMMERCE" and self.current_director is not None
-            else None
-        )
+        ecommerce_director = self.directors.get("ECOMMERCE")
+        if self.mode == "ECOMMERCE" and isinstance(ecommerce_director, EcommerceDirector):
+            active_product = ecommerce_director.active_product
+            current_slot_index = ecommerce_director.slot_index if active_product is not None else 0
+        else:
+            active_product = None
+            current_slot_index = 0
         story_director = self.directors.get("STORY")
         story_state = (
             story_director.story_state if isinstance(story_director, StoryDirector) else None
         )
         payload = {
             "session_active": self.session_active,
+            "started_at_ms": self.started_at_ms,
             "mode": self.mode,
             "avatar": self.avatar.model_dump(mode="json"),
             "active_product": active_product,
+            "current_slot_index": current_slot_index,
+            "active_stage_clip": (
+                self.active_stage_clip.model_dump(mode="json")
+                if self.active_stage_clip is not None
+                else None
+            ),
             "story_state": story_state,
             "danmaku_connected": bool(self.danmaku_hub and self.danmaku_hub.connected),
             "screen_capture_config": self.screen_config.model_dump(mode="json"),
@@ -2905,6 +3181,7 @@ class AppRuntime:
                 continue
             if (
                 self.session_active
+                and not self.operator_takeover_state.active
                 and self.current_director is not None
                 and (self._welcome_task is None or self._welcome_task.done())
             ):

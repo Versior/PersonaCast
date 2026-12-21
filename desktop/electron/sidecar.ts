@@ -711,7 +711,7 @@ export class SidecarManager {
       const health = await readHealth();
       if (
         health &&
-        contractMajorVersion(health.contract_version) === "1" &&
+        contractMajorVersion(health.contract_version) === "2" &&
         health.version === this.appVersion
       ) {
         this.adoptedProcess = true;
@@ -971,7 +971,7 @@ export class SidecarManager {
         lastHealth &&
         (lastHealth.status === "ok" || lastHealth.status === "degraded") &&
         lastHealth.version === this.appVersion &&
-        contractMajorVersion(lastHealth.contract_version) === "1"
+        contractMajorVersion(lastHealth.contract_version) === "2"
       ) {
         return;
       }

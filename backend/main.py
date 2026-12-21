@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from backend import CONTRACT_VERSION
 from backend.runtime import AppRuntime
 from backend.routers import ApiRouterError, api_error, error_response, map_exception
 from backend.routers.assets import router as assets_router
@@ -41,7 +42,6 @@ from backend.routers.viewers import router as viewers_router
 from backend.services.platform_catalog import BRIDGE_ALLOWED_ORIGINS
 
 APP_VERSION = os.environ.get("PERSONACAST_APP_VERSION", "1.0.0")
-CONTRACT_VERSION = "1.0.0"
 
 
 def _static_root() -> Path:

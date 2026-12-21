@@ -257,6 +257,7 @@ export function LiveStage() {
         clearOverlayTimer('show_coupon');
         const previousSnapshot = snapshotRef.current;
         snapshotRef.current = message.payload;
+        setActiveStageClip(message.payload.active_stage_clip);
         updateProduct(
           message.payload.active_product,
           message.payload.mode === 'ECOMMERCE' &&

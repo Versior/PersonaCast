@@ -635,6 +635,7 @@ export type DanmakuDropReason =
   | "ttl_expired"
   | "p2_aggregated"
   | "p2_queue_full"
+  | "queue_full"
   | "duplicate"
   | "blocked";
 
@@ -702,9 +703,12 @@ export type BroadcastPrepareResponse = ApiResponse<BroadcastPrepareData>;
 
 export interface StateSnapshot {
   session_active: boolean;
+  started_at_ms: number | null;
   mode: Mode;
   avatar: AvatarState;
   active_product: Product | null;
+  current_slot_index: number;
+  active_stage_clip: StageClipPayload | null;
   story_state: StoryState | null;
   danmaku_connected: boolean;
   screen_capture_config: ScreenCaptureConfig;

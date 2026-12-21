@@ -439,153 +439,162 @@ export function OperatorPanel({
   const meterStatus = !mic ? '待机' : meterLevel >= 0.08 ? '正在说话' : '安静';
 
   return (
-    <section className="pc-panel">
-      <div className="pc-heading">
-        <h2>人工接管</h2>
+    <section className="pc-panel pc-operator-panel" aria-labelledby="pc-operator-title">
+      <header className="pc-heading pc-operator-heading">
+        <div><h2 id="pc-operator-title">人工接管</h2><p className="pc-muted">管理人工播报、暖场轮播、麦克风和直播安全规则。</p></div>
         <span className={`pc-status ${takeover.active ? 'pc-status-live' : ''}`}>
           {takeoverLabel}
         </span>
-      </div>
+      </header>
       {!sessionActive && <p className="pc-session-hint" role="status">当前尚未开播，点击右上角「开始直播」后即可启用快捷话术、定时暖场、代说与麦克风接管。</p>}
-      <form onSubmit={speak} className="pc-form">
-        <label>
-          代说文本
-          <textarea
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            rows={4}
-            maxLength={1000}
-            required
-            placeholder="输入主播要说的话"
-          />
-        </label>
-        <div className="pc-fields">
+      <form onSubmit={speak} className="pc-form pc-operator-form">
+        <section className="pc-operator-section pc-operator-speech" aria-labelledby="pc-operator-speech-title">
+          <div className="pc-operator-section-heading"><h3 id="pc-operator-speech-title">人工播报</h3><span className="pc-muted">P0 立即打断 · P1 不主动打断</span></div>
           <label>
-            优先级
-            <select value={priority} onChange={(event) => setPriority(event.target.value as 'P0' | 'P1')}>
-              <option value="P0">P0 · 立即打断</option>
-              <option value="P1">P1 · 不主动打断</option>
-            </select>
+            代说文本
+            <textarea
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              rows={4}
+              maxLength={1000}
+              required
+              placeholder="输入主播要说的话"
+              />
           </label>
-          <label>
-            情绪
-            <select value={emotion} onChange={(event) => setEmotion(event.target.value as Emotion)}>
-              {EMOTIONS.map((item) => <option key={item} value={item}>{EMOTION_LABELS[item]}</option>)}
-            </select>
-          </label>
-          <label>
-            动作
-            <select value={motion} onChange={(event) => setMotion(event.target.value as Motion)}>
-              {MOTIONS.map((item) => <option key={item} value={item}>{MOTION_LABELS[item]}</option>)}
-            </select>
-          </label>
-          <label>
-            界面
-            <select value={ui} onChange={(event) => setUi(event.target.value as UI)}>
-              {UIS.map((item) => <option key={item}>{item}</option>)}
-            </select>
-          </label>
-        </div>
-        <div className="pc-quick-phrases" aria-label="快捷话术">
-          <h3>快捷话术</h3>
-          <div className="pc-phrase-list">
-            {QUICK_PHRASES.map((phrase) => <button
-              type="button"
-              key={phrase.id}
-              aria-busy={busy}
-              title={!sessionActive ? '请先点击右上角「开始直播」' : undefined}
-              disabled={busy || !sessionActive || takeover.action === 'mic'}
-              onClick={() => speakPhrase(phrase)}
-            >{phrase.label}</button>)}
-            {customPhrases.map((phrase, index) => <div className="pc-custom-phrase" key={phrase.id}>
-              <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={busy || !sessionActive || takeover.action === 'mic'} onClick={() => speakPhrase(phrase)}>{phrase.label}</button>
-              <button type="button" aria-label={`删除快捷话术：${phrase.label}`} disabled={busy} onClick={() => removeCustomPhrase(index)}>删除</button>
-            </div>)}
-          </div>
-          <div className="pc-custom-phrase-form">
-            <label>话术名称<input value={newPhraseLabel} onChange={(event) => setNewPhraseLabel(event.target.value)} maxLength={40} /></label>
-            <label>播报内容<input value={newPhraseText} onChange={(event) => setNewPhraseText(event.target.value)} maxLength={200} /></label>
-            <label>情绪<select value={newPhraseEmotion} onChange={(event) => setNewPhraseEmotion(event.target.value as Emotion)}>
-              {EMOTIONS.map((item) => <option key={item} value={item}>{EMOTION_LABELS[item]}</option>)}
-            </select></label>
-            <label>动作<select value={newPhraseMotion} onChange={(event) => setNewPhraseMotion(event.target.value as Motion)}>
-              {MOTIONS.map((item) => <option key={item} value={item}>{MOTION_LABELS[item]}</option>)}
-            </select></label>
-            <button type="button" title={!newPhraseLabel.trim() || !newPhraseText.trim() ? '请填写按钮标签与话术内容' : customPhrases.length >= 30 ? '最多可保存 30 条自定义快捷话术' : undefined} disabled={busy || !newPhraseLabel.trim() || !newPhraseText.trim() || customPhrases.length >= 30} onClick={addCustomPhrase}>添加</button>
-          </div>
-        </div>
-        <section className="pc-auto-broadcast" aria-label="定时暖场自动轮播">
-          <div className="pc-heading">
-            <h3>定时暖场自动轮播</h3>
-            {autoEnabled && countdown !== null && selectedPhrases.length > 0 && <span className="pc-countdown-badge">距下次播报 {countdown}s · {randomRotation ? '随机防复读' : `下一条：${selectedPhrases[rotationIndexRef.current % selectedPhrases.length]?.label}`}</span>}
-          </div>
-          <div className="pc-auto-phrase-grid">
-            {allPhrases.map((phrase) => <label key={phrase.id}>
-              <input type="checkbox" checked={selectedPhraseIds.includes(phrase.id)} onChange={(event) => {
-                const checked = event.currentTarget.checked;
-                setSelectedPhraseIds((current) => checked ? [...current, phrase.id] : current.filter((id) => id !== phrase.id));
-              }} />
-              <span>{phrase.label}</span>
-            </label>)}
-          </div>
-          <div className="pc-auto-controls">
-            <label>播报间隔
-              <select value={intervalSec} onChange={(event) => setIntervalSec(Number(event.target.value))}>
-                {[15, 30, 45, 60, 120, 180, 300].map((seconds) => <option key={seconds} value={seconds}>{seconds} 秒</option>)}
+          <div className="pc-fields">
+            <label>
+              优先级
+              <select value={priority} onChange={(event) => setPriority(event.target.value as 'P0' | 'P1')}>
+                <option value="P0">P0 · 立即打断</option>
+                <option value="P1">P1 · 不主动打断</option>
               </select>
             </label>
-            <label className="pc-check"><input type="checkbox" checked={randomRotation} onChange={(event) => setRandomRotation(event.target.checked)} />随机防复读</label>
-            <button type="button" className={autoEnabled ? 'pc-danger' : 'pc-primary'} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={!autoEnabled && (!sessionActive || mic || takeover.action === 'mic' || selectedPhrases.length === 0)} onClick={() => { setCountdown(null); setAutoEnabled((enabled) => !enabled); }}>
-              {autoEnabled ? '停止暖场' : '开启定时暖场'}
-            </button>
+            <label>
+              情绪
+              <select value={emotion} onChange={(event) => setEmotion(event.target.value as Emotion)}>
+                {EMOTIONS.map((item) => <option key={item} value={item}>{EMOTION_LABELS[item]}</option>)}
+              </select>
+            </label>
+            <label>
+              动作
+              <select value={motion} onChange={(event) => setMotion(event.target.value as Motion)}>
+                {MOTIONS.map((item) => <option key={item} value={item}>{MOTION_LABELS[item]}</option>)}
+              </select>
+            </label>
+            <label>
+              界面
+              <select value={ui} onChange={(event) => setUi(event.target.value as UI)}>
+                {UIS.map((item) => <option key={item}>{item}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="pc-form-footer pc-form-footer--end">
+            <button className="pc-primary" type="submit" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={busy || !sessionActive || takeover.action === 'mic'}>代说</button>
           </div>
         </section>
-        <div className={`pc-vu-meter ${mic ? 'is-active' : ''}`} role="meter" aria-label={`麦克风输入电平：${meterStatus}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meterLevel * 100)}>
-          <span>麦克风电平 · <b role="status" aria-live="polite">{meterStatus}</b></span>
-          <div><i style={{ width: `${meterLevel * 100}%` }} /><em style={{ left: `${meterPeak * 100}%` }} /></div>
-        </div>
-        <div className="pc-form-footer pc-form-footer--end">
-          <div className="pc-form-footer-actions">
-            <button className="pc-primary" type="submit" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={busy || !sessionActive || takeover.action === 'mic'}>
-              代说
-            </button>
-            {takeover.action === 'mic' || mic ? (
-              <button type="button" aria-busy={busy} disabled={busy} onClick={() => void action(() => stopMic('mic_stop'))}>
-                停麦
-              </button>
-            ) : (
-              <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : !connected ? '本地服务连接后可接管麦克风' : undefined} disabled={busy || !sessionActive || !connected} onClick={() => void action(startMic)}>
-                开麦
-              </button>
-            )}
-            <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : '结束人工接管，恢复 AI 自主播报'} disabled={busy || !takeover.active} onClick={() => void action(() => stopMic('release'))}>
-              释放接管
-            </button>
-            <button
-              type="button"
-              className="pc-danger"
-              aria-busy={busy}
-              title={!sessionActive ? '请先点击右上角「开始直播」' : undefined}
-              disabled={busy || !sessionActive}
-              onClick={() => void action(interrupt)}
-            >
-              P0 立即打断 <kbd>⌘/Ctrl + Shift + X</kbd>
-            </button>
+        <section className="pc-operator-section pc-operator-warmup" aria-labelledby="pc-operator-warmup-title">
+          <div className="pc-operator-section-heading"><h3 id="pc-operator-warmup-title">快捷话术与暖场</h3><span className="pc-muted">手动触发或按间隔自动轮播</span></div>
+          <div className="pc-quick-phrases" aria-label="快捷话术">
+            <div className="pc-phrase-list">
+              {QUICK_PHRASES.map((phrase) => <button
+                  type="button"
+                  key={phrase.id}
+                  aria-busy={busy}
+                  title={!sessionActive ? '请先点击右上角「开始直播」' : undefined}
+                  disabled={busy || !sessionActive || takeover.action === 'mic'}
+                  onClick={() => speakPhrase(phrase)}
+                  >{phrase.label}</button>)}
+              {customPhrases.map((phrase, index) => <div className="pc-custom-phrase" key={phrase.id}>
+                  <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={busy || !sessionActive || takeover.action === 'mic'} onClick={() => speakPhrase(phrase)}>{phrase.label}</button>
+                  <button type="button" aria-label={`删除快捷话术：${phrase.label}`} disabled={busy} onClick={() => removeCustomPhrase(index)}>删除</button>
+                </div>)}
+            </div>
+            <div className="pc-custom-phrase-form">
+              <label>话术名称<input value={newPhraseLabel} onChange={(event) => setNewPhraseLabel(event.target.value)} maxLength={40} /></label>
+              <label>播报内容<input value={newPhraseText} onChange={(event) => setNewPhraseText(event.target.value)} maxLength={200} /></label>
+              <label>情绪<select value={newPhraseEmotion} onChange={(event) => setNewPhraseEmotion(event.target.value as Emotion)}>
+                  {EMOTIONS.map((item) => <option key={item} value={item}>{EMOTION_LABELS[item]}</option>)}
+                </select></label>
+              <label>动作<select value={newPhraseMotion} onChange={(event) => setNewPhraseMotion(event.target.value as Motion)}>
+                  {MOTIONS.map((item) => <option key={item} value={item}>{MOTION_LABELS[item]}</option>)}
+                </select></label>
+              <button type="button" title={!newPhraseLabel.trim() || !newPhraseText.trim() ? '请填写按钮标签与话术内容' : customPhrases.length >= 30 ? '最多可保存 30 条自定义快捷话术' : undefined} disabled={busy || !newPhraseLabel.trim() || !newPhraseText.trim() || customPhrases.length >= 30} onClick={addCustomPhrase}>添加</button>
+            </div>
           </div>
-        </div>
+          <section className="pc-auto-broadcast" aria-label="定时暖场自动轮播">
+            <div className="pc-heading">
+              <h3>定时暖场自动轮播</h3>
+              {autoEnabled && countdown !== null && selectedPhrases.length > 0 && <span className="pc-countdown-badge">距下次播报 {countdown}s · {randomRotation ? '随机防复读' : `下一条：${selectedPhrases[rotationIndexRef.current % selectedPhrases.length]?.label}`}</span>}
+            </div>
+            <div className="pc-auto-phrase-grid">
+              {allPhrases.map((phrase) => <label key={phrase.id}>
+                  <input type="checkbox" checked={selectedPhraseIds.includes(phrase.id)} onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        setSelectedPhraseIds((current) => checked ? [...current, phrase.id] : current.filter((id) => id !== phrase.id));
+                      }} />
+                  <span>{phrase.label}</span>
+                </label>)}
+            </div>
+            <div className="pc-auto-controls">
+              <label>播报间隔
+                <select value={intervalSec} onChange={(event) => setIntervalSec(Number(event.target.value))}>
+                  {[15, 30, 45, 60, 120, 180, 300].map((seconds) => <option key={seconds} value={seconds}>{seconds} 秒</option>)}
+                </select>
+              </label>
+              <label className="pc-check"><input type="checkbox" checked={randomRotation} onChange={(event) => setRandomRotation(event.target.checked)} />随机防复读</label>
+              <button type="button" className={autoEnabled ? 'pc-danger' : 'pc-primary'} title={!sessionActive ? '请先点击右上角「开始直播」' : undefined} disabled={!autoEnabled && (!sessionActive || mic || takeover.action === 'mic' || selectedPhrases.length === 0)} onClick={() => { setCountdown(null); setAutoEnabled((enabled) => !enabled); }}>
+                {autoEnabled ? '停止暖场' : '开启定时暖场'}
+              </button>
+            </div>
+          </section>
+        </section>
+        <section className="pc-operator-section pc-operator-mic" aria-labelledby="pc-operator-mic-title">
+          <div className="pc-operator-section-heading"><h3 id="pc-operator-mic-title">麦克风接管</h3><span className="pc-muted">接管后由运营实时说话，释放后恢复 AI 自主播报。</span></div>
+          <div className={`pc-vu-meter ${mic ? 'is-active' : ''}`} role="meter" aria-label={`麦克风输入电平：${meterStatus}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meterLevel * 100)}>
+            <span>麦克风电平 · <b role="status" aria-live="polite">{meterStatus}</b></span>
+            <div><i style={{ width: `${meterLevel * 100}%` }} /><em style={{ left: `${meterPeak * 100}%` }} /></div>
+          </div>
+          <div className="pc-form-footer pc-form-footer--end">
+            <div className="pc-form-footer-actions">
+              {takeover.action === 'mic' || mic ? (
+                <button type="button" aria-busy={busy} disabled={busy} onClick={() => void action(() => stopMic('mic_stop'))}>
+                  停麦
+                </button>
+              ) : (
+                <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : !connected ? '本地服务连接后可接管麦克风' : undefined} disabled={busy || !sessionActive || !connected} onClick={() => void action(startMic)}>
+                  开麦
+                </button>
+              )}
+              <button type="button" aria-busy={busy} title={!sessionActive ? '请先点击右上角「开始直播」' : '结束人工接管，恢复 AI 自主播报'} disabled={busy || !takeover.active} onClick={() => void action(() => stopMic('release'))}>
+                释放接管
+              </button>
+            </div>
+          </div>
+        </section>
       </form>
       {error && <p className="pc-error" role="alert">{error}</p>}
-      <section className="pc-banned-card" aria-label="自定义行业违禁词">
-        <div className="pc-heading"><div><h3>自定义行业违禁词（防封号实时拦截）</h3><p className="pc-muted">保存前会自动去重，支持逗号、中文逗号和换行分隔。</p></div></div>
+      <section className="pc-operator-section pc-operator-safety pc-banned-card" aria-labelledby="pc-operator-safety-title">
+        <div className="pc-operator-section-heading"><div><h3 id="pc-operator-safety-title">安全设置</h3><p className="pc-muted">自定义行业违禁词会在直播中实时拦截。</p></div></div>
+        <span className="pc-operator-banned-label">自定义行业违禁词（逗号、中文逗号或换行分隔）</span>
         <textarea rows={3} disabled={bannedBusy} value={bannedWordsText} onChange={(event) => setBannedWordsText(event.target.value)} placeholder="第一, 最强, 根治, 加微信" />
         <div className="pc-banned-footer">
           {bannedError && <p className="pc-error" role="alert">{bannedError}</p>}
           {bannedFeedback && <p className="pc-good" role="status">{bannedFeedback}</p>}
           <button type="button" className="pc-primary" aria-busy={bannedBusy} disabled={bannedBusy} onClick={() => void saveBannedWords()}>{bannedBusy ? '保存中…' : '保存违禁词'}</button>
         </div>
+        <button
+          type="button"
+          className="pc-danger"
+          aria-busy={busy}
+          title={!sessionActive ? '请先点击右上角「开始直播」' : undefined}
+          disabled={busy || !sessionActive}
+          onClick={() => void action(interrupt)}
+        >
+          P0 立即打断 <kbd>⌘/Ctrl + Shift + X</kbd>
+        </button>
       </section>
-      <section className="pc-shortcut-strip" aria-label="快捷键速查">
-        <h3>快捷键速查</h3>
+      <section className="pc-operator-section pc-shortcut-strip" aria-label="快捷键速查">
+        <div className="pc-operator-section-heading"><h3>快捷键</h3></div>
         <span><kbd>⌘/Ctrl+Shift+X</kbd> 全局急停</span>
         <span><kbd>⌘/Ctrl+Shift+P</kbd> 1080p 舞台</span>
         <span><kbd>⌘/Ctrl+Shift+T</kbd> 透明桌面挂件</span>

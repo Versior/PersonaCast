@@ -136,6 +136,10 @@ def map_exception(exc: Exception) -> ApiRouterError:
     if isinstance(exc, RuntimeError):
         runtime_message = str(exc)
         runtime_code = runtime_message.split(":", 1)[0]
+        if runtime_code == "SESSION_STOP_CLEANUP_FAILED":
+            return api_error("INTERNAL_ERROR", "会话已停止，但清理过程未全部完成")
+        if runtime_code == "REVIEW_GENERATION_FAILED":
+            return api_error("INTERNAL_ERROR", "会话已停止，但复盘报告生成失败")
         if runtime_code == "CONFIG_INCOMPLETE" and ":" in runtime_message:
             missing = runtime_message.partition(":")[2].split(",")
             return api_error(

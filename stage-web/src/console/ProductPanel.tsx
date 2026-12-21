@@ -43,7 +43,9 @@ function parseKeywords(value: string): string[] {
 
 export function ProductPanel({ products, activeProductId, onChanged }: ProductPanelProps) {
   const [activeTab, setActiveTab] = useState<'products' | 'knowledge'>('products');
-  const [selected, setSelected] = useState<Product | null>(products[0] ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(products[0]?.id ?? null);
+  const [selectedOverride, setSelectedOverride] = useState<Product | null>(null);
+  const selected = selectedOverride ?? products.find((product) => product.id === selectedId) ?? null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [knowledgeEntries, setKnowledgeEntries] = useState<KnowledgeEntry[]>([]);
@@ -55,10 +57,14 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
   const [knowledgeFeedback, setKnowledgeFeedback] = useState('');
 
   useEffect(() => {
-    if (selected?.id && !products.some((product) => product.id === selected.id)) {
-      setSelected(products[0] ?? null);
+    if (selectedId === '') return;
+    if (selectedId && products.some((product) => product.id === selectedId)) {
+      if (selectedOverride?.id === selectedId) setSelectedOverride(null);
+      return;
     }
-  }, [products, selected]);
+    if (selectedOverride?.id === selectedId) return;
+    setSelectedId(products[0]?.id ?? null);
+  }, [products, selectedId, selectedOverride]);
 
   useEffect(() => {
     if (activeTab !== 'knowledge' || knowledgeLoaded) return;
@@ -211,7 +217,8 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
       const result = current?.id
         ? await api.updateProduct(current.id, body)
         : await api.createProduct(body);
-      setSelected(result.product);
+      setSelectedId(result.product.id);
+      setSelectedOverride(result.product);
       onChanged();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -221,7 +228,8 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
   }
 
   function newProduct() {
-    setSelected({
+    setSelectedId('');
+    setSelectedOverride({
       id: '',
       name: '',
       price: 0,
@@ -239,6 +247,7 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
 
   function uploadImage(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
     const form = event.currentTarget.form;
     const imageField = form?.elements.namedItem('image_url');
     if (!file || !(imageField instanceof HTMLInputElement)) return;
@@ -318,11 +327,11 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
           {products.map((product) => (
             <button
               type="button"
-              className={`pc-product-row ${selected?.id === product.id ? 'is-selected' : ''}`}
+              className={`pc-product-row ${selectedId === product.id ? 'is-selected' : ''}`}
               aria-current={activeProductId === product.id ? 'true' : undefined}
               disabled={busy}
               key={product.id}
-              onClick={() => setSelected(product)}
+              onClick={() => { setSelectedId(product.id); setSelectedOverride(null); }}
             >
               {product.image_url ? <img src={mediaUrl(product.image_url)} alt="" /> : <span className="pc-image-placeholder">—</span>}
               <span>
@@ -336,66 +345,82 @@ export function ProductPanel({ products, activeProductId, onChanged }: ProductPa
         {selected && (
           <form key={selected.id || 'new-product'} className="pc-form pc-editor" onSubmit={(event) => void save(event)}>
             <h3>{selected.id ? '编辑商品' : '新商品'}</h3>
-            <div className="pc-fields">
-              <label className="pc-wide">商品名<input name="name" required maxLength={120} disabled={busy} defaultValue={selected.name} /></label>
+            <div className="pc-product-section pc-product-section--identity">
+              <div className="pc-panel-section-heading"><h4>商品资料</h4></div>
+              <div className="pc-fields">
+                <label className="pc-wide">商品名<input name="name" required maxLength={120} disabled={busy} defaultValue={selected.name} /></label>
+              </div>
+            </div>
+            <div className="pc-product-section">
+              <div className="pc-panel-section-heading"><h4>价格库存</h4></div>
               <div className="pc-fields-4">
                 <label>售价 (¥)<input name="price" type="number" min={0} step={0.01} required disabled={busy} defaultValue={selected.price} /></label>
                 <label>划线价 (¥)<input name="original_price" type="number" min={0} step={0.01} required disabled={busy} defaultValue={selected.original_price} /></label>
                 <label>库存（留空不限）<input name="stock" type="number" min={0} step={1} disabled={busy} defaultValue={selected.stock ?? ''} /></label>
                 <label>槽位<input name="slot_index" type="number" min={0} max={99} required disabled={busy} defaultValue={selected.slot_index} /></label>
               </div>
-              <label>优惠券文案<input name="coupon_text" maxLength={64} disabled={busy} defaultValue={selected.coupon_text} /></label>
-              <div className="pc-product-image-field">
-                <label htmlFor="product-image-url">商品图 URL</label>
-                <div className="pc-product-image-control">
-                  <input
-                    id="product-image-url"
-                    name="image_url"
-                    required
-                    maxLength={1000}
-                    disabled={busy}
-                    defaultValue={selected.image_url}
-                  />
-                  <label className="pc-upload" aria-busy={busy}>
-                    上传商品图
-                    <input type="file" accept="image/*" disabled={busy} onChange={uploadImage} />
-                  </label>
-                </div>
+            </div>
+            <div className="pc-product-section">
+              <div className="pc-panel-section-heading"><h4>优惠与卖点</h4></div>
+              <div className="pc-fields">
+                <label>优惠券文案<input name="coupon_text" maxLength={64} disabled={busy} defaultValue={selected.coupon_text} /></label>
+                <label className="pc-wide">卖点（每行一条）<textarea name="selling_points" rows={4} maxLength={960} disabled={busy} defaultValue={selected.selling_points.join('\n')} /></label>
               </div>
-              <label className="pc-wide">卖点（每行一条）<textarea name="selling_points" rows={4} maxLength={960} disabled={busy} defaultValue={selected.selling_points.join('\n')} /></label>
-              <div className="pc-product-video-grid">
-                <div className="pc-product-video-field">
-                  <label htmlFor="product-showcase-video">展示商品视频（拿起/特写演示）</label>
-                  <div className="pc-product-video-control">
+            </div>
+            <div className="pc-product-section">
+              <div className="pc-panel-section-heading"><h4>素材</h4></div>
+              <div className="pc-fields">
+                <div className="pc-product-image-field">
+                  <label htmlFor="product-image-url">商品图 URL</label>
+                  <div className="pc-product-image-control">
                     <input
-                      id="product-showcase-video"
-                      name="showcase_video_url"
+                      id="product-image-url"
+                      name="image_url"
+                      required
                       maxLength={1000}
                       disabled={busy}
-                      defaultValue={selected.showcase_video_url ?? ''}
+                      defaultValue={selected.image_url}
                     />
                     <label className="pc-upload" aria-busy={busy}>
-                      上传
-                      <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" disabled={busy} onChange={(event) => uploadVideo(event, 'showcase_video_url')} />
+                      上传商品图
+                      <input type="file" accept="image/*" disabled={busy} onChange={uploadImage} />
                     </label>
-                    <button className="pc-compact" type="button" aria-busy={busy} disabled={busy} onClick={(event) => void previewVideo(event, 'showcase')}>试播</button>
                   </div>
                 </div>
-                <div className="pc-product-video-field">
-                  <label htmlFor="product-usage-video">使用商品视频（佩戴/实测演示）</label>
-                  <div className="pc-product-video-control">
-                    <input
-                      id="product-usage-video"
-                      name="usage_video_url"
-                      maxLength={1000}
-                      disabled={busy}
-                      defaultValue={selected.usage_video_url ?? ''}
-                    />
-                    <label className="pc-upload" aria-busy={busy}>
-                      上传
-                      <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" disabled={busy} onChange={(event) => uploadVideo(event, 'usage_video_url')} />
-                    </label>
-                    <button className="pc-compact" type="button" aria-busy={busy} disabled={busy} onClick={(event) => void previewVideo(event, 'usage')}>试播</button>
+                <div className="pc-product-video-grid">
+                  <div className="pc-product-video-field">
+                    <label htmlFor="product-showcase-video">展示商品视频（拿起/特写演示）</label>
+                    <div className="pc-product-video-control">
+                      <input
+                        id="product-showcase-video"
+                        name="showcase_video_url"
+                        maxLength={1000}
+                        disabled={busy}
+                        defaultValue={selected.showcase_video_url ?? ''}
+                      />
+                      <label className="pc-upload" aria-busy={busy}>
+                        上传
+                        <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" disabled={busy} onChange={(event) => uploadVideo(event, 'showcase_video_url')} />
+                      </label>
+                      <button className="pc-compact" type="button" aria-busy={busy} disabled={busy} onClick={(event) => void previewVideo(event, 'showcase')}>试播</button>
+                    </div>
+                  </div>
+                  <div className="pc-product-video-field">
+                    <label htmlFor="product-usage-video">使用商品视频（佩戴/实测演示）</label>
+                    <div className="pc-product-video-control">
+                      <input
+                        id="product-usage-video"
+                        name="usage_video_url"
+                        maxLength={1000}
+                        disabled={busy}
+                        defaultValue={selected.usage_video_url ?? ''}
+                      />
+                      <label className="pc-upload" aria-busy={busy}>
+                        上传
+                        <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" disabled={busy} onChange={(event) => uploadVideo(event, 'usage_video_url')} />
+                      </label>
+                      <button className="pc-compact" type="button" aria-busy={busy} disabled={busy} onClick={(event) => void previewVideo(event, 'usage')}>试播</button>
+                    </div>
                   </div>
                 </div>
               </div>

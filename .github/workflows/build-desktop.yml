@@ -28,16 +28,20 @@ jobs:
   verify-and-prepare:
     name: Verify and prepare
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      release_tag: ${{ steps.prepare-release.outputs.release_tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Verify workflow mirror
+        shell: bash
+        run: |
+          if ! cmp -s .github/workflows/build-desktop.yml deploy/workflows/build-desktop.yml; then
+            echo "The deploy workflow mirror differs from the active GitHub workflow." >&2
+            exit 1
+          fi
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
 
@@ -47,12 +51,24 @@ jobs:
           python -m compileall -q backend
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
+      - name: Verify release tag matches desktop version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          package_version="$(node -p "require('./desktop/package.json').version")"
+          if [[ "${tag_version}" != "${package_version}" ]]; then
+            echo "Release tag v${tag_version} does not match desktop/package.json version ${package_version}." >&2
+            exit 1
+          fi
+
       - name: Set up pnpm 9
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
           version: 9
 
@@ -94,41 +110,25 @@ jobs:
       - name: Build desktop TypeScript
         run: pnpm --dir desktop build
 
-      - name: Prepare GitHub Release
-        id: prepare-release
-        if: github.event_name != 'pull_request'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            if ! gh release view "${TAG}" >/dev/null 2>&1; then
-              gh release create "${TAG}" --title "${TAG}" --generate-notes
-            fi
-          else
-            TAG="latest-build"
-            if gh release view "${TAG}" >/dev/null 2>&1; then
-              gh release edit "${TAG}" --target "${GITHUB_SHA}" --title "PersonaCast Latest Build" --notes "Latest build for commit ${GITHUB_SHA}" --prerelease --latest=false
-            else
-              gh release create "${TAG}" --target "${GITHUB_SHA}" --prerelease --latest=false --title "PersonaCast Latest Build" --notes "Latest build for commit ${GITHUB_SHA}"
-            fi
-          fi
-          echo "release_tag=${TAG}" >> "${GITHUB_OUTPUT}"
+      - name: Upload stage-web bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stage-web-dist
+          path: stage-web/dist
+          if-no-files-found: error
+          retention-days: 7
 
   package-macos:
     name: Package macOS arm64
     needs: verify-and-prepare
+    if: github.event_name != 'pull_request'
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
-    permissions:
-      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
 
@@ -142,27 +142,20 @@ jobs:
           python -m pip install --no-cache-dir pyinstaller
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
       - name: Set up pnpm 9
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
           version: 9
 
-      - name: Install stage-web dependencies
-        working-directory: stage-web
-        shell: bash
-        run: |
-          if [ -f pnpm-lock.yaml ]; then
-            pnpm install --frozen-lockfile
-          else
-            pnpm install --no-frozen-lockfile
-          fi
-
-      - name: Build stage-web
-        run: pnpm --dir stage-web build
+      - name: Download stage-web bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: stage-web-dist
+          path: stage-web/dist
 
       - name: Prepare backend static assets
         run: node deploy/scripts/prepare-static.mjs
@@ -205,42 +198,25 @@ jobs:
           fi
           pnpm --dir desktop package:mac
 
-      - name: Upload macOS installers to GitHub Release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.verify-and-prepare.outputs.release_tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(desktop/release/PersonaCast-macOS-arm64.{dmg,zip})
-          if (( ${#files[@]} == 0 )); then
-            echo "No macOS installers found in desktop/release." >&2
-            exit 1
-          fi
-          for file in \
-            desktop/release/PersonaCast-macOS-arm64.dmg \
-            desktop/release/PersonaCast-macOS-arm64.zip; do
-            if [[ ! -f "${file}" ]]; then
-              echo "Missing required macOS installer: ${file}" >&2
-              exit 1
-            fi
-          done
-          gh release upload "${RELEASE_TAG}" "${files[@]}" --clobber
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PersonaCast-macOS-arm64
+          path: desktop/release/PersonaCast-macOS-arm64.*
+          if-no-files-found: error
+          retention-days: 14
 
   package-windows:
     name: Package Windows x64
     needs: verify-and-prepare
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
-    permissions:
-      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
 
@@ -255,28 +231,20 @@ jobs:
           python -m pip install --no-cache-dir pyinstaller
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
       - name: Set up pnpm 9
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
           version: 9
 
-      - name: Install stage-web dependencies
-        working-directory: stage-web
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          if (Test-Path pnpm-lock.yaml) {
-            pnpm install --frozen-lockfile
-          } else {
-            pnpm install --no-frozen-lockfile
-          }
-
-      - name: Build stage-web
-        run: pnpm --dir stage-web build
+      - name: Download stage-web bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: stage-web-dist
+          path: stage-web/dist
 
       - name: Prepare backend static assets
         run: node deploy/scripts/prepare-static.mjs
@@ -316,22 +284,70 @@ jobs:
           }
           pnpm --dir desktop package:win
 
-      - name: Upload Windows installers to GitHub Release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.verify-and-prepare.outputs.release_tag }}
-        shell: pwsh
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: PersonaCast-Windows-x64
+          path: desktop/release/PersonaCast-Windows-x64-*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs:
+      - package-macos
+      - package-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: PersonaCast-macOS-arm64
+          path: release-assets
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: PersonaCast-Windows-x64
+          path: release-assets
+
+      - name: Verify release assets
+        working-directory: release-assets
+        shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
-          $files = @(
-            Get-ChildItem -Path "desktop/release" -Filter "PersonaCast-Windows-x64-*.exe" -File |
-              ForEach-Object { $_.FullName }
-          )
-          if ($files.Count -eq 0) {
-            throw "No Windows installer files found matching desktop/release/PersonaCast-Windows-x64-*.exe."
-          }
-          gh release upload $env:RELEASE_TAG @files --clobber
-          if ($LASTEXITCODE -ne 0) {
-            throw "gh release upload failed with exit code $LASTEXITCODE."
-          }
+          set -euo pipefail
+          for asset in \
+            PersonaCast-macOS-arm64.dmg \
+            PersonaCast-macOS-arm64.zip \
+            PersonaCast-Windows-x64-Setup.exe \
+            PersonaCast-Windows-x64-Portable.exe; do
+            if [[ ! -s "${asset}" ]]; then
+              echo "Missing or empty release asset: ${asset}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum \
+            PersonaCast-macOS-arm64.dmg \
+            PersonaCast-macOS-arm64.zip \
+            PersonaCast-Windows-x64-Setup.exe \
+            PersonaCast-Windows-x64-Portable.exe > SHA256SUMS.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            release-assets/PersonaCast-macOS-arm64.dmg
+            release-assets/PersonaCast-macOS-arm64.zip
+            release-assets/PersonaCast-Windows-x64-Setup.exe
+            release-assets/PersonaCast-Windows-x64-Portable.exe
+            release-assets/SHA256SUMS.txt
+          generate_release_notes: true

@@ -12,7 +12,7 @@ import type {
   TTSVoiceOption,
 } from '@/types/contract';
 
-export type ConfigTab = 'llm' | 'tts' | 'persona' | 'audio';
+export type ConfigTab = 'llm' | 'tts' | 'persona' | 'obs' | 'audio';
 export interface ConfigPanelProps {
   onSaved: () => void;
   initialTab?: ConfigTab;
@@ -93,10 +93,11 @@ const VOICE_PRESETS: VoicePreset[] = [
 ];
 
 const TABS: Array<{ id: ConfigTab; label: string }> = [
-  { id: 'llm', label: '① 大模型 API' },
-  { id: 'tts', label: '② 语音合成 TTS' },
-  { id: 'persona', label: '③ 主播人设' },
-  { id: 'audio', label: '④ 音频与舞台' },
+  { id: 'llm', label: '大模型' },
+  { id: 'tts', label: '语音合成' },
+  { id: 'persona', label: '主播人设' },
+  { id: 'obs', label: 'OBS 舞台' },
+  { id: 'audio', label: '音频设备' },
 ];
 
 function cloneConfig(config: Config): Config {
@@ -840,7 +841,10 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
     requestId.current += 1;
     invalidateProbe();
     clearFetchedModels();
-    setDraft(cloneConfig(savedConfig));
+    const restored = cloneConfig(savedConfig);
+    setDraft(restored);
+    setInputDevice(restored.audio.input_device);
+    setOutputDevice(restored.audio.output_device);
     setApiKeyInput('');
     setAccessTokenInput('');
     setClearApiKey(false);
@@ -949,13 +953,12 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
   return (
     <section className="pc-settings pc-panel">
       <form onSubmit={(event) => void save(event)}>
-        <header className="pc-settings-header">
-          <div>
-            <h2>设置</h2>
+        <header className="pc-settings-toolbar">
+          <div className="pc-settings-toolbar-main">
             <span className={`pc-save-status ${dirty ? 'is-dirty' : 'is-saved'}`} role="status">
               {dirty ? '有未保存修改' : '已保存'}
             </span>
-            <div className="pc-settings-tabs" role="tablist" aria-label="设置分类">
+            <nav className="pc-settings-tabs" role="tablist" aria-label="设置分类">
               {TABS.map((tab) => (
                 <button
                   key={tab.id}
@@ -971,7 +974,7 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                   {tab.label}
                 </button>
               ))}
-            </div>
+            </nav>
           </div>
           <div className="pc-settings-actions">
             {dirty && (
@@ -999,9 +1002,12 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                 aria-labelledby="config-tab-llm"
                 className="pc-settings-card"
               >
-                <p className="pc-llm-compat-note">
-                  兼容 OpenAI Chat Completions、火山方舟、DeepSeek、通义、OpenRouter 与本地 Ollama。
-                </p>
+                <div className="pc-settings-section-heading">
+                  <div>
+                    <h3>大模型 API</h3>
+                    <p>兼容 OpenAI Chat Completions、火山方舟、DeepSeek、通义、OpenRouter 与本地 Ollama。</p>
+                  </div>
+                </div>
                 <div className="pc-settings-pills" aria-label="常用服务商预设">
                   {LLM_PRESETS.map(([label, baseUrl, model]) => (
                     <button
@@ -1169,6 +1175,12 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                 aria-labelledby="config-tab-tts"
                 className="pc-settings-card"
               >
+                <div className="pc-settings-section-heading">
+                  <div>
+                    <h3>语音合成 TTS</h3>
+                    <p>配置火山语音凭据、版本、音色与试听。</p>
+                  </div>
+                </div>
                 <div className="pc-fields">
                   <label>
                     App ID
@@ -1363,6 +1375,12 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                 aria-labelledby="config-tab-persona"
                 className="pc-settings-card"
               >
+                <div className="pc-settings-section-heading">
+                  <div>
+                    <h3>主播人设</h3>
+                    <p>编辑主播提示词、欢迎词与内容合规选项。</p>
+                  </div>
+                </div>
                 <div className="pc-persona-grid">
                   {PERSONA_PRESETS.map(([name, description, systemPrompt, welcome]) => {
                     const activePreset =
@@ -1449,6 +1467,12 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                 aria-labelledby="config-tab-audio"
                 className="pc-settings-card"
               >
+                <div className="pc-settings-section-heading">
+                  <div>
+                    <h3>音频设备</h3>
+                    <p>选择输入、输出设备并调整监听与背景音乐增益。</p>
+                  </div>
+                </div>
                 <div className="pc-fields">
                   <label>
                     输入设备
@@ -1566,8 +1590,21 @@ export function ConfigPanel({ onSaved, initialTab = 'llm' }: ConfigPanelProps) {
                     </div>
                   </div>
                 </div>
+              </section>
+            )}
+
+            {activeTab === 'obs' && (
+              <section
+                id="config-panel-obs"
+                role="tabpanel"
+                aria-labelledby="config-tab-obs"
+                className="pc-settings-card"
+              >
                 <div className="pc-settings-section-heading">
-                  <h3>OBS 舞台</h3>
+                  <div>
+                    <h3>OBS 舞台</h3>
+                    <p>设置浏览器源画布比例、帧率与透明背景。</p>
+                  </div>
                 </div>
                 <div className="pc-segmented-switch">
                   <button

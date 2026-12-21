@@ -576,7 +576,7 @@ export function LiveCockpit(props: LiveCockpitProps) {
         : "is-muted";
 
   return (
-    <div className="pc-desk nd-desk">
+    <section className="pc-live-cockpit pc-desk nd-desk" aria-label="直播总览工作区">
       <div className="pc-desk-grid nd-main-grid">
         <section className="pc-desk-panel pc-desk-stage nd-stage-hero" aria-label="舞台预览与控制">
           <div className="pc-desk-heading">
@@ -1470,6 +1470,6 @@ export function LiveCockpit(props: LiveCockpitProps) {
           {error || healthError || feedback}
         </div>
       )}
-    </div>
+    </section>
   );
 }

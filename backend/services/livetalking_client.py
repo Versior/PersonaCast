@@ -245,31 +245,8 @@ class LiveTalkingClient:
             )
             return False
 
-        try:
-            response_data = response.json()
-        except ValueError:
-            response_data = None
-        if isinstance(response_data, Mapping):
-            error_code = response_data.get("code")
-            if isinstance(error_code, bool):
-                failed = error_code
-            elif isinstance(error_code, (int, float)):
-                failed = error_code != 0
-            elif isinstance(error_code, str):
-                failed = error_code.strip().casefold() not in {
-                    "",
-                    "0",
-                    "ok",
-                    "success",
-                }
-            else:
-                failed = bool(error_code)
-            if failed:
-                LOGGER.warning(
-                    "LiveTalking action change was rejected (code=%s)",
-                    error_code,
-                )
-                return False
+        if not self._response_succeeded(response, operation="action change"):
+            return False
 
         self.current_audiotype = int(audiotype)
         return True
@@ -375,6 +352,48 @@ class LiveTalkingClient:
             json_body={"sessionid": sid},
         )
 
+    @staticmethod
+    def _response_succeeded(response: httpx.Response, *, operation: str) -> bool:
+        try:
+            response_data = response.json()
+        except ValueError:
+            LOGGER.warning(
+                "LiveTalking %s returned invalid JSON (status=%s)",
+                operation,
+                response.status_code,
+            )
+            return False
+        if not isinstance(response_data, Mapping):
+            LOGGER.warning(
+                "LiveTalking %s returned an invalid response shape (status=%s)",
+                operation,
+                response.status_code,
+            )
+            return False
+
+        error_code = response_data.get("code")
+        if isinstance(error_code, bool):
+            failed = error_code
+        elif isinstance(error_code, (int, float)):
+            failed = error_code != 0
+        elif isinstance(error_code, str):
+            failed = error_code.strip().casefold() not in {
+                "",
+                "0",
+                "ok",
+                "success",
+            }
+        else:
+            failed = bool(error_code)
+        if failed:
+            LOGGER.warning(
+                "LiveTalking %s was rejected (code=%s)",
+                operation,
+                error_code,
+            )
+            return False
+        return True
+
     async def _post_success(
         self,
         base_url: str,
@@ -408,7 +427,7 @@ class LiveTalkingClient:
                 type(error).__name__,
             )
             return False
-        return True
+        return self._response_succeeded(response, operation=operation)
 
     def get_active_sessionid(self) -> int | None:
         return self.active_sessionid

@@ -171,10 +171,12 @@ export function ConsoleApp() {
     switch (message.type) {
       case 'state_snapshot':
         setActiveProductId(message.payload.active_product?.id ?? null);
+        setCurrentSlotIndex(message.payload.current_slot_index);
+        setStageClip(message.payload.active_stage_clip);
         setVote(message.payload.story_state);
-        if (!message.payload.session_active) { setSubtitle(null); setStageClip(null); setHardwareTelemetry(null); }
+        if (!message.payload.session_active) { setSubtitle(null); setHardwareTelemetry(null); }
         break;
-      case 'stage_clip': setStageClip(message.payload); break;
+      case 'stage_clip': setStageClip(message.payload.active ? message.payload : null); break;
       case 'hardware_telemetry': setHardwareTelemetry(message.payload); break;
       case 'product_update':
         setProducts(message.payload.products);
@@ -502,16 +504,16 @@ export function ConsoleApp() {
   }, [active, status, stopVoiceMic, voiceMicActive]);
 
   useEffect(() => {
-    if (!active) {
+    const startedAt = snapshot?.started_at_ms;
+    if (!active || startedAt == null) {
       setElapsedSeconds(0);
       return;
     }
-    const startedAt = Date.now();
-    const updateElapsed = () => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    const updateElapsed = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
     updateElapsed();
     const timer = window.setInterval(updateElapsed, 1000);
     return () => window.clearInterval(timer);
-  }, [active]);
+  }, [active, snapshot?.started_at_ms]);
 
   function notify(text = '已同步') {
     setToast(text);
@@ -669,9 +671,12 @@ export function ConsoleApp() {
         {latencyMs !== null && status === 'open' && <small>{latencyMs} ms</small>}
       </div>
     </aside>
-    <main className={section === 'overview' ? 'pc-main pc-desk-main' : 'pc-main'}>
+    <main className={section === 'overview' ? 'pc-main pc-desk-main' : 'pc-main'} aria-labelledby="pc-console-page-title">
       <header className="pc-topbar">
-        <h1>{sections.find((item) => item.id === section)?.label ?? '总览'}</h1>
+        <div className="pc-topbar-heading">
+          <h1 id="pc-console-page-title">{sections.find((item) => item.id === section)?.label ?? '总览'}</h1>
+          <p>{sectionDescriptions[section]}</p>
+        </div>
         <div className="pc-topbar-status" role="group" aria-label="服务状态">
           <span className={`pc-topbar-chip ${connectionTone}`} role="status" title={statusLabel}>
             <i aria-hidden="true" />
@@ -687,7 +692,7 @@ export function ConsoleApp() {
             <span className="pc-topbar-chip pc-topbar-latency">时延 {latencyMs} ms</span>
           )}
         </div>
-        <div className="pc-session-controls">
+        <div className="pc-session-controls" role="group" aria-label="直播会话控制">
           <div className="pc-mode-segmented" role="group" aria-label="直播模式">
             {MODES.map((mode) => (
               <button

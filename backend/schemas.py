@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Annotated, Generic, Literal, Self, TypeAlias, TypeVar
 from urllib.parse import urlsplit
 
+from backend import CONTRACT_VERSION
 from pydantic import (
     AliasChoices,
     AfterValidator,
@@ -140,6 +141,7 @@ DanmakuDropReason = Literal[
     "ttl_expired",
     "p2_aggregated",
     "p2_queue_full",
+    "queue_full",
     "duplicate",
     "blocked",
 ]
@@ -205,7 +207,7 @@ InterruptReason = Literal[
     "tts_error",
 ]
 FillerMotion = Literal["shocked", "listen", "nod"]
-ContractVersion = Literal["1.0.0"]
+ContractVersion = Literal[CONTRACT_VERSION]
 HealthStatus = Literal["ok", "degraded"]
 FlashAlertLevel = Literal["info", "warning", "critical"]
 PersonaLanguage = Literal["zh-CN"]
@@ -1201,7 +1203,7 @@ class ConfigPatch(StrictSchema):
 class HealthData(StrictSchema):
     status: HealthStatus
     version: SemanticVersion
-    contract_version: ContractVersion = "1.0.0"
+    contract_version: ContractVersion = CONTRACT_VERSION
     uptime_sec: Annotated[int, Field(ge=0)]
     session_active: bool
     ws_clients: Annotated[int, Field(ge=0)]
@@ -1293,6 +1295,12 @@ class ConfigTestRequest(StrictSchema):
 class ConfigModelsRequest(StrictSchema):
     base_url: Annotated[str, Field(max_length=500)] | None = None
     api_key: Annotated[str, Field(max_length=512)] | None = None
+
+    @model_validator(mode="after")
+    def validate_base_url(self) -> Self:
+        if self.base_url is not None and not _is_valid_llm_base_url(self.base_url):
+            raise ValueError("llm.base_url 必须为空、HTTPS 或本机回环地址")
+        return self
 
 
 class ConfigModelsData(StrictSchema):
@@ -1709,7 +1717,7 @@ class DanmakuInjectRequest(StrictSchema):
     user: Annotated[str, Field(min_length=1, max_length=64)]
     text: Annotated[str, Field(min_length=1, max_length=500)]
     event_type: DanmakuEventType
-    priority: DanmakuPriority
+    priority: DanmakuPriority = "P1"
     gift_name: Annotated[str, Field(max_length=64)] | None = None
     gift_value: Annotated[float, Field(ge=0)] | None = None
     product_name: Annotated[str, Field(max_length=120)] | None = None
@@ -1759,7 +1767,7 @@ class DanmakuWebhookEvent(StrictSchema):
 
 
 class DanmakuWebhookBatchRequest(StrictSchema):
-    events: list[DanmakuWebhookEvent]
+    events: Annotated[list[DanmakuWebhookEvent], Field(max_length=50)]
 
 
 class DanmakuWebhookData(StrictSchema):
@@ -2056,9 +2064,12 @@ class StoryState(StrictSchema):
 
 class StateSnapshotPayload(StrictSchema):
     session_active: bool
+    started_at_ms: TimestampMs | None
     mode: Mode
     avatar: AvatarState
     active_product: Product | None
+    current_slot_index: Annotated[int, Field(ge=0)]
+    active_stage_clip: StageClipPayload | None
     story_state: StoryState | None
     danmaku_connected: bool
     screen_capture_config: ScreenCaptureConfig

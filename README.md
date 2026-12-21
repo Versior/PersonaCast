@@ -375,19 +375,9 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 gh auth refresh -h github.com -s workflow
 ```
 
-### 2. 启用工作流
+### 2. 工作流权威文件与同步镜像
 
-仓库当前把工作流源文件放在 `deploy/workflows/build-desktop.yml`。在仓库根目录复制到 GitHub 识别的位置并提交：
-
-```bash
-mkdir -p .github/workflows
-cp deploy/workflows/build-desktop.yml .github/workflows/build-desktop.yml
-git add .github/workflows/build-desktop.yml
-git commit -m "ci: enable PersonaCast desktop builds"
-git push
-```
-
-Windows PowerShell 可用 `New-Item -ItemType Directory -Force .github/workflows` 与 `Copy-Item deploy/workflows/build-desktop.yml .github/workflows/build-desktop.yml` 完成同样的准备工作。
+活动工作流权威文件是 `.github/workflows/build-desktop.yml`，GitHub Actions 从这里读取并执行。`deploy/workflows/build-desktop.yml` 是同步镜像，活动工作流会在验证阶段用 `cmp -s` 检查两份文件一致。修改构建流程时需同步更新两份文件。
 
 确保仓库 `Settings → Actions → General` 已允许 Actions 运行。
 
@@ -395,12 +385,12 @@ Windows PowerShell 可用 `New-Item -ItemType Directory -Force .github/workflows
 
 - **自动**：推送 `main`、向 `main` 提 PR，或推送 `v*` 标签。
 - **手动**：GitHub → Actions → `Build PersonaCast Desktop` → `Run workflow`。
-- **正式 Release**：推送 `v*` 标签，例如：
+- **正式 Release**：推送与 `desktop/package.json` 版本一致的 `v*` 标签，例如：
   ```bash
   git tag v1.0.0
   git push origin v1.0.0
   ```
-  macOS 与 Windows 打包成功后，工作流会创建 GitHub Release，上传安装包与 `SHA256SUMS.txt`。
+  macOS 与 Windows 打包成功后，工作流会为该标签创建 GitHub Release，上传四个安装包与 `SHA256SUMS.txt`。
 
 | 位置 | 名称 | 产物 |
 | :--- | :--- | :--- |
@@ -441,6 +431,6 @@ Actions Artifacts 是 ZIP 包，默认保留 14 天；需要长期分发时使�
 
 ## 构建规则 · Build Policy
 
-本项目采用 **100% GitHub Actions 双平台云端构建**：`macos-latest` 产出 `arm64`，`windows-latest` 产出 `x64`。唯一工作流源文件是 `deploy/workflows/build-desktop.yml`；它负责 Vite 构建、PyInstaller Sidecar 打包、Electron 安装包生成与 `SHA256SUMS.txt`。启用方式与产物见上文「GitHub Actions 云端构建」。
+本项目采用 **100% GitHub Actions 双平台云端构建**：macOS runner 产出 `arm64`，Windows runner 产出 `x64`。活动工作流权威文件是 `.github/workflows/build-desktop.yml`，`deploy/workflows/build-desktop.yml` 是同步镜像；它负责 Vite 构建、PyInstaller Sidecar 打包、Electron 安装包生成与 tag Release 的 `SHA256SUMS.txt`。触发方式与产物见上文「GitHub Actions 云端构建」。
 
 本地 macOS 机器严禁执行 `npm install`、`pnpm install`、`yarn`、`vite build`、`pip install`、`uv sync`、`pyinstaller`、`electron-builder`、`docker build` 或任何等价安装/编译/打包命令。本地只写源码、审 Diff、跑 Git。

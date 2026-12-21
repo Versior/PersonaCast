@@ -106,6 +106,18 @@ class ScreenCaptureService:
         self._running = True
         if self.config.get("capture_source") == "backend_mss":
             self._capture_task = asyncio.create_task(self._capture_loop())
+            self._capture_task.add_done_callback(self._capture_task_done)
+
+    def _capture_task_done(self, task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            self._running = False
+            LOGGER.error(
+                "backend screen capture task failed",
+                exc_info=(type(error), error, error.__traceback__),
+            )
 
     async def stop(self) -> None:
         self._running = False
@@ -209,10 +221,10 @@ class ScreenCaptureService:
         except asyncio.CancelledError:
             raise
         except (PermissionError, OSError) as exc:
+            self._running = False
             if sys.platform == "darwin" and self._is_permission_error(exc):
-                self._running = False
                 raise ScreenPermissionDeniedError("macOS screen recording permission was denied") from exc
-            LOGGER.exception("screen capture loop failed")
+            raise
 
     def _check_backend_permission(self) -> None:
         if mss is None:

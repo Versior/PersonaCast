@@ -1,6 +1,6 @@
 # PersonaCast 架构契约
 
-**Single Source of Truth · Contract v1.0.0 · V13.0 Delivery Baseline**
+**Single Source of Truth · Contract v2.0.0 · V13.0 Delivery Baseline**
 
 > 冻结日期：2026-12-17
 >
@@ -108,8 +108,10 @@ ULID 使用 26 位 Crockford Base32 大写字符，字符集为 `0123456789ABCDE
 ### 0.5 版本与健康
 
 - 应用版本使用语义化版本，由 `desktop/package.json` 的 `version` 注入 `PERSONACAST_APP_VERSION`。
-- 契约版本固定为 `1.0.0`，由 `GET /api/health` 的 `contract_version` 返回。
+- 契约版本固定为 `2.0.0`，由 `GET /api/health` 的 `contract_version` 返回。
 - 前端与后端启动时必须校验 `contract_version` 主版本一致；不一致时控制台显示阻断错误，不启动会话。
+
+Contract 2.0.0 对 `state_snapshot.payload` 作破坏性 Schema 升级，新增必需字段 `started_at_ms`、`current_slot_index` 与可空的 `active_stage_clip`。消费者按本版字段和语义运行，Electron 仅接受主版本 `2`；后文 V1 历史章节继续记录其当时契约状态。
 
 ---
 
@@ -270,7 +272,7 @@ Electron 注入以下环境变量：
 #### 1.6.3 就绪探测
 
 1. Electron 每 `250ms` 轮询 `GET http://127.0.0.1:8765/api/health`，单次超时 `500ms`。
-2. 就绪条件：HTTP `200`，`ok=true`，`data.status` 为 `ok` 或 `degraded`，`data.version` 与 `PERSONACAST_APP_VERSION` 完全一致，`data.contract_version` 主版本为 `1`。
+2. 就绪条件：HTTP `200`，`ok=true`，`data.status` 为 `ok` 或 `degraded`，`data.version` 与 `PERSONACAST_APP_VERSION` 完全一致，`data.contract_version` 主版本为 `2`。
 3. 启动超时 `30000ms`。超时后 Electron 终止 Sidecar，显示日志路径与失败原因。
 4. 就绪前显示 `desktop/renderer/loading.html`；就绪后加载 `http://127.0.0.1:8765/console`。
 5. 端口被非 PersonaCast 进程占用时，立即显示阻断对话框，文案包含“端口 8765 已被占用”，随后退出。
@@ -1540,7 +1542,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
   "data": {
     "status": "ok",
     "version": "1.0.0",
-    "contract_version": "1.0.0",
+    "contract_version": "2.0.0",
     "uptime_sec": 42,
     "session_active": false,
     "ws_clients": 1,
@@ -1554,7 +1556,7 @@ V13.0 的 `stage_decor`、`live_engine`、`danmaku_rules` 与 `danmaku_ai_budget
 | :--- | :--- | :--- |
 | `status` | `"ok" \| "degraded"` | 配置缺失或最近 60 秒内有上游错误时为 `degraded` |
 | `version` | string | 应用版本 |
-| `contract_version` | string | 固定 `1.0.0` |
+| `contract_version` | string | 固定 `2.0.0` |
 | `uptime_sec` | integer | Sidecar 运行秒数 |
 | `session_active` | boolean | 是否有活动会话 |
 | `ws_clients` | integer | 当前 WebSocket 连接总数 |
@@ -2465,9 +2467,10 @@ OpenAI-compatible 行为（V8.0 / V9.0）：
 队列规则：
 
 - 命中 `config.live_moderator.blocked_users` 或 `blocked_keywords` 的事件直接丢弃，返回 `queued=false`、`dropped=true`、`drop_reason="blocked"`，不进入优先级队列。
-- `P0`：立即打断当前播报；`interrupt.reason="danmaku_p0"`；清空音频队列。
-- `P1`：排入当前句末后的插队队列。
-- `P2`：按 `2000ms` 窗口聚合；窗口内第一条进入队列，后续事件返回 `queued=false, dropped=true, drop_reason="p2_aggregated"`；聚合缓冲最多 `50` 条，超出后返回 `drop_reason="p2_queue_full"`。
+- `P0`：立即打断当前播报；`interrupt.reason="danmaku_p0"`；清空音频队列。总队列达到容量上限时，可驱逐一个更低优先级（`P1`/`P2`）的已入队事件后入队；没有可驱逐项时拒绝并返回 `drop_reason="queue_full"`。
+- `P1`：排入当前句末后的插队队列。总队列达到容量上限时，仅可驱逐更低优先级的 `P2` 事件；没有可驱逐的 `P2` 时拒绝并返回 `drop_reason="queue_full"`。
+- `P2`：按 `2000ms` 窗口聚合；窗口内第一条进入队列，后续事件返回 `queued=false, dropped=true, drop_reason="p2_aggregated"`；聚合缓冲最多 `50` 条，超出后返回 `drop_reason="p2_queue_full"`。若总队列容量阻止入队，则返回 `drop_reason="queue_full"`。
+- 总容量导致的拒绝或驱逐统一使用 `drop_reason="queue_full"`，不得静默丢弃；`p2_queue_full` 仅表示 P2 聚合缓冲达到上限。
 - 同一平台、同一房间、同一用户、同一文本在 `1000ms` 内重复出现时，第二次及后续事件返回 `queued=false, dropped=true, drop_reason="duplicate"`。
 - 入队事件在出队时年龄超过 `8000ms`，标记 `dropped=true, drop_reason="ttl_expired"`，并再次广播同 `id` 的 `danmaku_event`。
 - 每次注入都广播 `danmaku_event`；被丢弃的事件也广播，供控制台诊断。
@@ -2702,7 +2705,7 @@ http://127.0.0.1:8765/api/danmaku/webhook/douyin
 
 | 字段 | 类型 | 约束 |
 | :--- | :--- | :--- |
-| `events` | array | 每个元素遵循上方单条事件字段；空数组合法，返回全零计数 |
+| `events` | array | 每个元素遵循上方单条事件字段；最多 `50` 个，与桥接脚本单次批次上限一致；空数组合法，返回全零计数；超过上限返回 `400 INVALID_ARGUMENT` |
 
 `priority` 省略或为 `null` 时：
 
@@ -4243,7 +4246,8 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
   "type": "state_snapshot",
   "ts": 1765900000000,
   "payload": {
-    "session_active": true,
+    "session_active": false,
+    "started_at_ms": null,
     "mode": "ECOMMERCE",
     "avatar": {
       "avatar_type": "vrm",
@@ -4264,19 +4268,9 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
       "offset_x": 0,
       "offset_y": 0
     },
-    "active_product": {
-      "id": "prod_01J8Z3K4M5N6P7Q8R9S0T1U2V3",
-      "name": "冷萃咖啡液",
-      "price": 59.90,
-      "original_price": 79.90,
-      "coupon_text": "满 59 减 10",
-      "selling_points": ["0 糖 0 脂", "冷萃 12 小时"],
-      "image_url": "http://127.0.0.1:8765/media/product_image/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/cover.webp",
-      "showcase_video_url": "http://127.0.0.1:8765/media/real_video/asset_01J8Z3K4M5N6P7Q8R9S0T1U2V3/showcase.mp4",
-      "usage_video_url": "",
-      "is_active": true,
-      "slot_index": 0
-    },
+    "active_product": null,
+    "current_slot_index": 0,
+    "active_stage_clip": null,
     "story_state": null,
     "danmaku_connected": true,
     "screen_capture_config": {
@@ -4318,14 +4312,19 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `session_active` | boolean | 是否有活动会话 |
+| `started_at_ms` | nullable integer | 活动会话开始时间，Unix 毫秒；会话未活动时为 `null` |
 | `mode` | `Mode` | `"ECOMMERCE" \| "GAMING" \| "STORY" \| "VOICE_CHAT"` |
 | `avatar` | `AvatarState` | 4.2.2 |
 | `active_product` | `Product` \| null | 当前运行时讲解商品；人工选品可指向 `is_active=false` 的商品 |
+| `current_slot_index` | integer | 大于等于 `0`；`ECOMMERCE` 且存在活动商品时为当前讲解槽位索引，其他模式或无活动商品时为 `0` |
+| `active_stage_clip` | `StageClipPayload` \| null | 当前活动舞台片段；无活动片段时为 `null` |
 | `story_state` | object \| null | 见下 |
 | `danmaku_connected` | boolean | 任一平台已连接时为 `true` |
 | `screen_capture_config` | `ScreenCaptureConfig` | 4.2.5 |
 | `hardware` | `HardwareProfile` | 2.1 |
 | `operator_takeover` | `OperatorTakeover` | 4.2.6 |
+
+连接或重新同步时，舞台与控制台用 `active_stage_clip` 恢复当前片段。`null` 表示清除舞台片段。快照只恢复该当前状态，不重放断线期间的字幕或音频。
 
 `story_state` 固定结构：
 
@@ -4539,7 +4538,7 @@ WebSocket 只接受文本帧。二进制帧以 `1003 unsupported_data` 关闭。
 | `drop_reason` | string \| null | 见下 |
 | `created_at_ms` | integer | 事件产生时间 |
 
-`drop_reason` 固定枚举：`"ttl_expired"`、`"p2_aggregated"`、`"p2_queue_full"`、`"duplicate"`、`"blocked"`，未丢弃时为 `null`。
+`drop_reason` 固定枚举：`"ttl_expired"`、`"p2_aggregated"`、`"p2_queue_full"`、`"queue_full"`、`"duplicate"`、`"blocked"`，未丢弃时为 `null`。
 
 同一 `id` 可以在出队时再次广播，用于把 `dropped` 从 `false` 更新为 `true`。舞台与控制台按 `id` 去重，以最后一条为准。
 

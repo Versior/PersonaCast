@@ -310,8 +310,8 @@ export function BroadcastLauncher({
   }
 
   return (
-    <section className="pc-launcher" aria-labelledby="pc-launcher-title">
-      <header className="pc-launcher-head">
+    <section className="pc-launcher pc-console-surface" aria-labelledby="pc-launcher-title">
+      <header className="pc-launcher-head pc-console-surface-head">
         <div className="pc-launcher-head-left">
           <h2 id="pc-launcher-title">一键选软件开播</h2>
           <span className="pc-launcher-pill">
@@ -387,86 +387,91 @@ export function BroadcastLauncher({
         </div>
       )}
 
-      {apps.length > 0 ? (
-        <div className="pc-launcher-grid" role="group" aria-label="选择本机直播软件">
-          {apps.map((app) => (
-            <button
-              key={app.id}
-              type="button"
-              className={`pc-launcher-card${app.id === selectedAppId ? ' is-selected' : ''}${app.installed ? ' is-installed' : ''}`}
-              aria-pressed={app.id === selectedAppId}
-              onClick={() => selectApp(app)}
-            >
-              <span className="pc-launcher-card-top">
-                <span className={`pc-launcher-icon pc-launcher-icon--${app.id}`} aria-hidden="true">
-                  {appMonograms[app.id]}
-                </span>
-                <strong>{app.name}</strong>
-                <span className={`pc-launcher-badge${app.installed ? ' is-installed' : ''}`}>
-                  {app.installed ? '已安装' : '未安装'}
-                </span>
-              </span>
-              <span className="pc-launcher-card-detail">
-                {`${app.recommended_layout === 'portrait' ? '竖屏' : '横屏'} ${app.width}×${app.height} · ${appTags[app.id]}`}
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : (
-        <p className="pc-muted" role="status">
-          {scanning ? '正在读取本机直播软件列表…' : '暂未发现可用的直播软件信息，请重新扫描。'}
-        </p>
-      )}
-
-      <div className="pc-launcher-bar">
-        <div className="pc-launcher-summary">
-          <p>
-            {selectedApp
-              ? `自动配好 ${stageLayout === 'portrait' ? '1080×1920 竖屏' : '1920×1080 横屏'} · ${active ? '保持直播运行' : '启动 AI 主播'} · 弹出独立舞台${selectedApp.installed ? ` · 拉起${selectedApp.name}` : ''}`
-              : '选择直播软件后自动配置舞台与开播流程'}
+      <section className="pc-launcher-selection" aria-labelledby="pc-launcher-selection-title">
+        <div className="pc-launcher-section-heading"><div><h3 id="pc-launcher-selection-title">选择直播软件</h3><p className="pc-muted">已安装的软件优先排列，选择后会匹配建议画幅。</p></div><span>{installedCount} 款已安装</span></div>
+        {apps.length > 0 ? (
+          <div className="pc-launcher-grid" role="group" aria-label="选择本机直播软件">
+            {apps.map((app) => (
+                <button
+                  key={app.id}
+                  type="button"
+                  className={`pc-launcher-card${app.id === selectedAppId ? ' is-selected' : ''}${app.installed ? ' is-installed' : ''}`}
+                  aria-pressed={app.id === selectedAppId}
+                  onClick={() => selectApp(app)}
+                  >
+                  <span className="pc-launcher-card-top">
+                    <span className={`pc-launcher-icon pc-launcher-icon--${app.id}`} aria-hidden="true">
+                      {appMonograms[app.id]}
+                    </span>
+                    <strong>{app.name}</strong>
+                    <span className={`pc-launcher-badge${app.installed ? ' is-installed' : ''}`}>
+                      {app.installed ? '已安装' : '未安装'}
+                    </span>
+                  </span>
+                  <span className="pc-launcher-card-detail">
+                    {`${app.recommended_layout === 'portrait' ? '竖屏' : '横屏'} ${app.width}×${app.height} · ${appTags[app.id]}`}
+                  </span>
+                </button>
+              ))}
+          </div>
+        ) : (
+          <p className="pc-muted" role="status">
+            {scanning ? '正在读取本机直播软件列表…' : '暂未发现可用的直播软件信息，请重新扫描。'}
           </p>
-          {selectedApp && (
-            <label className="pc-launcher-skip">
-              <input
-                type="checkbox"
-                checked={skipGuideForSelected}
-                onChange={(event) => updateSkipGuide(selectedApp.id, event.target.checked)}
-              />
-              <span>已在软件中添加过舞台（跳过引导）</span>
-            </label>
-          )}
-        </div>
-        <div className="pc-launcher-actions">
-          {canExportObsScene && (
-            <button type="button" onClick={downloadObsScene}>导出 OBS 场景配置</button>
-          )}
-          {selectedApp && !selectedApp.installed && (
-            <button type="button" onClick={() => void openDownloadPage()}>前往官网下载</button>
-          )}
-          <button
-            type="button"
-            className="pc-primary"
-            aria-busy={launching}
-            disabled={
-              launching ||
-              selectedApp === null ||
-              !connected ||
-              (!active && !compatible)
-            }
-            onClick={() => void prepareBroadcast()}
-          >
-            {launching
-              ? '正在配置并启动…'
-              : selectedApp === null
+        )}
+      </section>
+
+      <section className="pc-launcher-launch" aria-label="开播配置与启动">
+        <div className="pc-launcher-bar">
+          <div className="pc-launcher-summary">
+            <p>
+              {selectedApp
+                ? `自动配好 ${stageLayout === 'portrait' ? '1080×1920 竖屏' : '1920×1080 横屏'} · ${active ? '保持直播运行' : '启动 AI 主播'} · 弹出独立舞台${selectedApp.installed ? ` · 拉起${selectedApp.name}` : ''}`
+                : '选择直播软件后自动配置舞台与开播流程'}
+            </p>
+            {selectedApp && (
+              <label className="pc-launcher-skip">
+                <input
+                  type="checkbox"
+                  checked={skipGuideForSelected}
+                  onChange={(event) => updateSkipGuide(selectedApp.id, event.target.checked)}
+                  />
+                <span>已在软件中添加过舞台（跳过引导）</span>
+              </label>
+            )}
+          </div>
+          <div className="pc-launcher-actions">
+            {canExportObsScene && (
+              <button type="button" onClick={downloadObsScene}>导出 OBS 场景配置</button>
+            )}
+            {selectedApp && !selectedApp.installed && (
+              <button type="button" onClick={() => void openDownloadPage()}>前往官网下载</button>
+            )}
+            <button
+              type="button"
+              className="pc-primary"
+              aria-busy={launching}
+              disabled={
+                launching ||
+                selectedApp === null ||
+                !connected ||
+                (!active && !compatible)
+              }
+              onClick={() => void prepareBroadcast()}
+              >
+              {launching
+                ? '正在配置并启动…'
+                : selectedApp === null
                 ? '请选择直播软件'
                 : !selectedApp.installed
-                  ? '仅在本地开播并弹出舞台'
-                  : active
-                    ? `再次拉起 ${selectedApp.name}`
-                    : `一键配置并启动 ${selectedApp.name} 开播`}
-          </button>
+                ? '仅在本地开播并弹出舞台'
+                : active
+                ? `再次拉起 ${selectedApp.name}`
+                : `一键配置并启动 ${selectedApp.name} 开播`}
+            </button>
+          </div>
         </div>
-      </div>
+      </section>
 
       {showGuide && launchResult && (
         <section className="pc-launcher-guide" aria-label="开播完成与首次设置指引">

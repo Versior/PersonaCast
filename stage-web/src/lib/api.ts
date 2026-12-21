@@ -99,7 +99,7 @@ import type {
 
 type TransportErrorCode = "NETWORK_ERROR" | "INVALID_RESPONSE";
 
-export const CONTRACT_MAJOR = 1;
+export const CONTRACT_MAJOR = 2;
 
 export class ApiRequestError extends Error {
   readonly code: ApiErrorCode | TransportErrorCode;
