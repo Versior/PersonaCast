@@ -101,11 +101,6 @@ class EcommerceDirector(BaseDirector):
         is_p0 = priority == "P0"
         if is_p0:
             self._interrupted = True
-            if (
-                self.runtime.audio_pipeline is not None
-                and self.runtime.audio_pipeline.active_utterance_id is not None
-            ):
-                await self.runtime.audio_pipeline.interrupt(reason="danmaku_p0")
         try:
             async with self._speech_lock:
                 if event_type == "order":

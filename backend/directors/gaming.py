@@ -50,12 +50,6 @@ class GamingDirector(BaseDirector):
         ):
             return
         self.recent_danmaku.append(text)
-        if (
-            priority == "P0"
-            and self.runtime.audio_pipeline is not None
-            and self.runtime.audio_pipeline.active_utterance_id is not None
-        ):
-            await self.runtime.audio_pipeline.interrupt(reason="danmaku_p0")
         latest = self.runtime.screen_capture.get_latest_frame()
         user = str(payload.get("user", "观众"))
         memory = self.viewer_context(user)

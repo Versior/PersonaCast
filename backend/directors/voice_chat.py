@@ -56,10 +56,6 @@ class VoiceChatDirector(BaseDirector):
             or priority not in {"P0", "P1"}
         ):
             return
-        if priority == "P0":
-            pipeline = self.runtime.audio_pipeline
-            if pipeline is not None and pipeline.active_utterance_id is not None:
-                await pipeline.interrupt(reason="danmaku_p0")
         self.last_viewer = str(payload.get("user", "朋友"))
         self.last_activity_at = time.monotonic()
         memory = self.viewer_context(self.last_viewer)

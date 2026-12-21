@@ -183,9 +183,6 @@ class StoryDirector(BaseDirector):
         is_p0 = priority == "P0"
         if is_p0:
             self._danmaku_generation += 1
-            pipeline = self.runtime.audio_pipeline
-            if pipeline is not None and pipeline.active_utterance_id is not None:
-                await pipeline.interrupt(reason="danmaku_p0")
         user = str(payload.get("user", "观众"))
         memory = self.viewer_context(user)
         try:
