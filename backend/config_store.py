@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
-from backend.schemas import DEFAULT_AVATAR_STATE
+from backend.schemas import DEFAULT_AVATAR_STATE, ScreenCaptureConfig
 
 try:
     from platformdirs import user_data_path
@@ -159,6 +159,7 @@ class ConfigStore(JsonCollectionStore[dict[str, Any]]):
         "persona": {"name": "PersonaCast", "system_prompt": "你是一位专业、亲切、反应迅速的中文直播数字人。", "welcome_text": "家人们晚上好，欢迎来到直播间！", "language": "zh-CN"},
         "compliance_filter_enabled": True,
         "obs": {"transparent": True, "width": 1920, "height": 1080, "fps": 60},
+        "screen_capture": ScreenCaptureConfig().model_dump(mode="json"),
         "audio": {"output_device": "default", "input_device": "default", "monitor_gain_db": 0, "bgm_gain_db": -12},
         "stage_decor": {
             "background_preset": "studio_warm",

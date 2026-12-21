@@ -7,7 +7,7 @@ import logging
 import random
 import time
 from collections import deque
-from collections.abc import Awaitable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -466,6 +466,7 @@ class AppRuntime:
 
         self.mode: Mode = "ECOMMERCE"
         self.avatar: AvatarState = AvatarState.model_validate(DEFAULT_AVATAR_STATE)
+        self._session_stopping = False
         self.operator_takeover_state: OperatorTakeover = OperatorTakeover(
             active=False, action="none", since_ms=None
         )
@@ -507,6 +508,8 @@ class AppRuntime:
         self._avatar_lock: asyncio.Lock = asyncio.Lock()
         self._takeover_lock: asyncio.Lock = asyncio.Lock()
         self._takeover_generation = 0
+        self._operator_speak_tasks: set[asyncio.Task[Any]] = set()
+        self._session_operations: set[asyncio.Task[Any]] = set()
         if self.audio_pipeline is not None:
             self.audio_pipeline.on_utterance_pcm = self._push_livetalking_audio
             self.audio_pipeline.on_interrupt = self._interrupt_livetalking
@@ -562,7 +565,56 @@ class AppRuntime:
 
     @property
     def session_active(self) -> bool:
-        return self.session_id is not None
+        return self.session_id is not None and not self._session_stopping
+
+    def _session_operation_is_current(self, session_id: str) -> bool:
+        return self.session_active and self.session_id == session_id
+
+    async def _run_session_operation(
+        self,
+        operation: Callable[[], Awaitable[Any]],
+        *,
+        session_id: str,
+    ) -> Any | None:
+        """Run a tracked child without passing stop cancellation to its caller.
+
+        Child errors propagate. Stop cancellation returns None. Caller cancellation
+        cancels and joins the child before propagating.
+        """
+        if not self._session_operation_is_current(session_id):
+            return None
+
+        async def run() -> Any:
+            if not self._session_operation_is_current(session_id):
+                return None
+            return await operation()
+
+        task = asyncio.create_task(
+            run(),
+            name=f"session-operation-{session_id}",
+        )
+        self._session_operations.add(task)
+        caller_task = asyncio.current_task()
+        cancellation_count = (
+            caller_task.cancelling() if caller_task is not None else 0
+        )
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            caller_was_cancelled = (
+                caller_task is not None
+                and caller_task.cancelling() > cancellation_count
+            )
+            if caller_was_cancelled or not task.cancelled():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+            if task.cancelled() and not self._session_operation_is_current(session_id):
+                return None
+            raise
+        finally:
+            if task.done():
+                self._session_operations.discard(task)
 
     @property
     def current_director(self) -> BaseDirector | None:
@@ -695,7 +747,21 @@ class AppRuntime:
             self._conversation_history.pop(mode, None)
 
     async def chat_session(self, payload: SessionChatRequest) -> SessionChatData:
-        if not self.session_active:
+        session_id = self.session_id
+        if session_id is None or not self._session_operation_is_current(session_id):
+            raise RuntimeError("SESSION_NOT_ACTIVE")
+        result = await self._run_session_operation(
+            lambda: self._chat_session(payload, session_id),
+            session_id=session_id,
+        )
+        if result is None:
+            raise RuntimeError("SESSION_NOT_ACTIVE")
+        return result
+
+    async def _chat_session(
+        self, payload: SessionChatRequest, session_id: str
+    ) -> SessionChatData:
+        if not self._session_operation_is_current(session_id):
             raise RuntimeError("SESSION_NOT_ACTIVE")
         director = self.current_director
         if director is None or self.audio_pipeline is None:
@@ -704,6 +770,8 @@ class AppRuntime:
         if payload.interrupt:
             await self._cancel_welcome_task()
             await self.audio_pipeline.interrupt(reason="operator_manual")
+        if not self._session_operation_is_current(session_id):
+            raise RuntimeError("SESSION_NOT_ACTIVE")
 
         scene_rules = self._build_chat_scene_rules(payload.user)
         if self.viewer_memory is not None and payload.user != "主播测试":
@@ -967,6 +1035,25 @@ class AppRuntime:
             or previous_base_url != next_base_url
         ):
             self.livetalking_client.clear_session()
+        next_screen_config = ScreenCaptureConfig.model_validate(
+            config.get("screen_capture", self.screen_config.model_dump(mode="json"))
+        )
+        if self.screen_capture is not None:
+            previous_screen_config = self.screen_config.model_dump(mode="json")
+            try:
+                await self.screen_capture.configure(
+                    next_screen_config.model_dump(mode="json")
+                )
+            except BaseException as error:
+                try:
+                    await self.screen_capture.configure(previous_screen_config)
+                except BaseException as restore_error:
+                    raise BaseExceptionGroup(
+                        "Screen capture refresh and rollback failed",
+                        [error, restore_error],
+                    ) from error
+                raise
+        self.screen_config = next_screen_config
         self._runtime_config = dict(config)
         if self.llm_client is not None:
             await self.llm_client.update_config(self._runtime_config)
@@ -985,7 +1072,6 @@ class AppRuntime:
             self.compliance_filter.enabled = bool(
                 self._runtime_config.get("compliance_filter_enabled", True)
             )
-        self.screen_config = ScreenCaptureConfig.model_validate(self._runtime_config.get("screen_capture", self.screen_config.model_dump()))
         return dict(self._runtime_config)
 
     def _live_engine_settings(self) -> Mapping[str, Any]:
@@ -1008,7 +1094,8 @@ class AppRuntime:
     ) -> None:
         settings = self._live_engine_settings()
         if (
-            settings.get("enabled") is True
+            self.session_active
+            and settings.get("enabled") is True
             and settings.get("push_audio") is True
             and self.livetalking_client.active_sessionid is not None
         ):
@@ -1730,6 +1817,7 @@ class AppRuntime:
         async with self._session_lock:
             if self.session_active:
                 raise RuntimeError("SESSION_ALREADY_ACTIVE")
+            self._session_stopping = False
             await self.initialize()
             from backend.directors.ecommerce import EcommerceDirector
             from backend.directors.gaming import GamingDirector
@@ -1817,90 +1905,199 @@ class AppRuntime:
                 self.record_alert("info", "session", "直播场次已开启")
             except BaseException as error:
                 rollback_errors: list[BaseException] = []
+                cleanup_cancellation: asyncio.CancelledError | None = None
+
+                async def cleanup_step(awaitable: Awaitable[Any]) -> None:
+                    nonlocal cleanup_cancellation
+                    cleanup_task = asyncio.ensure_future(awaitable)
+                    while not cleanup_task.done():
+                        try:
+                            await asyncio.shield(cleanup_task)
+                        except asyncio.CancelledError as cancellation:
+                            if not cleanup_task.done() and cleanup_cancellation is None:
+                                cleanup_cancellation = cancellation
+                    try:
+                        cleanup_task.result()
+                    except asyncio.CancelledError as cancellation:
+                        if cleanup_cancellation is None:
+                            cleanup_cancellation = cancellation
+                    except BaseException as rollback_error:
+                        rollback_errors.append(rollback_error)
+
+                async def gather_tasks(
+                    tasks: tuple[asyncio.Task[Any], ...],
+                    *,
+                    label: str,
+                ) -> None:
+                    if not tasks:
+                        return
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                    failures = [
+                        result
+                        for result in results
+                        if isinstance(result, BaseException)
+                        and not isinstance(result, asyncio.CancelledError)
+                    ]
+                    if failures:
+                        raise BaseExceptionGroup(label, failures)
+
+                self._session_stopping = True
+                active_utterance_id = (
+                    self.audio_pipeline.active_utterance_id
+                    if self.audio_pipeline is not None
+                    else None
+                )
+                takeover_tasks: tuple[asyncio.Task[Any], ...] = ()
+
+                async def reset_operator_takeover() -> None:
+                    nonlocal takeover_tasks
+                    async with self._takeover_lock:
+                        self._takeover_generation += 1
+                        takeover_tasks = tuple(self._operator_speak_tasks)
+                        for task in takeover_tasks:
+                            task.cancel()
+                        self.operator_takeover_state = OperatorTakeover(
+                            active=False,
+                            action="none",
+                            since_ms=None,
+                        )
+
                 try:
-                    await self._cancel_welcome_task()
-                except BaseException as rollback_error:
-                    rollback_errors.append(rollback_error)
-                try:
-                    await director.on_exit()
+                    await cleanup_step(reset_operator_takeover())
+                    session_operation_tasks = tuple(self._session_operations)
+                    for task in session_operation_tasks:
+                        task.cancel()
+                    await cleanup_step(
+                        gather_tasks(takeover_tasks, label="Operator takeover rollback failed")
+                    )
+                    self._operator_speak_tasks.difference_update(takeover_tasks)
+                    await cleanup_step(
+                        gather_tasks(
+                            session_operation_tasks,
+                            label="Session operation rollback failed",
+                        )
+                    )
+                    self._session_operations.difference_update(session_operation_tasks)
+
+                    if self.audio_pipeline is not None:
+                        await cleanup_step(
+                            self.audio_pipeline.interrupt(
+                                reason="session_stop",
+                                utterance_id=active_utterance_id,
+                            )
+                        )
+                        if self.audio_pipeline.active_utterance_id is not None:
+                            await cleanup_step(self.audio_pipeline._wait_for_active_done())
+                    await cleanup_step(self._cancel_welcome_task())
+                    if director is not None:
+                        await cleanup_step(director.on_exit())
+                    if self.audio_pipeline is not None:
+                        if self.audio_pipeline.active_utterance_id is not None:
+                            await cleanup_step(
+                                self.audio_pipeline.interrupt(
+                                    reason="session_stop",
+                                    utterance_id=self.audio_pipeline.active_utterance_id,
+                                )
+                            )
+                            await cleanup_step(self.audio_pipeline._wait_for_active_done())
+                        background_tasks = tuple(self.audio_pipeline._background_tasks)
+                        await cleanup_step(
+                            gather_tasks(
+                                background_tasks,
+                                label="Audio pipeline rollback failed",
+                            )
+                        )
+                    if self.active_stage_clip != previous_stage_clip:
+                        await cleanup_step(self.set_active_stage_clip(previous_stage_clip))
+
                 except BaseException as rollback_error:
                     rollback_errors.append(rollback_error)
                 finally:
-                    if isinstance(director, EcommerceDirector):
-                        director.active = previous_director_state["active"]
-                        director.product_id = previous_director_state["product_id"]
-                        director.slot_index = previous_director_state["slot_index"]
-                        director.active_product = previous_director_state["active_product"]
-                        director._idle_speaking = previous_director_state["_idle_speaking"]
-                        director._interrupted = previous_director_state["_interrupted"]
-                        director._resume_bridge_pending = previous_director_state[
-                            "_resume_bridge_pending"
-                        ]
-                        director._danmaku_generation = previous_director_state[
-                            "_danmaku_generation"
-                        ]
-                        director._recent_points = list(
-                            previous_director_state["_recent_points"]
-                        )
-                    elif isinstance(director, GamingDirector):
-                        director.active = previous_director_state["active"]
-                        director.low_vram_mode = previous_director_state["low_vram_mode"]
-                        director.cooldown_sec = previous_director_state["cooldown_sec"]
-                        director.frames = previous_director_state["frames"]
-                    elif isinstance(director, StoryDirector):
-                        director.active = previous_director_state["active"]
-                        director.story = previous_director_state["story"]
-                        director.chapter_index = previous_director_state["chapter_index"]
-                        director.beat_index = previous_director_state["beat_index"]
-                        director.votes = dict(previous_director_state["votes"])
-                        director._voters = set(previous_director_state["_voters"])
-                        director.vote_deadline = previous_director_state["vote_deadline"]
-                        director.winner_option_id = previous_director_state[
-                            "winner_option_id"
-                        ]
-                        director._speaking = previous_director_state["_speaking"]
-                        director._danmaku_generation = previous_director_state[
-                            "_danmaku_generation"
-                        ]
-                        director._spoken_script_chapter_ids = set(
-                            previous_director_state["_spoken_script_chapter_ids"]
-                        )
-                    elif isinstance(director, VoiceChatDirector):
-                        director.active = previous_director_state["active"]
-                        director.buffer = bytearray(previous_director_state["buffer"])
-                        director.silence_chunks = previous_director_state["silence_chunks"]
-                        director.speech_started = previous_director_state["speech_started"]
-                        director._ambient_rms = deque(
-                            previous_director_state["_ambient_rms"],
-                            maxlen=director._ambient_rms.maxlen,
-                        )
-                        director.vad_threshold = previous_director_state["vad_threshold"]
-                        director.last_activity_at = previous_director_state[
-                            "last_activity_at"
-                        ]
-                        director.last_viewer = previous_director_state["last_viewer"]
-                        director._speaking = previous_director_state["_speaking"]
-                    else:
-                        director.active = previous_director_state["active"]
-                self.mode = previous_mode
-                self.session_id = previous_session_id
-                self.started_at_ms = previous_started_at_ms
-                self._tts_connected = previous_tts_connected
-                self._danmaku_stats = previous_danmaku_stats
-                self._handoff_total = previous_handoff_total
-                if self.active_stage_clip != previous_stage_clip:
                     try:
-                        await self.set_active_stage_clip(previous_stage_clip)
+                        if isinstance(director, EcommerceDirector):
+                            director.active = previous_director_state["active"]
+                            director.product_id = previous_director_state["product_id"]
+                            director.slot_index = previous_director_state["slot_index"]
+                            director.active_product = previous_director_state["active_product"]
+                            director._idle_speaking = previous_director_state["_idle_speaking"]
+                            director._interrupted = previous_director_state["_interrupted"]
+                            director._resume_bridge_pending = previous_director_state[
+                                "_resume_bridge_pending"
+                            ]
+                            director._danmaku_generation = previous_director_state[
+                                "_danmaku_generation"
+                            ]
+                            director._recent_points = list(
+                                previous_director_state["_recent_points"]
+                            )
+                        elif isinstance(director, GamingDirector):
+                            director.active = previous_director_state["active"]
+                            director.low_vram_mode = previous_director_state[
+                                "low_vram_mode"
+                            ]
+                            director.cooldown_sec = previous_director_state[
+                                "cooldown_sec"
+                            ]
+                            director.frames = previous_director_state["frames"]
+                        elif isinstance(director, StoryDirector):
+                            director.active = previous_director_state["active"]
+                            director.story = previous_director_state["story"]
+                            director.chapter_index = previous_director_state["chapter_index"]
+                            director.beat_index = previous_director_state["beat_index"]
+                            director.votes = dict(previous_director_state["votes"])
+                            director._voters = set(previous_director_state["_voters"])
+                            director.vote_deadline = previous_director_state["vote_deadline"]
+                            director.winner_option_id = previous_director_state[
+                                "winner_option_id"
+                            ]
+                            director._speaking = previous_director_state["_speaking"]
+                            director._danmaku_generation = previous_director_state[
+                                "_danmaku_generation"
+                            ]
+                            director._spoken_script_chapter_ids = set(
+                                previous_director_state["_spoken_script_chapter_ids"]
+                            )
+                        elif isinstance(director, VoiceChatDirector):
+                            director.active = previous_director_state["active"]
+                            director.buffer = bytearray(previous_director_state["buffer"])
+                            director.silence_chunks = previous_director_state[
+                                "silence_chunks"
+                            ]
+                            director.speech_started = previous_director_state[
+                                "speech_started"
+                            ]
+                            director._ambient_rms = deque(
+                                previous_director_state["_ambient_rms"],
+                                maxlen=director._ambient_rms.maxlen,
+                            )
+                            director.vad_threshold = previous_director_state[
+                                "vad_threshold"
+                            ]
+                            director.last_activity_at = previous_director_state[
+                                "last_activity_at"
+                            ]
+                            director.last_viewer = previous_director_state["last_viewer"]
+                            director._speaking = previous_director_state["_speaking"]
+                        else:
+                            director.active = previous_director_state["active"]
+
+                        self.mode = previous_mode
+                        self.session_id = previous_session_id
+                        self.started_at_ms = previous_started_at_ms
+                        self._tts_connected = previous_tts_connected
+                        self._danmaku_stats = previous_danmaku_stats
+                        self._handoff_total = previous_handoff_total
                     except BaseException as rollback_error:
                         rollback_errors.append(rollback_error)
-                try:
-                    await self.broadcast_snapshot()
-                except BaseException as rollback_error:
-                    rollback_errors.append(rollback_error)
+                    finally:
+                        self._session_stopping = False
+                    await cleanup_step(self.broadcast_snapshot())
+                if cleanup_cancellation is not None:
+                    rollback_errors.append(cleanup_cancellation)
                 if rollback_errors:
                     raise BaseExceptionGroup(
                         "Session startup rollback failed",
-                        rollback_errors,
+                        [error, *rollback_errors],
                     ) from error
                 raise
             return {
@@ -1919,16 +2116,66 @@ class AppRuntime:
 
             async def cleanup_step(awaitable: Awaitable[Any]) -> None:
                 nonlocal cancellation_error
+                cleanup_task = asyncio.ensure_future(awaitable)
+                while not cleanup_task.done():
+                    try:
+                        await asyncio.shield(cleanup_task)
+                    except asyncio.CancelledError as error:
+                        if cleanup_task.done():
+                            break
+                        if cancellation_error is None:
+                            cancellation_error = error
                 try:
-                    await awaitable
+                    cleanup_task.result()
                 except asyncio.CancelledError as error:
                     if cancellation_error is None:
                         cancellation_error = error
                 except Exception as error:
                     cleanup_errors.append(error)
 
+            takeover_tasks: tuple[asyncio.Task[Any], ...] = ()
+
+            async def reset_operator_takeover(
+                *, invalidate_generation: bool
+            ) -> None:
+                nonlocal takeover_tasks
+                try:
+                    async with self._takeover_lock:
+                        if invalidate_generation:
+                            self._takeover_generation += 1
+                            takeover_tasks = tuple(self._operator_speak_tasks)
+                            for task in takeover_tasks:
+                                task.cancel()
+                        self.operator_takeover_state = OperatorTakeover(
+                            active=False,
+                            action="none",
+                            since_ms=None,
+                        )
+                except asyncio.CancelledError:
+                    async with self._takeover_lock:
+                        if invalidate_generation:
+                            self._takeover_generation += 1
+                            takeover_tasks = tuple(self._operator_speak_tasks)
+                            for task in takeover_tasks:
+                                task.cancel()
+                        self.operator_takeover_state = OperatorTakeover(
+                            active=False,
+                            action="none",
+                            since_ms=None,
+                        )
+                    raise
+
             if not self.session_active:
+                await cleanup_step(
+                    reset_operator_takeover(invalidate_generation=True)
+                )
+                if takeover_tasks:
+                    await cleanup_step(
+                        asyncio.gather(*takeover_tasks, return_exceptions=True)
+                    )
+                    self._operator_speak_tasks.difference_update(takeover_tasks)
                 await cleanup_step(self.stop_stage_clip())
+                await cleanup_step(self.broadcast_snapshot())
                 if cancellation_error is not None:
                     raise cancellation_error
                 if cleanup_errors:
@@ -1938,11 +2185,56 @@ class AppRuntime:
                 return {"session_id": None, "stopped": False, "stopped_at_ms": None}
             session_id = self.session_id
             director = self.current_director
+            active_utterance_id = (
+                self.audio_pipeline.active_utterance_id
+                if self.audio_pipeline is not None
+                else None
+            )
             review_error: Exception | None = None
+            self._session_stopping = True
+            session_operation_tasks = tuple(self._session_operations)
+            for task in session_operation_tasks:
+                task.cancel()
             try:
+                await cleanup_step(
+                    reset_operator_takeover(invalidate_generation=True)
+                )
                 if self.audio_pipeline is not None:
-                    await cleanup_step(self.audio_pipeline.interrupt(reason="session_stop"))
+                    await cleanup_step(
+                        self.audio_pipeline.interrupt(
+                            reason="session_stop",
+                            utterance_id=active_utterance_id,
+                        )
+                    )
+                if session_operation_tasks:
+                    await cleanup_step(
+                        asyncio.gather(
+                            *session_operation_tasks,
+                            return_exceptions=True,
+                        )
+                    )
+                    self._session_operations.difference_update(
+                        session_operation_tasks
+                    )
+                if takeover_tasks:
+                    await cleanup_step(
+                        asyncio.gather(*takeover_tasks, return_exceptions=True)
+                    )
+                    self._operator_speak_tasks.difference_update(takeover_tasks)
                 await cleanup_step(self._cancel_welcome_task())
+                if self.audio_pipeline is not None:
+                    if self.audio_pipeline.active_utterance_id is not None:
+                        await cleanup_step(
+                            self.audio_pipeline._wait_for_active_done()
+                        )
+                    background_tasks = tuple(self.audio_pipeline._background_tasks)
+                    if background_tasks:
+                        await cleanup_step(
+                            asyncio.gather(
+                                *background_tasks,
+                                return_exceptions=True,
+                            )
+                        )
                 if director is not None:
                     await cleanup_step(director.on_exit())
                 await cleanup_step(self.stop_stage_clip())
@@ -1962,7 +2254,13 @@ class AppRuntime:
                 self.started_at_ms = None
                 if director is not None:
                     director.active = False
-                await cleanup_step(self.broadcast_snapshot())
+                try:
+                    await cleanup_step(
+                        reset_operator_takeover(invalidate_generation=False)
+                    )
+                    await cleanup_step(self.broadcast_snapshot())
+                finally:
+                    self._session_stopping = False
             if cancellation_error is not None:
                 raise cancellation_error
             if cleanup_errors:
@@ -2605,7 +2903,40 @@ class AppRuntime:
         )
 
     async def push_danmaku(self, event: Mapping[str, Any]) -> None:
+        if self._session_stopping:
+            return
+        session_id = self.session_id
+        if session_id is None:
+            await self._process_danmaku(event, session_id=None)
+            return
+        await self._run_session_operation(
+            lambda: self._process_danmaku(event, session_id=session_id),
+            session_id=session_id,
+        )
+
+    async def _process_danmaku(
+        self,
+        event: Mapping[str, Any],
+        *,
+        session_id: str | None,
+    ) -> None:
         await self.initialize()
+        if (
+            self._session_stopping
+            or (session_id is None and self.session_id is not None)
+            or (
+                session_id is not None
+                and not self._session_operation_is_current(session_id)
+            )
+        ):
+            return
+
+        def session_is_current() -> bool:
+            return (
+                session_id is not None
+                and self._session_operation_is_current(session_id)
+            )
+
         payload = dict(event)
         event_type = str(payload.get("event_type", "chat"))
         user = str(payload.get("user") or "").strip()
@@ -2657,7 +2988,7 @@ class AppRuntime:
             )
         if self.operator_takeover_state.active:
             return
-        if self.session_active:
+        if session_is_current():
             if event_type in {"chat", "gift"}:
                 text_lower = text.casefold()
                 rules = self._runtime_config.get("danmaku_rules", [])
@@ -2690,7 +3021,7 @@ class AppRuntime:
                                 "Danmaku rule references a missing talent ID: %s",
                                 talent_id,
                             )
-                    if self.audio_pipeline is not None:
+                    if session_is_current() and self.audio_pipeline is not None:
                         await self.audio_pipeline.speak_direct(
                             str(matched_rule["reply_text"]),
                             preempt=False,
@@ -2722,7 +3053,7 @@ class AppRuntime:
                     display_user,
                 )
                 self._last_welcome_monotonic = now
-                if self.audio_pipeline is not None:
+                if session_is_current() and self.audio_pipeline is not None:
                     await self.audio_pipeline.speak_direct(
                         welcome_text,
                         emotion="happy",
@@ -2733,8 +3064,12 @@ class AppRuntime:
                 return
 
             matched_talent = await self.match_talent_for_danmaku(payload)
+            if not session_is_current():
+                return
             if matched_talent is not None:
                 await self.perform_talent(matched_talent["id"])
+                if not session_is_current():
+                    return
 
             if event_type == "gift":
                 gift_value = float(payload.get("gift_value") or 0)
@@ -2765,7 +3100,7 @@ class AppRuntime:
                         gift_name or "心意礼物",
                     )
                     self._danmaku_stats["replied_count"] += 1
-                    if self.audio_pipeline is not None:
+                    if session_is_current() and self.audio_pipeline is not None:
                         await self.audio_pipeline.speak_direct(
                             gift_text,
                             emotion="excited",
@@ -2796,7 +3131,7 @@ class AppRuntime:
                 )
                 return
 
-        if self.current_director is not None:
+        if session_is_current() and self.current_director is not None:
             token = self._danmaku_reply_context.set(True)
             try:
                 await self.current_director.on_danmaku(payload)
@@ -2875,10 +3210,44 @@ class AppRuntime:
         self, payload: ScreenCaptureConfigUpdate
     ) -> dict[str, Any]:
         next_config = ScreenCaptureConfig.model_validate(model_data(payload))
-        if self.screen_capture is None:
+        if self.screen_capture is None or self.config_store is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
-        result = await self.screen_capture.configure(next_config.model_dump(mode="json"))
+        previous_config = self.screen_config
+        next_config_data = next_config.model_dump(mode="json")
+        previous_config_data = previous_config.model_dump(mode="json")
+        try:
+            result = await self.screen_capture.configure(next_config_data)
+        except BaseException as error:
+            try:
+                await self.screen_capture.configure(previous_config_data)
+            except BaseException as restore_error:
+                raise BaseExceptionGroup(
+                    "Screen capture configuration and rollback failed",
+                    [error, restore_error],
+                ) from error
+            raise
+        try:
+            await self.config_store.update_config({"screen_capture": next_config_data})
+        except BaseException as error:
+            restore_errors: list[BaseException] = []
+            try:
+                await self.config_store.update_config(
+                    {"screen_capture": previous_config_data}
+                )
+            except BaseException as restore_error:
+                restore_errors.append(restore_error)
+            try:
+                await self.screen_capture.configure(previous_config_data)
+            except BaseException as restore_error:
+                restore_errors.append(restore_error)
+            if restore_errors:
+                raise BaseExceptionGroup(
+                    "Screen capture configuration update and rollback failed",
+                    [error, *restore_errors],
+                ) from error
+            raise
         self.screen_config = next_config
+        self._runtime_config["screen_capture"] = next_config_data
         await self.broadcast_snapshot()
         return result
 
@@ -2902,8 +3271,16 @@ class AppRuntime:
         data = model_data(payload)
         action = data["action"]
         now = timestamp_ms()
-        operation_generation: int | None = None
+        operation_generation = 0
+        should_interrupt = action in {"speak_text", "mic_start"} and bool(
+            data.get("interrupt", True)
+        )
+        active_utterance_id: str | None = None
+        release_generation: int | None = None
+        release_tasks: tuple[asyncio.Task[Any], ...] = ()
         async with self._takeover_lock:
+            if not self.session_active:
+                raise RuntimeError("SESSION_NOT_ACTIVE")
             if action == "release":
                 if (
                     self.operator_takeover_state.active
@@ -2911,23 +3288,17 @@ class AppRuntime:
                     and self.audio_pipeline is not None
                 ):
                     active_utterance_id = self.audio_pipeline.active_utterance_id
-                    if active_utterance_id is not None:
-                        await self.audio_pipeline.interrupt(
-                            reason="operator_takeover",
-                            utterance_id=active_utterance_id,
-                        )
                 self._takeover_generation += 1
+                release_generation = self._takeover_generation
+                release_tasks = tuple(self._operator_speak_tasks)
+                for task in release_tasks:
+                    task.cancel()
                 self.operator_takeover_state = OperatorTakeover(
                     active=False,
                     action="none",
                     since_ms=None,
                 )
             else:
-                if action in {"speak_text", "mic_start"} and data.get("interrupt", True):
-                    if self.stage_hub is not None:
-                        await self.stop_stage_clip()
-                    if self.audio_pipeline is not None:
-                        await self.audio_pipeline.interrupt(reason="operator_takeover")
                 self._takeover_generation += 1
                 operation_generation = self._takeover_generation
                 if action == "mic_stop":
@@ -2939,23 +3310,101 @@ class AppRuntime:
                 elif action == "mic_start":
                     self.operator_takeover_state = OperatorTakeover(
                         active=True,
-                        action="mic",
+                        action="none" if should_interrupt else "mic",
                         since_ms=now,
                     )
                 elif action == "speak_text":
                     self.operator_takeover_state = OperatorTakeover(
                         active=True,
-                        action="speak_text",
+                        action="none" if should_interrupt else "speak_text",
                         since_ms=now,
                     )
         utterance_id: str | None = None
+        if action == "release":
+            if release_tasks:
+                await asyncio.gather(*release_tasks, return_exceptions=True)
+                self._operator_speak_tasks.difference_update(release_tasks)
+            should_interrupt = False
+            async with self._takeover_lock:
+                should_interrupt = (
+                    release_generation == self._takeover_generation
+                    and not self.operator_takeover_state.active
+                )
+            if (
+                should_interrupt
+                and active_utterance_id is not None
+                and self.audio_pipeline is not None
+                and self.audio_pipeline.active_utterance_id
+                in (None, active_utterance_id)
+            ):
+                await self.audio_pipeline.interrupt(
+                    reason="operator_takeover",
+                    utterance_id=active_utterance_id,
+                )
+        elif action in {"mic_start", "speak_text"}:
+            try:
+                if should_interrupt:
+                    if self.stage_hub is not None:
+                        await self.stop_stage_clip()
+                    if (
+                        self.audio_pipeline is not None
+                        and self.session_active
+                        and operation_generation == self._takeover_generation
+                    ):
+                        await self.audio_pipeline.interrupt(reason="operator_takeover")
+                async with self._takeover_lock:
+                    is_current_operation = (
+                        self.session_active
+                        and operation_generation == self._takeover_generation
+                    )
+                    if is_current_operation and action == "mic_start":
+                        self.operator_takeover_state = OperatorTakeover(
+                            active=True,
+                            action="mic",
+                            since_ms=now,
+                        )
+                    elif is_current_operation and action == "speak_text":
+                        self.operator_takeover_state = OperatorTakeover(
+                            active=True,
+                            action="speak_text",
+                            since_ms=now,
+                        )
+                        current_task = asyncio.current_task()
+                        if current_task is not None:
+                            self._operator_speak_tasks.add(current_task)
+            except BaseException:
+                async with self._takeover_lock:
+                    if (
+                        self.session_active
+                        and operation_generation == self._takeover_generation
+                    ):
+                        self.operator_takeover_state = OperatorTakeover(
+                            active=False,
+                            action="none",
+                            since_ms=None,
+                        )
+                raise
+            if not is_current_operation:
+                await self.broadcast_snapshot()
+                return {
+                    "operator_takeover": self.operator_takeover_state.model_dump(
+                        mode="json"
+                    ),
+                    "utterance_id": None,
+                }
         if action == "speak_text":
             try:
-                utterance_id = await self._operator_speak(data)
+                utterance_id = await self._operator_speak(
+                    data, operation_generation=operation_generation
+                )
             except asyncio.CancelledError:
                 raise
             except RuntimeError as error:
-                if str(error).partition(":")[0] != "SERVICE_UNAVAILABLE":
+                if str(error).partition(":")[0] not in {
+                    "SERVICE_UNAVAILABLE",
+                    "SESSION_NOT_ACTIVE",
+                    "OPERATOR_TAKEOVER_SUPERSEDED",
+                }:
                     self.record_upstream_error(error)
                     raise RuntimeError(
                         "UPSTREAM_UNAVAILABLE:火山语音合成失败，请检查语音资源授权、"
@@ -2969,16 +3418,21 @@ class AppRuntime:
                     "账户额度与网络后重试"
                 ) from error
             finally:
+                current_task = asyncio.current_task()
                 async with self._takeover_lock:
+                    if current_task is not None:
+                        self._operator_speak_tasks.discard(current_task)
                     if (
                         operation_generation == self._takeover_generation
+                        and self.session_active
                         and self.operator_takeover_state.active
                         and self.operator_takeover_state.action == "speak_text"
                     ):
                         self.operator_takeover_state = OperatorTakeover(
                             active=True, action="none", since_ms=now
                         )
-                await self.broadcast_snapshot()
+                if self.session_active:
+                    await self.broadcast_snapshot()
         else:
             await self.broadcast_snapshot()
         return {
@@ -2986,7 +3440,13 @@ class AppRuntime:
             "utterance_id": utterance_id,
         }
 
-    async def _operator_speak(self, payload: Mapping[str, Any]) -> str | None:
+    async def _operator_speak(
+        self, payload: Mapping[str, Any], *, operation_generation: int
+    ) -> str | None:
+        if not self.session_active:
+            raise RuntimeError("SESSION_NOT_ACTIVE")
+        if operation_generation != self._takeover_generation:
+            raise RuntimeError("OPERATOR_TAKEOVER_SUPERSEDED")
         if self.audio_pipeline is None:
             raise RuntimeError("SERVICE_UNAVAILABLE")
         utterance_id = new_ulid("utt_")
@@ -2999,7 +3459,7 @@ class AppRuntime:
         return utterance_id
 
     async def _interrupt_for_danmaku(self, *, reason: str = "danmaku_p0") -> None:
-        if self.audio_pipeline is not None:
+        if self.session_active and self.audio_pipeline is not None:
             await self.audio_pipeline.interrupt(reason=reason)
 
     async def operator_interrupt(
@@ -3018,6 +3478,19 @@ class AppRuntime:
         return {"interrupted_utterance_id": interrupted_id, "clear_audio_queue": True}
 
     async def push_screen_frame(self, frame: Mapping[str, Any]) -> None:
+        session_id = self.session_id
+        if session_id is None or not self._session_operation_is_current(session_id):
+            return
+        await self._run_session_operation(
+            lambda: self._push_screen_frame(frame, session_id),
+            session_id=session_id,
+        )
+
+    async def _push_screen_frame(
+        self, frame: Mapping[str, Any], session_id: str
+    ) -> None:
+        if not self._session_operation_is_current(session_id):
+            return
         if self.screen_capture is None:
             return
         if self.screen_config.capture_source == "backend_mss":
@@ -3026,7 +3499,11 @@ class AppRuntime:
                 await director.on_screen_frame(frame)
             return
         normalized = await self.screen_capture.ingest_electron_frame(frame)
-        if normalized is not None and self.current_director is not None:
+        if (
+            normalized is not None
+            and self._session_operation_is_current(session_id)
+            and self.current_director is not None
+        ):
             await self.current_director.on_screen_frame(normalized)
 
     async def push_voice_pcm(
@@ -3035,6 +3512,29 @@ class AppRuntime:
         source: VoiceInputSource,
         is_speech_end: bool = False,
     ) -> None:
+        session_id = self.session_id
+        if session_id is None or not self._session_operation_is_current(session_id):
+            return
+        await self._run_session_operation(
+            lambda: self._push_voice_pcm(
+                pcm,
+                source=source,
+                is_speech_end=is_speech_end,
+                session_id=session_id,
+            ),
+            session_id=session_id,
+        )
+
+    async def _push_voice_pcm(
+        self,
+        pcm: bytes,
+        *,
+        source: VoiceInputSource,
+        is_speech_end: bool,
+        session_id: str,
+    ) -> None:
+        if not self._session_operation_is_current(session_id):
+            return
         if source == "operator_mic":
             if (
                 self.mode != "VOICE_CHAT"
@@ -3050,6 +3550,8 @@ class AppRuntime:
         else:
             director = None
         if director is None:
+            return
+        if not self._session_operation_is_current(session_id):
             return
         await director.on_voice_pcm(pcm, source=source, is_speech_end=is_speech_end)
 
@@ -3185,10 +3687,27 @@ class AppRuntime:
                 and self.current_director is not None
                 and (self._welcome_task is None or self._welcome_task.done())
             ):
+                session_id = self.session_id
+                if session_id is None:
+                    continue
                 try:
-                    await self.current_director.tick_idle()
+                    await self._run_session_operation(
+                        lambda: self._tick_director_idle(session_id),
+                        session_id=session_id,
+                    )
                 except Exception as error:
                     self.record_upstream_error(error)
+
+    async def _tick_director_idle(self, session_id: str) -> None:
+        if (
+            not self._session_operation_is_current(session_id)
+            or self.operator_takeover_state.active
+            or (self._welcome_task is not None and not self._welcome_task.done())
+        ):
+            return
+        director = self.current_director
+        if director is not None:
+            await director.tick_idle()
 
     async def _danmaku_loop(self) -> None:
         while self._running:
