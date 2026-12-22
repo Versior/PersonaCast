@@ -101,6 +101,34 @@ function isConfigurationError(cause: unknown, message: string): boolean {
   );
 }
 
+function obsConnectErrorMessage(cause: unknown): string {
+  if (cause instanceof ApiRequestError) {
+    switch (cause.code) {
+      case 'OBS_AUTH_FAILED':
+        return 'OBS WebSocket 认证失败，请检查密码。若 OBS 关闭了认证，请将密码留空。';
+      case 'OBS_SCENE_CONFLICT':
+        return 'OBS 中存在同名但类型不兼容的 PersonaCast 场景或来源，请先处理名称冲突。';
+      case 'OBS_CONNECT_FAILED':
+        return '无法连接 OBS WebSocket，请确认 OBS 28+ 已启动，并在 Tools → WebSocket Server Settings 中启用服务。';
+      case 'INVALID_ARGUMENT':
+        return 'OBS WebSocket 端口无效，请输入 1 到 65535 之间的整数。';
+      default:
+        break;
+    }
+  }
+  return '无法完成 OBS 自动接通，请确认 WebSocket 服务已启用且端口可用。';
+}
+
+function parseObsPort(value: string): { port: number | undefined; valid: boolean } {
+  if (value.trim() === '') return { port: undefined, valid: true };
+
+  const port = Number(value);
+  return {
+    port,
+    valid: Number.isInteger(port) && port >= 1 && port <= 65535,
+  };
+}
+
 function sortInstalledFirst(apps: BroadcastAppInfo[]): BroadcastAppInfo[] {
   return [
     ...apps.filter((app) => app.installed),
@@ -130,8 +158,14 @@ export function BroadcastLauncher({
   const [launchWarning, setLaunchWarning] = useState('');
   const [scanning, setScanning] = useState(true);
   const [launching, setLaunching] = useState(false);
+  const [obsPort, setObsPort] = useState('4455');
+  const [obsPassword, setObsPassword] = useState('');
+  const [obsConfigured, setObsConfigured] = useState(false);
+  const [obsConnectError, setObsConnectError] = useState('');
+  const [obsConnecting, setObsConnecting] = useState(false);
   const [copied, setCopied] = useState(false);
   const scanRequestId = useRef(0);
+  const operationGeneration = useRef(0);
   const selectedAppIdRef = useRef<BroadcastAppId | null>(null);
   const selectionInitialized = useRef(false);
   const skipGuideByAppRef = useRef(skipGuideByApp);
@@ -205,6 +239,7 @@ export function BroadcastLauncher({
     selectedApp?.id === 'obs_studio' || selectedApp?.supports_obs_scene_export === true;
 
   function selectApp(app: BroadcastAppInfo): void {
+    operationGeneration.current += 1;
     selectedAppIdRef.current = app.id;
     setSelectedAppId(app.id);
     writeStoredAppId(app.id);
@@ -212,6 +247,25 @@ export function BroadcastLauncher({
     setLaunchResult(null);
     setLaunchError('');
     setLaunchWarning('');
+    setLaunchErrorNeedsConfig(false);
+    setObsConfigured(false);
+    setObsConnectError('');
+    setObsConnecting(false);
+    setCopied(false);
+  }
+
+  function selectLayout(layout: StageLayout): void {
+    if (layout === stageLayout) return;
+
+    operationGeneration.current += 1;
+    onStageLayoutChange(layout);
+    setLaunchResult(null);
+    setObsConfigured(false);
+    setLaunchError('');
+    setLaunchErrorNeedsConfig(false);
+    setLaunchWarning('');
+    setObsConnectError('');
+    setObsConnecting(false);
     setCopied(false);
   }
 
@@ -226,11 +280,12 @@ export function BroadcastLauncher({
   }
 
   async function copyStageAddress(url: string): Promise<void> {
+    const generation = operationGeneration.current;
     try {
       await onCopyUrl(url);
-      setCopied(true);
+      if (generation === operationGeneration.current) setCopied(true);
     } catch {
-      setCopied(false);
+      if (generation === operationGeneration.current) setCopied(false);
     }
   }
 
@@ -238,11 +293,26 @@ export function BroadcastLauncher({
     if (selectedApp === null) return;
 
     const app = selectedApp;
+    operationGeneration.current += 1;
+    const generation = operationGeneration.current;
+    setLaunchResult(null);
+    setObsConfigured(false);
+    setObsConnectError('');
+    const obsPortResult = parseObsPort(obsPort);
+    if (
+      app.id === 'obs_studio' &&
+      !obsPortResult.valid
+    ) {
+      setLaunchError('OBS WebSocket 端口必须是 1 到 65535 之间的整数。');
+      setLaunchErrorNeedsConfig(false);
+      setLaunchWarning('');
+      return;
+    }
+
     setLaunching(true);
     setLaunchError('');
     setLaunchErrorNeedsConfig(false);
     setLaunchWarning('');
-    setLaunchResult(null);
     setCopied(false);
 
     try {
@@ -252,27 +322,109 @@ export function BroadcastLauncher({
         start_session: !active,
         launch_app: app.installed,
       });
+      if (generation !== operationGeneration.current) return;
+      if (app.id === 'obs_studio') setLaunchResult(result);
 
       await copyStageAddress(result.stage_url);
+      if (generation !== operationGeneration.current) return;
 
       if (window.personacast?.openStageWindow || !app.installed) {
         try {
           await onOpenStageWindow(result.layout);
+          if (generation !== operationGeneration.current) return;
         } catch (cause) {
+          if (generation !== operationGeneration.current) return;
           setLaunchWarning(
             `开播配置已完成，但舞台窗口未能弹出。${errorMessage(cause)}`,
           );
         }
       }
 
-      await onPrepared();
-      setLaunchResult(result);
+      if (app.id === 'obs_studio') {
+        try {
+          await onPrepared();
+          if (generation !== operationGeneration.current) return;
+        } catch (cause) {
+          if (generation !== operationGeneration.current) return;
+          setLaunchWarning(
+            `PersonaCast 已完成开播准备，但控制台状态刷新失败。${errorMessage(cause)}`,
+          );
+        }
+
+        try {
+          const connectedObs = await api.connectBroadcastObs({
+            layout: result.layout,
+            ...(obsPortResult.port === undefined ? {} : { port: obsPortResult.port }),
+            password: obsPassword,
+          });
+          if (generation !== operationGeneration.current) return;
+          setObsPassword('');
+          setObsConfigured(connectedObs.program_scene_selected);
+          setObsConnectError('');
+          if (!connectedObs.program_scene_selected) {
+            setLaunchWarning(
+              'OBS 场景与浏览器源已配置，但未能切换为当前节目场景。可导出 OBS 场景配置并手动选择。',
+            );
+          }
+        } catch (cause) {
+          if (generation !== operationGeneration.current) return;
+          setObsConnectError(obsConnectErrorMessage(cause));
+          setLaunchWarning(
+            'PersonaCast 已完成开播准备，但 OBS 自动接通未完成。仍可导出 OBS 场景配置，并在 OBS 中手动导入或添加浏览器源。',
+          );
+        }
+      } else {
+        await onPrepared();
+        if (generation !== operationGeneration.current) return;
+        setLaunchResult(result);
+      }
     } catch (cause) {
+      if (generation !== operationGeneration.current) return;
       const message = errorMessage(cause);
       setLaunchError(message);
       setLaunchErrorNeedsConfig(isConfigurationError(cause, message));
     } finally {
-      setLaunching(false);
+      if (generation === operationGeneration.current) setLaunching(false);
+    }
+  }
+
+  async function retryObsConnection(): Promise<void> {
+    if (launchResult?.app.id !== 'obs_studio' || obsConfigured || obsConnecting) return;
+
+    const preparedLayout = launchResult.layout;
+    operationGeneration.current += 1;
+    const retryGeneration = operationGeneration.current;
+    const obsPortResult = parseObsPort(obsPort);
+    if (!obsPortResult.valid) {
+      setObsConnectError('OBS WebSocket 端口必须是 1 到 65535 之间的整数。');
+      return;
+    }
+
+    setObsConnecting(true);
+    setObsConnectError('');
+    try {
+      const connectedObs = await api.connectBroadcastObs({
+        layout: preparedLayout,
+        ...(obsPortResult.port === undefined ? {} : { port: obsPortResult.port }),
+        password: obsPassword,
+      });
+      if (retryGeneration !== operationGeneration.current) return;
+
+      setObsPassword('');
+      setObsConfigured(connectedObs.program_scene_selected);
+      if (!connectedObs.program_scene_selected) {
+        setLaunchWarning(
+          'OBS 场景与浏览器源已配置，但未能切换为当前节目场景。可导出 OBS 场景配置并手动选择。',
+        );
+      } else {
+        setLaunchWarning('');
+      }
+    } catch (cause) {
+      if (retryGeneration === operationGeneration.current) {
+        setObsConnectError(obsConnectErrorMessage(cause));
+      }
+    } finally {
+      if (retryGeneration === operationGeneration.current) setObsConnecting(false);
     }
   }
 
@@ -347,7 +499,8 @@ export function BroadcastLauncher({
               type="button"
               className={stageLayout === 'portrait' ? 'is-active' : ''}
               aria-pressed={stageLayout === 'portrait'}
-              onClick={() => onStageLayoutChange('portrait')}
+              disabled={launching || obsConnecting}
+              onClick={() => selectLayout('portrait')}
             >
               9:16 竖屏
             </button>
@@ -355,7 +508,8 @@ export function BroadcastLauncher({
               type="button"
               className={stageLayout === 'landscape' ? 'is-active' : ''}
               aria-pressed={stageLayout === 'landscape'}
-              onClick={() => onStageLayoutChange('landscape')}
+              disabled={launching || obsConnecting}
+              onClick={() => selectLayout('landscape')}
             >
               16:9 横屏
             </button>
@@ -397,6 +551,7 @@ export function BroadcastLauncher({
                   type="button"
                   className={`pc-launcher-card${app.id === selectedAppId ? ' is-selected' : ''}${app.installed ? ' is-installed' : ''}`}
                   aria-pressed={app.id === selectedAppId}
+                  disabled={launching || obsConnecting}
                   onClick={() => selectApp(app)}
                   >
                   <span className="pc-launcher-card-top">
@@ -422,6 +577,41 @@ export function BroadcastLauncher({
       </section>
 
       <section className="pc-launcher-launch" aria-label="开播配置与启动">
+        {selectedApp?.id === 'obs_studio' && (
+          <div aria-label="OBS WebSocket 连接设置">
+            <div className="pc-fields">
+              <label>
+                WebSocket 端口（留空使用 4455）
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  step={1}
+                  value={obsPort}
+                  disabled={launching || obsConnecting}
+                  onChange={(event) => setObsPort(event.target.value)}
+                />
+              </label>
+              <label>
+                WebSocket 密码
+                <input
+                  type="password"
+                  autoComplete="off"
+                  maxLength={256}
+                  value={obsPassword}
+                  disabled={launching || obsConnecting}
+                  onChange={(event) => setObsPassword(event.target.value)}
+                />
+              </label>
+            </div>
+            {obsConnectError && (
+              <p className="pc-error pc-action-error" role="alert">{obsConnectError}</p>
+            )}
+            <p className="pc-muted">
+              OBS Studio 28+。请在 OBS 的 Tools → WebSocket Server Settings 中启用服务。空密码仅适用于关闭认证。
+            </p>
+          </div>
+        )}
         <div className="pc-launcher-bar">
           <div className="pc-launcher-summary">
             <p>
@@ -447,12 +637,25 @@ export function BroadcastLauncher({
             {selectedApp && !selectedApp.installed && (
               <button type="button" onClick={() => void openDownloadPage()}>前往官网下载</button>
             )}
+            {selectedApp?.id === 'obs_studio' &&
+              launchResult?.app.id === 'obs_studio' &&
+              !obsConfigured && (
+                <button
+                  type="button"
+                  disabled={launching || obsConnecting}
+                  aria-busy={obsConnecting}
+                  onClick={() => void retryObsConnection()}
+                >
+                  {obsConnecting ? '正在重试 OBS 接通…' : '重试 OBS 接通'}
+                </button>
+              )}
             <button
               type="button"
               className="pc-primary"
               aria-busy={launching}
               disabled={
                 launching ||
+                obsConnecting ||
                 selectedApp === null ||
                 !connected ||
                 (!active && !compatible)
@@ -464,13 +667,20 @@ export function BroadcastLauncher({
                 : selectedApp === null
                 ? '请选择直播软件'
                 : !selectedApp.installed
-                ? '仅在本地开播并弹出舞台'
+                ? selectedApp.id === 'obs_studio'
+                  ? '配置 OBS 场景并开播'
+                  : '仅在本地开播并弹出舞台'
                 : active
                 ? `再次拉起 ${selectedApp.name}`
                 : `一键配置并启动 ${selectedApp.name} 开播`}
             </button>
           </div>
         </div>
+        {selectedApp?.id === 'obs_studio' &&
+          obsConfigured &&
+          launchResult?.app.id === 'obs_studio' && (
+          <p role="status">OBS 场景与直播舞台已配置，PersonaCast 直播间已切换为当前节目场景。</p>
+        )}
       </section>
 
       {showGuide && launchResult && (
@@ -485,11 +695,22 @@ export function BroadcastLauncher({
             </div>
           </div>
           <ol className="pc-launcher-guide-steps">
-            {launchResult.first_time_steps.map((step, index) => (
+            {(launchResult.app.id === 'obs_studio' && obsConfigured
+              ? ['OBS 场景与 Browser Source 已通过 WebSocket 配置完成。']
+              : launchResult.first_time_steps
+            ).map((step, index) => (
               <li key={`${launchResult.app.id}-${index}`}>{step}</li>
             ))}
           </ol>
           <p className="pc-launcher-guide-tip">音频建议 · {launchResult.audio_tip}</p>
+          {launchResult.app.id === 'obs_studio' && (
+            <p className="pc-launcher-guide-tip">
+              OBS WebSocket 配置 Browser Source 分辨率不会更改 OBS 全局视频画布。
+              {launchResult.layout === 'portrait'
+                ? '竖屏 1080×1920 请自行将 OBS 视频画布设为 1080×1920，否则画面可能被裁切。'
+                : '请按需要自行设置 OBS 视频画布尺寸。'}
+            </p>
+          )}
           <div className="pc-launcher-guide-actions" aria-label="开播快捷操作">
             <button type="button" className="pc-compact" onClick={() => void copyStageAddress(launchResult.stage_url)}>复制舞台地址</button>
             <button type="button" className="pc-compact" onClick={() => void openGuideStage()}>弹出舞台窗口</button>

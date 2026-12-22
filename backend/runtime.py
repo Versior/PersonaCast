@@ -30,6 +30,8 @@ from backend.schemas import (
     AssetCategory,
     AlertItem,
     AlertLevel,
+    BroadcastObsConnectData,
+    BroadcastObsConnectRequest,
     AvatarState,
     BroadcastAppInfo,
     BroadcastAppsData,
@@ -131,6 +133,7 @@ from backend.services.knowledge_base import (
     format_knowledge_prompt,
     retrieve_knowledge,
 )
+from backend.services.obs_websocket import ensure_obs_scene
 from backend.services.llm_client import (
     LLMClient,
     is_local_llm_base_url,
@@ -1007,6 +1010,17 @@ class AppRuntime:
             audio_tip=scan_data.recommended_audio_tip,
             first_time_steps=first_time_steps,
         )
+
+    async def connect_broadcast_obs(
+        self,
+        payload: BroadcastObsConnectRequest,
+    ) -> BroadcastObsConnectData:
+        result = await ensure_obs_scene(
+            layout=payload.layout,
+            port=payload.port,
+            password=payload.password,
+        )
+        return BroadcastObsConnectData.model_validate(result)
 
     def export_obs_scene(self, layout: StageLayout = "landscape") -> dict[str, Any]:
         return build_obs_scene_collection(layout, build_stage_url(layout))

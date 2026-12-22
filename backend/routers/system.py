@@ -3,8 +3,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
-from backend.schemas import BroadcastPrepareRequest, StageLayout
 from backend.routers import get_runtime, ok_response
+from backend.schemas import (
+    BroadcastObsConnectRequest,
+    BroadcastPrepareRequest,
+    StageLayout,
+)
 
 router = APIRouter()
 
@@ -29,6 +33,15 @@ async def prepare_broadcast_app(
 ) -> JSONResponse:
     runtime = get_runtime(request)
     return ok_response(await runtime.prepare_broadcast_app(payload))
+
+
+@router.post("/api/system/broadcast-apps/obs/connect")
+async def connect_broadcast_obs(
+    request: Request,
+    payload: BroadcastObsConnectRequest,
+) -> JSONResponse:
+    runtime = get_runtime(request)
+    return ok_response(await runtime.connect_broadcast_obs(payload))
 
 
 @router.get("/api/system/broadcast-apps/obs-scene")

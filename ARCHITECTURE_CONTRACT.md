@@ -3228,7 +3228,7 @@ V9.0 草稿测试规则：
 
 ### 4.5 V11.0 一键选软件开播中心端点
 
-V11.0 通过以下 3 个规范端点完成本地直播软件检测、开播准备与 OBS 场景导出。`app_id` 只允许 `douyin_companion`、`obs_studio`、`kuaishou_companion`、`wechat_channels`、`taobao_live`、`bilibili_livehime` 六个固定值，不提供别名。除 4.5.3 的文件下载外，响应均使用统一信封；请求体未知字段与非法枚举返回 `400 INVALID_ARGUMENT`。
+V11.0 通过 4 个规范端点完成本地直播软件检测、开播准备、OBS 实时接通与 OBS 场景导出。`app_id` 只允许 `douyin_companion`、`obs_studio`、`kuaishou_companion`、`wechat_channels`、`taobao_live`、`bilibili_livehime` 六个固定值，不提供别名。除 4.5.3 的文件下载外，响应均使用统一信封；请求体未知字段与非法枚举返回 `400 INVALID_ARGUMENT`。
 
 #### 4.5.1 `GET /api/system/broadcast-apps`
 
@@ -3356,19 +3356,18 @@ V11.0 通过以下 3 个规范端点完成本地直播软件检测、开播准�
 | `app_id` | string | 必填；仅允许 4.5.1 的 6 个规范值 |
 | `layout` | `"landscape" \| "portrait"` | 可省略；省略时使用该应用的 `recommended_layout` |
 | `mode` | `"ECOMMERCE" \| "GAMING" \| "STORY" \| "VOICE_CHAT"` | 可省略；省略时使用该应用的 `recommended_mode` |
-| `start_session` | boolean | 可省略，默认 `false` |
-| `launch_app` | boolean | 可省略，默认 `false` |
+| `start_session` | boolean | 可省略，当前默认 `true` |
+| `launch_app` | boolean | 可省略，当前默认 `true` |
 
 字段不可为 `null`；未知字段、缺失必填字段、非法枚举或非布尔开关均返回 `400 INVALID_ARGUMENT`。
 
 准备行为：
 
-1. 重新执行本机扫描并解析请求。布局与模式以请求值为准，省略时采用 4.5.1 的规范推荐值；`app_id` 不在允许列表时不执行任何探测、配置或启动操作。
-2. 准备操作串行执行。先完成全部前置校验，再在同一个核心准备流程中应用 OBS 配置、切换导演模式并按需启动会话；任一核心步骤失败时恢复本次已写入的 OBS 配置与先前模式，不留下半套配置，也不改变既有会话状态。
-3. 当 OBS Studio 已安装且目标配置可用时，以同目录临时文件加原子替换更新 PersonaCast 专用 OBS profile 与 Scene Collection：`landscape` 使用 `1920×1080`、`http://127.0.0.1:8765/stage?transparent=1`；`portrait` 使用 `1080×1920`、`http://127.0.0.1:8765/stage?transparent=1&layout=portrait`。浏览器源固定 `60fps`，透明 CSS 为 `body { background: transparent !important; margin: 0; overflow: hidden; }`。OBS 未安装时不写入其目录，响应仍给出可直接使用的 `stage_url`。
-4. 设置解析后的导演模式。`start_session=false` 时仅应用模式；`start_session=true` 且会话为 `IDLE` 时启动会话，且仅在本次调用完成启动时令 `session_started=true`；会话已为 `RUNNING` 时热切换模式，不重复启动，返回 `session_started=false`、`session_active=true`。会话为 `STARTING` 时返回 `409 SESSION_ALREADY_ACTIVE`；会话为 `STOPPING` 时返回 `503 SERVICE_UNAVAILABLE`。
-5. 应用启动发生在核心准备成功之后，且只在 `launch_app=true` 时尝试。服务端只能启动本次扫描确认已安装、规范化路径仍位于允许列表安装位置、并与该 `app_id` 固定应用身份匹配的可执行文件；不得接受请求中的路径、命令、脚本或任意参数，不得经过 shell。进程已运行时只尝试聚焦，不重复启动。未安装、身份校验失败或系统启动失败均返回 `200`，以 `app_launched=false` 与非空 `launch_note` 明确报告，不回滚已经就绪的舞台、模式或会话。
-6. `stage_url` 是规范舞台地址。一次成功准备后，桌面端调用 `openStageWindow(options?)` 并将该地址复制到剪贴板；Sidecar 不直接创建 Electron 窗口或操作剪贴板。
+1. 重新扫描本机应用并解析请求。布局以请求值为准，省略时使用所选应用的推荐布局；模式的推荐切换规则见第 3 项。
+2. 通过既有 `ConfigStore` 更新 PersonaCast 的 `config.json` 中 OBS 画布宽度、高度与透明设置。此操作只更新 PersonaCast 配置，不写入 OBS profile 或 Scene Collection，也不调用 OBS WebSocket。
+3. 显式提供 `mode` 时切换到该模式；未提供且没有活动会话时，切换到应用推荐模式。请求 `start_session=true` 且当前没有活动会话时启动会话；会话已活动时不重复启动。`BroadcastPrepareRequest` 当前默认 `start_session=true`、`launch_app=true`。
+4. `launch_app=true` 时按本机允许列表路径尝试启动所选应用，不接受请求传入的路径、命令或脚本，不经过 shell。当前实现通过 `Popen` 发起启动，不检测或聚焦既有进程。未安装、系统不支持自动启动或启动失败时仍返回 `200`，用 `app_launched=false` 与非空 `launch_note` 报告，已完成的 PersonaCast 配置、模式和会话不会回滚。
+5. OBS 实际场景与浏览器源由 4.5.4 的接通端点管理。`prepare` 不等待 OBS WebSocket 就绪。成功响应后，控制台调用 `openStageWindow(options?)` 并将舞台地址复制到剪贴板；Sidecar 不创建 Electron 窗口或操作剪贴板。
 
 响应 `200`：
 
@@ -3386,16 +3385,17 @@ V11.0 通过以下 3 个规范端点完成本地直播软件检测、开播准�
       "executable_path": "/Applications/OBS.app/Contents/MacOS/OBS"
     },
     "layout": "portrait",
-    "stage_url": "http://127.0.0.1:8765/stage?transparent=1&layout=portrait",
+    "stage_url": "http://127.0.0.1:8765/stage?layout=portrait&transparent=1&ai_badge=1",
     "session_started": true,
     "session_active": true,
     "app_launched": true,
-    "launch_note": "已启动 OBS Studio，并加载 PersonaCast portrait 配置。",
+    "launch_note": "已自动拉起 OBS Studio",
     "audio_tip": "在 OBS Studio 的音频采集设备中选择 BlackHole 2ch。",
     "first_time_steps": [
-      "确认 OBS Studio 使用 PersonaCast portrait 配置。",
-      "确认浏览器源为 1080×1920、60fps 且背景透明。",
-      "将 OBS Studio 的音频输出路由到 BlackHole 2ch 后再开始平台推流。"
+      "OBS WebSocket 连接成功后会自动配置 PersonaCast 场景与浏览器源。",
+      "请自行将 OBS 全局视频画布设为 1080×1920。WebSocket 设置的浏览器源分辨率不会修改 OBS 全局画布，否则竖屏画面可能裁切。",
+      "舞台地址填写 http://127.0.0.1:8765/stage?layout=portrait&transparent=1&ai_badge=1。OBS WebSocket 接通后，在预览中确认舞台画面正常。",
+      "音频采集建议：在 OBS Studio 的音频采集设备中选择 BlackHole 2ch。"
     ]
   }
 }
@@ -3408,12 +3408,12 @@ V11.0 通过以下 3 个规范端点完成本地直播软件检测、开播准�
 | `stage_url` | string | 与画幅匹配的规范 OBS 透明舞台地址 |
 | `session_started` | boolean | 仅当本次调用将会话从 `IDLE` 启动时为 `true` |
 | `session_active` | boolean | 响应发出时的会话活动状态 |
-| `app_launched` | boolean | 仅当本次调用新启动允许列表应用时为 `true`；未请求、已运行、未安装或启动失败均为 `false` |
-| `launch_note` | string | 1 到 500 字符，始终非空；说明启动、聚焦、未安装或失败结果 |
+| `app_launched` | boolean | 仅当本次调用成功发起允许列表应用启动命令时为 `true`；未请求、未安装、系统不支持或启动失败时为 `false` |
+| `launch_note` | string | 1 到 500 字符，始终非空；说明启动命令发起、未安装、系统不支持或失败结果 |
 | `audio_tip` | string | 1 到 500 字符，始终非空；基于本次虚拟音频检测结果给出路由或安装提示 |
 | `first_time_steps` | string[] | 1 到 8 项有序步骤，每项 1 到 240 字符；不含密钥或本机用户信息 |
 
-`start_session=true` 且启动所需配置不完整时返回 `409 CONFIG_INCOMPLETE`，不得留下部分 OBS 配置或模式变更。错误：`400 INVALID_ARGUMENT`、`409 CONFIG_INCOMPLETE`、`409 SESSION_ALREADY_ACTIVE`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+`start_session=true` 且启动所需配置不完整时返回 `409 CONFIG_INCOMPLETE`。由于当前准备顺序先更新 PersonaCast 的 OBS 画布配置、再处理模式与会话，发生后续失败时已完成的前置修改不会回滚。错误：`400 INVALID_ARGUMENT`、`409 CONFIG_INCOMPLETE`、`409 SESSION_ALREADY_ACTIVE`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
 
 #### 4.5.3 `GET /api/system/broadcast-apps/obs-scene`
 
@@ -3426,18 +3426,74 @@ V11.0 通过以下 3 个规范端点完成本地直播软件检测、开播准�
 成功响应直接返回可下载的 OBS Studio Scene Collection JSON 文件，不使用统一信封；这是文件下载端点的明确例外。响应头固定包含：
 
 ```text
-Content-Type: application/json; charset=utf-8
-Content-Disposition: attachment; filename="PersonaCast-landscape-obs-scene.json"
+Content-Type: application/json
+Content-Disposition: attachment; filename="PersonaCast-OBS-Scene.json"
 ```
 
-`portrait` 时文件名为 `PersonaCast-portrait-obs-scene.json`。Scene Collection 名称与其中的浏览器源名称均为 `PersonaCast 直播舞台`，浏览器源预配置如下：
+Scene Collection 名称为 `PersonaCast`，其中的专用场景为 `PersonaCast 直播间`，浏览器源名称为 `PersonaCast 直播舞台`。浏览器源预配置如下：
 
 | `layout` | 浏览器源 `url` | `width` | `height` | `fps` | 透明 CSS |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `landscape` | `http://127.0.0.1:8765/stage?transparent=1` | `1920` | `1080` | `60` | `body { background: transparent !important; margin: 0; overflow: hidden; }` |
-| `portrait` | `http://127.0.0.1:8765/stage?transparent=1&layout=portrait` | `1080` | `1920` | `60` | `body { background: transparent !important; margin: 0; overflow: hidden; }` |
+| `landscape` | `http://127.0.0.1:8765/stage?transparent=1&ai_badge=1` | `1920` | `1080` | `60` | `body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }` |
+| `portrait` | `http://127.0.0.1:8765/stage?layout=portrait&transparent=1&ai_badge=1` | `1080` | `1920` | `60` | `body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }` |
 
 导出文件不包含凭据、本机用户路径或运行时会话状态；端点不要求 OBS Studio 已安装，不修改 OBS 配置或会话状态。错误响应恢复统一信封：`400 INVALID_ARGUMENT`、`503 SERVICE_UNAVAILABLE`、`500 INTERNAL_ERROR`。
+
+#### 4.5.4 `POST /api/system/broadcast-apps/obs/connect`
+
+此端点通过本机 OBS Studio 内置的 obs-websocket v5 确保 PersonaCast 场景与浏览器源存在、配置正确，并将 PersonaCast 场景切换为当前 Program 场景。前置条件为 OBS Studio 28+ 已启动，并在 `Tools → WebSocket Server Settings` 中启用 WebSocket Server。
+
+请求体：
+
+```json
+{
+  "layout": "landscape",
+  "port": 4455,
+  "password": ""
+}
+```
+
+| 字段 | 类型 | 约束与说明 |
+| :--- | :--- | :--- |
+| `layout` | `"landscape" \| "portrait"` | 必填；决定舞台地址与浏览器源画幅 |
+| `port` | integer | 可省略，默认 `4455`；范围 `1` 到 `65535` |
+| `password` | string \| null | 可省略或为 `null`；最多 `256` 字符。空字符串只适用于 OBS 已关闭认证的情况 |
+
+请求禁止未知字段。客户端不能传入 OBS host 或 URL，服务端仅连接 `127.0.0.1:<port>`。密码只在本次连接请求期间留在进程内存中，不写入 PersonaCast 配置，不记录到日志，也不出现在响应中。OBS Hello 提供认证参数时，空密码返回 `OBS_AUTH_FAILED`；非空密码按 v5 规则计算 `secret = base64(sha256(password + salt))` 与 `authentication = base64(sha256(secret + challenge))`，随后发送 Identify。Identify 阶段只有 WebSocket close code `4008` 映射为 `OBS_AUTH_FAILED`；`rcvd` 或 close code 缺失，以及其他 close code 均映射为 `OBS_CONNECT_FAILED`。错误响应不返回 challenge、服务端 payload 或密码。控制台只在组件内存中保留密码供失败重试，接通成功后清空，不写入 `localStorage`。
+
+接通行为：
+
+1. 以有限的 WebSocket open timeout 连接 `127.0.0.1:<port>`，显式绕过代理。连接被拒绝时只为 OBS 启动就绪作有限等待，累计不超过 `8s`；其他连接或握手错误不重试。拒绝非 v5 握手。
+2. 查询 `GetSceneList`。不存在 `PersonaCast 直播间` 时调用 `CreateScene`；已存在时复用。
+3. 查询 `GetInputList`。复用名为 `PersonaCast 直播舞台` 的 `browser_source`，按本契约更新舞台 URL、浏览器源分辨率、`60fps`、透明 CSS 与 OBS 音频路由；不存在时在专用场景中创建。相同名称但输入类型不是 `browser_source` 时返回名称冲突。浏览器源分辨率不会修改 OBS 全局视频画布。`portrait` 布局使用 `1080×1920`，用户必须自行把 OBS 全局画布设置为匹配尺寸，否则画面可能裁切；端点不调用 `SetVideoSettings`，以免修改用户其他场景依赖的全局设置。
+4. 查询 `GetSceneItemList`。浏览器源尚未加入专用场景时创建场景项；已存在时不重复创建。若已有场景项的 `sceneItemEnabled` 为 `false`，先校验 `sceneItemId` 为整数，再调用 `SetSceneItemEnabled` 将其设为启用；缺少或非法的 `sceneItemId` 返回 `OBS_CONNECT_FAILED`。最后调用 `SetCurrentProgramScene` 将 `PersonaCast 直播间` 设为当前 Program 场景。
+
+成功响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "layout": "landscape",
+    "stage_url": "http://127.0.0.1:8765/stage?transparent=1&ai_badge=1",
+    "scene_name": "PersonaCast 直播间",
+    "source_name": "PersonaCast 直播舞台",
+    "program_scene_selected": true
+  }
+}
+```
+
+| 字段 | 类型 | 约束与说明 |
+| :--- | :--- | :--- |
+| `layout` | `StageLayout` | 本次配置的画幅 |
+| `stage_url` | string | 与画幅匹配的透明舞台地址 |
+| `scene_name` | string | 固定为 `PersonaCast 直播间` |
+| `source_name` | string | 固定为 `PersonaCast 直播舞台` |
+| `program_scene_selected` | boolean | 仅在 OBS 成功确认 Program 场景切换后为 `true` |
+
+错误响应使用统一信封：`400 INVALID_ARGUMENT` 表示请求字段、端口或密码长度无效；`409 OBS_SCENE_CONFLICT` 表示 OBS 中发生 PersonaCast 场景或来源名称冲突，其中 `CreateScene` 与 `CreateInput` 仅在 OBS request status code 为 `701`（`ResourceAlreadyExists`）时映射为该错误；其他请求失败映射为 `OBS_CONNECT_FAILED`。`502 OBS_AUTH_FAILED` 仅表示 Identify 阶段收到 close code `4008`；`502 OBS_CONNECT_FAILED` 表示连接、v5 握手或其他请求失败。
+
+控制台在 `prepare` 成功后调用此端点。连接成功后，OBS 引导以接通成功提示替换手动导入 Scene Collection 或添加 Browser Source 的步骤，同时保留音频路由提示与画布设置提示。连接失败时保留已完成的 PersonaCast 会话与舞台准备结果，提示 OBS WebSocket 的人工检查步骤，并保留 `4.5.3` 的 Scene Collection 导出入口。抖音、快手、微信视频号、淘宝与直播姬等 companion 在没有可用官方控制接口时，仍需按各自指引手动添加舞台或窗口采集。
 
 ### 4.6 V12.0 才艺库与实演端点
 
@@ -5417,9 +5473,10 @@ V9.0 在 Contract `v1.0.0` 内重构控制台设置中心与形象面板，不�
 ### 13.1 一键选软件开播中心（V11.0）
 
 - `GET /api/system/broadcast-apps` 自动检测 6 个允许列表直播软件（抖音直播伴侣、OBS Studio、快手直播伴侣、微信视频号助手、淘宝直播、哔哩哔哩直播姬）以及 macOS `BlackHole` / Windows `VB-Cable` 虚拟音频设备，并返回布局、模式与采集方式推荐。
-- `POST /api/system/broadcast-apps/prepare` 以统一准备流程对 OBS Studio 原子应用横屏 `1920×1080` 或竖屏 `1080×1920` 的配置与透明设置，切换推荐或指定导演模式，按需启动会话，并在核心准备成功后仅启动允许列表内的已安装本机应用；不得通过 shell 或请求传入的路径执行任意程序。会话与模式变更统一经过 `AppRuntime`。
+- `POST /api/system/broadcast-apps/prepare` 更新 PersonaCast 的 OBS 画布尺寸与透明配置，切换请求指定或应用推荐的导演模式，按需启动会话，并尝试启动允许列表内的本机应用。该端点不写 OBS profile 或 Scene Collection；会话与模式变更统一经过 `AppRuntime`。
+- `POST /api/system/broadcast-apps/obs/connect` 通过 OBS Studio 28+ 的 obs-websocket v5 幂等确保 `PersonaCast 直播间` 与 `PersonaCast 直播舞台` Browser Source 已配置，并把该场景切成当前 Program 场景。连接固定回环地址，可使用 OBS WebSocket 密码认证；密码不写入配置、不记录日志、不返回客户端。
 - 桌面端通过 `PersonaCastBridge.openStageWindow(options?)` 创建或聚焦专用 `PersonaCast 直播舞台` 窗口，按 `landscape` 16:9 / `portrait` 9:16 调整画幅并传递匹配的 `layout` 与可选 `ai_badge`；准备完成后将规范舞台地址复制到剪贴板，供外部直播软件或浏览器源使用。
-- `GET /api/system/broadcast-apps/obs-scene` 一键导出可直接导入 OBS Studio 的 Scene Collection JSON，内含 `60fps`、透明 CSS 与匹配横竖屏地址的 `PersonaCast 直播舞台` 浏览器源。
+- `GET /api/system/broadcast-apps/obs-scene` 导出可直接导入 OBS Studio 的 Scene Collection JSON，内含 `60fps`、透明 CSS 与匹配横竖屏地址的 `PersonaCast 直播舞台` 浏览器源，供 WebSocket 接通失败时人工导入。没有受支持官方控制接口的其他 companion 仍按开播指引手动添加舞台或窗口采集。
 
 ### 13.2 真实棚拍、二次元 2D 与 3D VRM 内置演示资产（V10.0）
 

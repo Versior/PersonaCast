@@ -60,7 +60,10 @@ BROADCAST_APPS: tuple[_BroadcastAppDefinition, ...] = (
         recommended_mode="GAMING",
         recommended_layout="landscape",
         download_url="https://obsproject.com/",
-        capture_tip="添加 Browser Source 加载舞台，或一键导入 OBS 场景集合。",
+        capture_tip=(
+            "OBS WebSocket 配置的浏览器源分辨率不会改变 OBS 全局视频画布。"
+            "竖屏直播请自行将 OBS 视频画布设为 1080×1920，否则画面可能裁切。"
+        ),
         supports_obs_scene_export=True,
         macos_candidates=(
             "/Applications/OBS.app",
@@ -191,7 +194,9 @@ _WINDOWS_AUDIO_PATHS: tuple[tuple[str, str, str], ...] = (
     ("LOCALAPPDATA", "VB/CABLE/vbaudio_cable64_win7.sys", "VB-Cable"),
     ("WINDIR", "System32/drivers/vbaudio_cable64_win7.sys", "VB-Cable"),
 )
-_OBS_TRANSPARENT_CSS = (
+OBS_SCENE_NAME = "PersonaCast 直播间"
+OBS_SOURCE_NAME = "PersonaCast 直播舞台"
+OBS_TRANSPARENT_CSS = (
     "body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; "
     "overflow: hidden; }"
 )
@@ -211,6 +216,24 @@ def build_stage_url(
     if layout == "portrait":
         return f"{clean_base}/stage?layout=portrait&transparent=1&ai_badge=1"
     return f"{clean_base}/stage?transparent=1&ai_badge=1"
+
+
+def build_obs_browser_source_settings(
+    layout: StageLayout,
+    stage_url: str,
+) -> dict[str, Any]:
+    width, height = layout_dimensions(layout)
+    return {
+        "url": stage_url,
+        "width": width,
+        "height": height,
+        "fps": 60,
+        "fps_custom": True,
+        "reroute_audio": True,
+        "shutdown": False,
+        "restart_when_active": False,
+        "css": OBS_TRANSPARENT_CSS,
+    }
 
 
 def _candidate_paths(entry: _BroadcastAppDefinition) -> tuple[Path, ...]:
@@ -418,8 +441,8 @@ def build_first_time_steps(
             "添加浏览器源或窗口采集，并保留舞台透明背景。",
         ),
         "obs_studio": (
-            "在 OBS 中导入 PersonaCast 场景集合，或手动添加 Browser Source。",
-            "确认浏览器源与 OBS 画布使用相同画幅。",
+            "OBS WebSocket 连接成功后会自动配置 PersonaCast 场景与浏览器源。",
+            "OBS WebSocket 接通后，在预览中确认舞台画面正常。",
         ),
         "kuaishou_companion": (
             "在快手直播伴侣中打开竖屏直播画面设置。",
@@ -439,9 +462,20 @@ def build_first_time_steps(
         ),
     }
     app_step, capture_step = app_steps[app_id]
+    canvas_step = f"将画布分辨率设置为 {resolution}。"
+    if app_id == "obs_studio" and layout == "portrait":
+        canvas_step = (
+            "请自行将 OBS 全局视频画布设为 1080×1920。WebSocket 设置的浏览器源分辨率"
+            "不会修改 OBS 全局画布，否则竖屏画面可能裁切。"
+        )
+    elif app_id == "obs_studio":
+        canvas_step = (
+            f"请确认 OBS 全局视频画布为 {resolution}。WebSocket 设置的浏览器源分辨率"
+            "不会修改 OBS 全局画布。"
+        )
     return [
         app_step,
-        f"将画布分辨率设置为 {resolution}。",
+        canvas_step,
         f"舞台地址填写 {stage_url}。{capture_step}",
         f"音频采集建议：{audio_tip}",
     ]
@@ -489,8 +523,8 @@ def build_obs_scene_collection(
     width, height = layout_dimensions(layout)
     browser_source_uuid = str(uuid4())
     scene_uuid = str(uuid4())
-    browser_source_name = "PersonaCast 直播舞台"
-    scene_name = "PersonaCast 直播间"
+    browser_source_name = OBS_SOURCE_NAME
+    scene_name = OBS_SCENE_NAME
 
     browser_source = {
         "prev_ver": 536870916,
@@ -498,17 +532,7 @@ def build_obs_scene_collection(
         "uuid": browser_source_uuid,
         "id": "browser_source",
         "versioned_id": "browser_source",
-        "settings": {
-            "url": stage_url,
-            "width": width,
-            "height": height,
-            "fps": 60,
-            "fps_custom": True,
-            "reroute_audio": True,
-            "shutdown": False,
-            "restart_when_active": False,
-            "css": _OBS_TRANSPARENT_CSS,
-        },
+        "settings": build_obs_browser_source_settings(layout, stage_url),
         "mixers": 255,
         "sync": 0,
         "flags": 0,

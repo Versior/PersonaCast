@@ -186,6 +186,9 @@ ApiErrorCode = Literal[
     "UPSTREAM_AUTH_FAILED",
     "UPSTREAM_UNAVAILABLE",
     "PLATFORM_CONNECT_FAILED",
+    "OBS_AUTH_FAILED",
+    "OBS_CONNECT_FAILED",
+    "OBS_SCENE_CONFLICT",
     "SERVICE_UNAVAILABLE",
 ]
 WebSocketRole = Literal["stage", "console"]
@@ -1266,6 +1269,23 @@ class BroadcastPrepareData(StrictSchema):
 
 
 BroadcastPrepareResponse: TypeAlias = ApiResponse[BroadcastPrepareData]
+
+
+class BroadcastObsConnectRequest(StrictSchema):
+    layout: StageLayout
+    port: int = Field(default=4455, ge=1, le=65535, strict=True)
+    password: str | None = Field(default=None, max_length=256, strict=True)
+
+
+class BroadcastObsConnectData(StrictSchema):
+    layout: StageLayout
+    stage_url: str
+    scene_name: str
+    source_name: str
+    program_scene_selected: bool
+
+
+BroadcastObsConnectResponse: TypeAlias = ApiResponse[BroadcastObsConnectData]
 
 
 class ConfigData(StrictSchema):

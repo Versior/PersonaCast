@@ -701,6 +701,22 @@ export interface BroadcastPrepareData {
 
 export type BroadcastPrepareResponse = ApiResponse<BroadcastPrepareData>;
 
+export interface BroadcastObsConnectRequest {
+  layout: StageLayout;
+  port?: number;
+  password?: string | null;
+}
+
+export interface BroadcastObsConnectData {
+  layout: StageLayout;
+  stage_url: string;
+  scene_name: string;
+  source_name: string;
+  program_scene_selected: boolean;
+}
+
+export type BroadcastObsConnectResponse = ApiResponse<BroadcastObsConnectData>;
+
 export interface StateSnapshot {
   session_active: boolean;
   started_at_ms: number | null;
@@ -953,6 +969,9 @@ export type ApiErrorCode =
   | "UPSTREAM_AUTH_FAILED"
   | "UPSTREAM_UNAVAILABLE"
   | "PLATFORM_CONNECT_FAILED"
+  | "OBS_AUTH_FAILED"
+  | "OBS_CONNECT_FAILED"
+  | "OBS_SCENE_CONFLICT"
   | "SERVICE_UNAVAILABLE";
 
 export interface ApiSuccess<T> {

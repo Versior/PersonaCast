@@ -4,6 +4,8 @@ import type {
   AssetUploadData,
   AssetUploadRequest,
   BroadcastAppsData,
+  BroadcastObsConnectData,
+  BroadcastObsConnectRequest,
   BroadcastPrepareData,
   BroadcastPrepareRequest,
   ComplianceAuditData,
@@ -195,6 +197,9 @@ export interface PersonaCastApi {
   prepareBroadcastApp(
     payload: BroadcastPrepareRequest,
   ): Promise<BroadcastPrepareData>;
+  connectBroadcastObs(
+    payload: BroadcastObsConnectRequest,
+  ): Promise<BroadcastObsConnectData>;
   getHardware(refresh?: boolean): Promise<HardwareProfile>;
   getConfig(signal?: AbortSignal): Promise<ConfigResponseData>;
   updateConfig(patch: ConfigPatch): Promise<ConfigResponseData>;
@@ -376,6 +381,15 @@ export const api: PersonaCastApi = {
       method: "POST",
       body: payload,
     });
+  },
+
+  connectBroadcastObs(
+    payload: BroadcastObsConnectRequest,
+  ): Promise<BroadcastObsConnectData> {
+    return request<BroadcastObsConnectData>(
+      "/api/system/broadcast-apps/obs/connect",
+      { method: "POST", body: payload },
+    );
   },
 
   getHardware(refresh = false): Promise<HardwareProfile> {
